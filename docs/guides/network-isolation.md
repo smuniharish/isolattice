@@ -23,7 +23,7 @@ Isolattice expresses network access with one field, `SandboxPolicy.network`, set
 | Linux namespaces | `NONE` | SUPPORTED | A new network namespace with only loopback |
 | Windows Job Object | `ENABLED` | UNSUPPORTED | Job Objects do not restrict network access |
 | Windows AppContainer | `NONE` | SUPPORTED | No network capability SIDs are granted |
-| Podman | `NONE` | LIMITED | `--network=none`, verified by container inspection |
+| Podman | `NONE`, `ENABLED` | LIMITED | `--network none`, or an explicit `pasta`, `slirp4netns` (rootless) or `bridge` (rootful) network; the mode and the absence of published ports are verified by container inspection |
 | Docker API | `NONE` | LIMITED | `--network none`, verified by container inspection |
 | Kubernetes | `ENABLED`; also `NONE`, `ALLOWLIST` with probe image | LIMITED with probe image; otherwise UNSUPPORTED | Owned NetworkPolicy and in-Pod canary; CNI is trusted |
 
@@ -63,15 +63,44 @@ async def describe_network(sandbox: Sandbox) -> None:
     print(report.name, evidence.state.value, evidence.detail)
 ```
 
-## Backends that need network access enabled
+## Enabling the network
 
 The Windows Job Object backend, and Kubernetes without `network_probe_image`,
-require explicitly enabled networking:
+require explicitly enabled networking. Podman accepts it as an opt-in:
 
 ```python
 from isolattice import NetworkAccess, SandboxPolicy
 
 policy = SandboxPolicy(network=NetworkAccess.ENABLED)
+```
+
+On Podman, `ENABLED` attaches the engine's user-mode network (`pasta` or
+`slirp4netns`, as reported by `podman info`) on a rootless engine, or `bridge` on
+an explicitly allowed rootful engine. Outbound traffic is unrestricted, including
+services reachable from the engine host. Inbound traffic is denied: no ports are
+published, and the container is refused before start if inspection shows any port
+binding. `ENABLED` cannot be combined with checkpoints. The
+[mounts and network example](https://github.com/smuniharish/isolattice/blob/main/examples/03-security/podman_mounts_network.py)
+shows both modes.
+
+## Egress proxies
+
+`egress_proxy` exports `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their
+lowercase forms) into every execution. It is accepted only with
+`network=ALLOWLIST` and a TCP rule that covers the proxy, so direct egress stays
+denied by the allowlist and the proxy is the only permitted route. A request that
+sets a different value for any of those variables is refused. The proxy itself
+and its access rules are yours to operate; Isolattice does not inspect proxied
+traffic.
+
+```python
+from isolattice import EgressRule, NetworkAccess, SandboxPolicy
+
+policy = SandboxPolicy(
+    network=NetworkAccess.ALLOWLIST,
+    egress_allowlist=(EgressRule("10.0.0.5/32", ports=(3128,)),),
+    egress_proxy="http://10.0.0.5:3128",
+)
 ```
 
 ## Kubernetes allowlists

@@ -45,7 +45,12 @@ if TYPE_CHECKING:
 __all__ = ["RemoteBackend", "RemoteEndpoint"]
 
 _MAX_RESPONSE = 4 * 1024 * 1024
-_NOT_PROXIED = (Capability.SNAPSHOTS, Capability.CHECKPOINTS, Capability.PAUSE)
+_NOT_PROXIED = (
+    Capability.SNAPSHOTS,
+    Capability.CHECKPOINTS,
+    Capability.PAUSE,
+    Capability.BIND_MOUNTS,
+)
 _STRENGTH = {
     CapabilityState.SUPPORTED: 2,
     CapabilityState.LIMITED: 1,

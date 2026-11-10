@@ -18,6 +18,8 @@ downgraded silently.
 | `scratch_bytes` | `None` | Size of the writable scratch area |
 | `scratch_inodes` | `None` | Inode cap for the scratch area; requires `scratch_bytes` |
 | `workspace` | `False` | Persistent workspace shared by executions; enables workspace snapshots |
+| `mounts` | `()` | Up to 16 `BindMount` host paths; read-only, `nosuid`, `nodev` and `noexec` unless stated; adds `BIND_MOUNTS` to `required_capabilities` |
+| `egress_proxy` | `None` | `http://IP:PORT` or `socks5://IP:PORT` exported as proxy variables; needs `ALLOWLIST` and a rule permitting the proxy |
 | `required_capabilities` | `()` | Capabilities that must be `SUPPORTED`, or the instance is not created |
 | `execution_timeout` | `30.0` | Default deadline per execution, overridable per request |
 | `startup_timeout` | `120.0` | Boundary allocation and verified backend start; execution time begins afterwards |
@@ -33,8 +35,8 @@ policy to state the weaker setting explicitly:
 
 - Windows Job Object requires `network=ENABLED`. Kubernetes requires it unless
   `network_probe_image` is configured; with that image, owned NetworkPolicies and
-  an in-Pod startup probe enforce `NONE` or `ALLOWLIST`. Linux, AppContainer,
-  Podman and Docker accept only `network=NONE`.
+  an in-Pod startup probe enforce `NONE` or `ALLOWLIST`. Podman accepts `NONE` and
+  `ENABLED`; Linux, AppContainer and Docker accept only `network=NONE`.
 - Windows Job Object requires `read_only_root=False`; AppContainer requires
   `read_only_root=True`; Docker and Kubernetes reject a writable root.
 - Backends that cannot provide a workspace, scratch limit or instance budget reject
@@ -56,6 +58,10 @@ limit, or non-`Capability` entries. Requiring `INSTANCE_LIMITS`, `DISK_LIMIT`,
 `WORKSPACE` or `SNAPSHOTS` without the matching policy setting (`instance_budget`,
 `scratch_bytes`, `workspace`, or a workspace or writable root) is a `ValueError`, as
 is `scratch_inodes` without `scratch_bytes`.
+Requiring `BIND_MOUNTS` without `mounts` is a `ValueError`. Mount targets must be
+normalized absolute paths, must not nest, and must avoid `/`, `/proc`, `/sys`,
+`/dev`, `/tmp`, `/run` and `/workspace`. An `egress_proxy` must use a literal IP
+address, and `egress_allowlist` must permit TCP to that address and port.
 Policies are immutable; a different policy needs a new instance.
 
 See the [policy reference](../reference/policies.md).

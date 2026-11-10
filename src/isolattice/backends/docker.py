@@ -273,6 +273,9 @@ def _report(
         ),
         Capability.WORKSPACE: _workspace_evidence(available, engine, snapshots=False),
         Capability.PAUSE: _pause_evidence(available, engine),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "host bind mounts are not implemented for Docker"
+        ),
     }
     for capability, detail in (
         (Capability.MEMORY_LIMIT, "cgroup memory.max with swap disabled"),

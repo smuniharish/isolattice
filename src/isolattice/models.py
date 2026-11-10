@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Literal
 
@@ -107,6 +107,7 @@ class Capability(StrEnum):
     DISK_LIMIT = "disk_limit"
     WORKSPACE = "workspace"
     PAUSE = "pause"
+    BIND_MOUNTS = "bind_mounts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +187,69 @@ class EgressRule:
             raise TypeError("protocol must be a TransportProtocol")
 
 
+MAX_BIND_MOUNTS = 16
+_MOUNT_FORBIDDEN_CHARACTERS = frozenset('\0\n\r,"')
+_RESERVED_MOUNT_TARGETS = tuple(
+    PurePosixPath(path)
+    for path in ("/proc", "/sys", "/dev", "/tmp", "/run", "/workspace")  # noqa: S108 - reserved sandbox paths
+)
+
+
+def _host_path_is_absolute(path: str) -> bool:
+    if path.startswith("/"):
+        return True
+    windows = PureWindowsPath(path)
+    return bool(windows.drive) and bool(windows.root) and not path.startswith("\\\\")
+
+
+@dataclass(frozen=True, slots=True)
+class BindMount:
+    """A host directory or file exposed inside the sandbox at ``target``.
+
+    Mounts are read-only, ``nosuid``, ``nodev`` and ``noexec`` unless stated
+    otherwise. The source must be an absolute host path; the backend resolves
+    symbolic links, refuses sockets, devices and filesystem roots, and verifies
+    the engine applied exactly the requested mounts before any workload runs.
+
+    Args:
+        source: Absolute host path of an existing directory or regular file.
+        target: Absolute path inside the sandbox. ``/``, ``/proc``, ``/sys``,
+            ``/dev``, ``/tmp``, ``/run``, ``/workspace`` and paths below them are
+            reserved.
+        read_only: Mount read-only. A writable mount lets the workload modify host
+            files, so it must be requested explicitly.
+        executable: Allow executing files from the mount.
+    """
+
+    source: str
+    target: str
+    read_only: bool = True
+    executable: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("source", "target"):
+            value = getattr(self, name)
+            if not isinstance(value, str):
+                raise TypeError(f"mount {name} must be a string")
+            if not value or len(value) > 4096 or _MOUNT_FORBIDDEN_CHARACTERS & set(value):
+                raise ValueError(
+                    f"mount {name} must be 1 to 4096 characters without NUL, newlines, "
+                    "commas or quotes"
+                )
+        if not _host_path_is_absolute(self.source):
+            raise ValueError("mount source must be an absolute host path")
+        target = PurePosixPath(self.target)
+        if not self.target.startswith("/") or ".." in target.parts or str(target) != self.target:
+            raise ValueError("mount target must be a normalized absolute path without '..'")
+        if target == PurePosixPath("/") or any(
+            target == reserved or target.is_relative_to(reserved)
+            for reserved in _RESERVED_MOUNT_TARGETS
+        ):
+            raise ValueError(f"mount target {self.target} is reserved by the sandbox")
+        if type(self.read_only) is not bool or type(self.executable) is not bool:
+            raise TypeError("mount read_only and executable must be bools")
+
+
 @dataclass(frozen=True, slots=True)
 class TerminationPolicy:
     """Bounded attempts and deadlines for verified process-tree termination."""
@@ -249,6 +313,8 @@ class SandboxPolicy:
     stdout_limit: int = 1024 * 1024
     stderr_limit: int = 1024 * 1024
     termination: TerminationPolicy = field(default_factory=TerminationPolicy)
+    mounts: tuple[BindMount, ...] = ()
+    egress_proxy: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.network, NetworkAccess):
@@ -310,6 +376,77 @@ class SandboxPolicy:
         _positive_integer(self.stderr_limit, "stderr_limit", zero=True)
         if not isinstance(self.termination, TerminationPolicy):
             raise TypeError("termination must be a TerminationPolicy")
+        self._check_mounts()
+        if self.egress_proxy is not None:
+            _check_egress_proxy(self.egress_proxy, self.network, rules)
+
+    def _check_mounts(self) -> None:
+        if isinstance(self.mounts, (str, bytes)) or not isinstance(self.mounts, (tuple, list)):
+            raise TypeError("mounts must be a sequence of BindMount")
+        mounts = tuple(self.mounts)
+        if not all(isinstance(mount, BindMount) for mount in mounts):
+            raise TypeError("mounts must contain BindMount values")
+        if len(mounts) > MAX_BIND_MOUNTS:
+            raise ValueError(f"at most {MAX_BIND_MOUNTS} mounts are supported")
+        targets = [PurePosixPath(mount.target) for mount in mounts]
+        for index, target in enumerate(targets):
+            for other in targets[index + 1 :]:
+                if target.is_relative_to(other) or other.is_relative_to(target):
+                    raise ValueError("mount targets must be distinct and must not nest")
+        object.__setattr__(self, "mounts", mounts)
+        if mounts and Capability.BIND_MOUNTS not in self.required_capabilities:
+            # Every backend refuses an unsupported required capability, so a mount
+            # can never be silently ignored.
+            object.__setattr__(
+                self,
+                "required_capabilities",
+                (*self.required_capabilities, Capability.BIND_MOUNTS),
+            )
+        elif not mounts and Capability.BIND_MOUNTS in self.required_capabilities:
+            raise ValueError("required capability bind_mounts needs its explicit policy setting")
+
+
+_PROXY_URL = re.compile(
+    r"(?P<scheme>http|socks5)://(?P<host>\[[0-9A-Fa-f:.]+\]|[0-9.]+):(?P<port>[0-9]{1,5})\Z"
+)
+
+
+def _check_egress_proxy(
+    proxy: object, network: NetworkAccess, rules: tuple[EgressRule, ...]
+) -> None:
+    if not isinstance(proxy, str):
+        raise TypeError("egress_proxy must be a string")
+    match = _PROXY_URL.fullmatch(proxy)
+    if match is None:
+        raise ValueError(
+            "egress_proxy must be http://IP:PORT or socks5://IP:PORT with a literal IP address"
+        )
+    try:
+        address = ipaddress.ip_address(match["host"].strip("[]"))
+    except ValueError as error:
+        raise ValueError("egress_proxy host must be a literal IP address") from error
+    port = int(match["port"])
+    if not 1 <= port <= 65535:
+        raise ValueError("egress_proxy port must be from 1 to 65535")
+    if network is not NetworkAccess.ALLOWLIST:
+        raise ValueError("egress_proxy requires network=ALLOWLIST so direct egress is denied")
+    if not any(
+        rule.protocol is TransportProtocol.TCP
+        and address in ipaddress.ip_network(rule.cidr)
+        and (not rule.ports or port in rule.ports)
+        for rule in rules
+    ):
+        raise ValueError("egress_allowlist must permit TCP to the egress_proxy address and port")
+
+
+PROXY_ENVIRONMENT = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -563,6 +563,9 @@ def _report(
             CapabilityState.UNSUPPORTED,
             "Job Objects have no documented operation that freezes every job process",
         ),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "Windows backends have no mount namespace"
+        ),
     }
     identity = (
         (

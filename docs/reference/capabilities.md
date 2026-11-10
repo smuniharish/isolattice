@@ -43,9 +43,10 @@ required `CHECKPOINTS` at LIMITED because it then runs a live CRIU probe.
 | `DISK_LIMIT` | `disk_limit` | Size cap on `/tmp` scratch | `scratch_bytes` |
 | `WORKSPACE` | `workspace` | Persistent per-instance workspace | `workspace=True` |
 | `PAUSE` | `pause` | A running execution can be frozen and resumed | - |
+| `BIND_MOUNTS` | `bind_mounts` | Host paths are mounted with verified options | `mounts` (added automatically) |
 
-Requiring `SNAPSHOTS`, `INSTANCE_LIMITS`, `DISK_LIMIT` or `WORKSPACE` without its
-setting raises `ValueError` when the `SandboxPolicy` is constructed. Requiring
+Requiring `SNAPSHOTS`, `INSTANCE_LIMITS`, `DISK_LIMIT`, `WORKSPACE` or `BIND_MOUNTS`
+without its setting raises `ValueError` when the `SandboxPolicy` is constructed. Requiring
 `MEMORY_LIMIT`, `CPU_LIMIT` or `PROCESS_LIMIT` without its budget is rejected by
 `Sandbox.create()`.
 
@@ -72,6 +73,7 @@ engine features listed in the notes.
 | `DISK_LIMIT` | S | U | U | S | L | L |
 | `WORKSPACE` | S | U | S | S | S | U |
 | `PAUSE` | S | U | U | S | S | U |
+| `BIND_MOUNTS` | U | U | U | S | U | U |
 
 Notes:
 
@@ -79,7 +81,8 @@ Notes:
   controllers below `cgroup_root`; `RESOURCE_LIMITS` is U without any.
 - **Podman:** `MEMORY_LIMIT`, `CPU_LIMIT` and `PROCESS_LIMIT` need the matching
   delegated controller on cgroup v2. `CHECKPOINTS` and `INSTANCE_LIMITS` are U on
-  rootless engines. `PAUSE` needs cgroup v2 or a rootful engine.
+  rootless engines. `PAUSE` needs cgroup v2 or a rootful engine. `NETWORK_ISOLATION`
+  stays L with `network=ENABLED`, which allows unrestricted egress.
 - **Docker API:** budget rows and rootless `PAUSE` need cgroup v2. `SNAPSHOTS` is L
   rootless on cgroup v1 (no root snapshots). `WORKSPACE` and `SNAPSHOTS` are U on
   Podman's Docker-compatible API.
@@ -92,7 +95,8 @@ Per-backend evidence details are on the [Linux](../backends/linux.md),
 [Windows](../backends/windows.md), [Podman](../backends/podman.md),
 [Docker](../backends/docker.md), [Kubernetes](../backends/kubernetes.md) and
 [macOS](../backends/macos.md) pages. A [remote service](../backends/remote.md) reports the
-server backend's capabilities with snapshots, checkpoints and pause unsupported, and
+server backend's capabilities with snapshots, checkpoints, pause and bind mounts
+unsupported, and
 `RemoteBackend` reports the weakest state across its endpoints.
 
 ## Example
