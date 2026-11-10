@@ -396,7 +396,7 @@ jobs:
           done
           report="$RUNNER_TEMP/isolattice-live.xml"
           # Podman's Linux client checkpoints only as root, so a root client runs those cases.
-          checkpoint_cases="checkpoint_restores or foreign_archive or 13-checkpoints"
+          checkpoint_cases="checkpoint_restores or checkpoint_moves or foreign_archive or 13-checkpoints"
           uv run --no-sync pytest -m "podman or s3" -k "not ($checkpoint_cases)" $COVERAGE_ARGS \
             --junitxml="$report"
           # The only resource connection is rootful, so the rootless-only budget check skips.
@@ -491,7 +491,7 @@ jobs:
           report="$RUNNER_TEMP/isolattice-ssh.xml"
           # Checkpoints need a root client; the live-podman job covers them and the other profiles.
           uv run --no-sync pytest -m podman \
-            -k "not (checkpoint_restores or foreign_archive or 13-checkpoints)" \
+            -k "not (checkpoint_restores or checkpoint_moves or foreign_archive or 13-checkpoints)" \
             $COVERAGE_ARGS --junitxml="$report"
           uv run --no-sync python scripts/check_live_skips.py "$report" \
             --allow-reason ISOLATTICE_TEST_PODMAN_RESOURCE_CONNECTION \

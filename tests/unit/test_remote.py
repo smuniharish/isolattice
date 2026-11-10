@@ -1165,13 +1165,13 @@ def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> Non
             assert report is not None
             assert report.state == "unknown"
             assert not report.resources_released
+            # Late cleanup is bounded by the cleanup deadline; waiting makes close() deterministic.
+            await eventually(lambda: not instance.pending_late_cleanups)
             with pytest.raises(BaseExceptionGroup) as stopped:
                 await instance.close()
-            assert stopped.group_contains(TerminationVerificationError, match="retained")
-            await eventually(lambda: not instance.pending_late_cleanups)
-            # The retained session is the operator's to reconcile; it stays unreachable.
-            with pytest.raises(SandboxBackendError, match="could not be reached"):
-                await instance._session.close()
+            assert stopped.group_contains(TerminationVerificationError, match="unknown")
+            # The session stays on the server for the operator to reconcile.
+            assert stopped.group_contains(SandboxBackendError, match="could not be reached")
             with pytest.raises(BaseExceptionGroup):
                 await sandbox.close()
             [session] = backend.sessions.values()
