@@ -555,8 +555,9 @@ def test_cancel_returns_within_hard_cleanup_deadline_and_keeps_ownership(stage: 
         _assert_deadline_error(raised.value)
         assert instance.pending_late_cleanups == 1
         began = loop.time()
-        with pytest.raises(BaseExceptionGroup):
+        with pytest.raises(BaseExceptionGroup) as stopped:
             await instance.close()
+        assert stopped.group_contains(TerminationVerificationError, match="retained")
         with pytest.raises(BaseExceptionGroup):
             await sandbox.close()
         assert loop.time() - began < 2
