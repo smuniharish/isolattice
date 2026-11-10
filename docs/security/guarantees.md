@@ -35,6 +35,7 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 | `SNAPSHOTS` | S | S [^7] | U | S | U | S |
 | `CHECKPOINTS` | L [^5] | U | U | U | U | U |
 | `PAUSE` | S [^6] | S [^6] | U | S | U | U |
+| `BIND_MOUNTS` | S [^8] | U | U | U | U | U |
 
 [^1]: Requires the matching cgroup v2 controller (`memory`, `cpu`, `pids`) to be
     delegated; otherwise `UNSUPPORTED`.
@@ -46,12 +47,16 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 [^7]: Docker Engine only; `UNSUPPORTED` on Podman's Docker-compatible API.
     Root-filesystem snapshots also need the freezer from [^6]; without it
     `SNAPSHOTS` is `LIMITED`.
+[^8]: Symlink-resolved host paths mounted `nosuid` and `nodev`, read-only and
+    `noexec` unless the policy opts out, verified by inspection. Remote sessions
+    never carry mounts.
 
 ## Network settings each backend accepts
 
 | Backend | Accepted `network` |
 | --- | --- |
-| Podman, Docker, Linux namespace, Windows AppContainer | `NetworkAccess.NONE` only |
+| Podman | `NetworkAccess.NONE` or `ENABLED` (unrestricted egress, no published ports) |
+| Docker, Linux namespace, Windows AppContainer | `NetworkAccess.NONE` only |
 | Windows Job | `NetworkAccess.ENABLED` only |
 | Kubernetes | `ENABLED`; `NONE` and `ALLOWLIST` with `network_probe_image` and a trusted enforcing CNI |
 

@@ -76,7 +76,12 @@ _RECONCILE_INTERVAL = 30.0
 _JOURNAL_RETENTION = 7 * 24 * 3600.0
 _DRAIN_TIMEOUT = 5.0
 _MAX_BODY = 4 * 1024 * 1024
-_NOT_PROXIED = (Capability.SNAPSHOTS, Capability.CHECKPOINTS, Capability.PAUSE)
+_NOT_PROXIED = (
+    Capability.SNAPSHOTS,
+    Capability.CHECKPOINTS,
+    Capability.PAUSE,
+    Capability.BIND_MOUNTS,
+)
 _logger = logging.getLogger("isolattice.remote")
 _OWNER = web.RequestKey("owner", str)
 

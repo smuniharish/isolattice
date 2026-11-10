@@ -27,6 +27,11 @@
   (pod cgroups) and CRIU checkpoints work only on a rootful engine. On Linux, Podman's
   client also refuses checkpoint and restore unless the calling process is root.
 - `NETWORK_ISOLATION` is `LIMITED`, so requiring it fails closed.
+- `network=ENABLED` allows unrestricted egress, including services reachable from
+  the engine host; it cannot filter destinations. No ports are ever published.
+- Bind-mount sources are resolved once on the client; a path replaced before the
+  engine mounts it is followed. Writable mounts let the workload change host files,
+  and Isolattice never relabels sources for SELinux.
 - The image environment is cleared: `PATH` is unset, so `argv[0]` must be absolute.
 - Workspace volumes and a writable container root have no disk quota.
 - Container snapshots capture the writable layer only, not the workspace volume or
@@ -96,6 +101,6 @@ See the [Windows backends](../backends/windows.md).
 
 ## Not implemented
 
-- **Isolattice remote service:** snapshots and checkpoints are not carried, crash
+- **Isolattice remote service:** snapshots, checkpoints, pause and bind mounts are not carried, crash
   reconciliation needs a backend with `reconcile` (Podman, Docker, Kubernetes), and
   clients trust the server to enforce what it reports. See [remote](../backends/remote.md).

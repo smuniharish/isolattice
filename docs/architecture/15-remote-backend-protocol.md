@@ -85,8 +85,9 @@ never move between endpoints.
 
 ## Limitations
 
-- Snapshots and checkpoints are not carried; run them on the server host. A policy
-  that requires them is rejected with `SandboxCapabilityError`.
+- Snapshots, checkpoints, pause and bind mounts are not carried; run them on the
+  server host. A policy that requires them, or has `mounts`, is rejected with
+  `SandboxCapabilityError`.
 - `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
   other server backends are reported as unreconciled after a crash.
 - The attach helper is a Python subprocess (`python -m isolattice.remote._attach`).

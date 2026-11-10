@@ -323,6 +323,9 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
             "cgroup.freeze on the owned execution leaf, verified by frozen in cgroup.events; "
             "a frozen leaf is thawed before termination",
         ),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "host bind mounts are not implemented for this backend"
+        ),
     }
     return BackendReport(
         name=BACKEND_NAME,

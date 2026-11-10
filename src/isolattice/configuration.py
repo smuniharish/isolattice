@@ -28,6 +28,7 @@ from typing import Any
 from .contracts import ExtensionPoint
 from .errors import SandboxCapabilityError
 from .models import (
+    BindMount,
     Capability,
     EgressRule,
     NetworkAccess,
@@ -184,8 +185,9 @@ def policy_from_mapping(data: Mapping[str, object]) -> SandboxPolicy:
     """Build a ``SandboxPolicy`` from plain configuration data, refusing unknown keys.
 
     Enumerations are their string values, ``egress_allowlist`` is an array of
-    ``{cidr, ports, protocol}`` tables, and ``instance_budget`` and ``termination``
-    are tables of their model fields.
+    ``{cidr, ports, protocol}`` tables, ``mounts`` is an array of
+    ``{source, target, read_only, executable}`` tables, and ``instance_budget`` and
+    ``termination`` are tables of their model fields.
     """
     values = _strict(SandboxPolicy, data, "policy")
     if "network" in values:
@@ -205,6 +207,11 @@ def policy_from_mapping(data: Mapping[str, object]) -> SandboxPolicy:
                 rule["protocol"] = _enum(TransportProtocol, rule["protocol"], "protocol")
             rules.append(EgressRule(**rule))
         values["egress_allowlist"] = tuple(rules)
+    if "mounts" in values:
+        values["mounts"] = tuple(
+            BindMount(**_strict(BindMount, item, "mounts entry"))
+            for item in _sequence(values["mounts"], "mounts")
+        )
     if "instance_budget" in values:
         values["instance_budget"] = ResourceBudget(
             **_strict(ResourceBudget, values["instance_budget"], "instance_budget")

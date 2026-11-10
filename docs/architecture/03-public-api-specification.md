@@ -23,7 +23,7 @@ architectural contract.
 | Pools and supervision | `SandboxPool`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
 | Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `ConfigurationProvider`, `MappingConfigurationProvider`, `TomlConfigurationProvider`, `policy_from_mapping`, `BackendResolver`, `CapabilityResolver`, `Candidate`, `select_backend` |
 | Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `load_trusted_plugin` |
-| Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `ExecutionRequest` |
+| Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
 | Backend extension | `Backend`, `BackendSession`, `Boundary` |
@@ -136,7 +136,9 @@ SandboxPolicy(network=NetworkAccess.NONE,
               required_capabilities: tuple[Capability, ...] = (),
               execution_timeout=30.0, max_concurrent_executions=4,
               output_queue_chunks=16, stdout_limit=1048576, stderr_limit=1048576,
-              termination=TerminationPolicy())
+              termination=TerminationPolicy(),
+              mounts: tuple[BindMount, ...] = (), egress_proxy: str | None = None)
+BindMount(source: str, target: str, read_only=True, executable=False)
 TerminationPolicy(attempts=3, graceful_timeout=5.0, force_timeout=2.0,
                   verification_interval=0.5, retry_delay=1.0,
                   total_timeout=60.0, cleanup_deadline=90.0)

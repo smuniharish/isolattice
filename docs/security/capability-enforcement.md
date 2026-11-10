@@ -61,8 +61,8 @@ asyncio.run(main())
 ```
 
 ```text
-podman limited - only an engine-created network namespace with networking disabled
-refused: required capability network_isolation is limited: only an engine-created network namespace with networking disabled
+podman limited - engine-created network namespace: disabled by default, or an explicitly requested user-mode or bridge network with unrestricted egress; ports are never published and inbound host bindings are verified absent
+refused: required capability network_isolation is limited: engine-created network namespace: disabled by default, or an explicitly requested user-mode or bridge network with unrestricted egress; ports are never published and inbound host bindings are verified absent
 ```
 
 The policy still runs with `network=NetworkAccess.NONE` if you drop the requirement:

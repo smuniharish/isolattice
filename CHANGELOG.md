@@ -135,4 +135,12 @@
   manifest grants Job access. Verified live on kind under the operator identity.
 - Kubernetes volumes, migration of running workloads, workspace disk
   quotas and rootless instance budgets or checkpoints are not implemented.
+- Bind mounts: `SandboxPolicy(mounts=(BindMount(...),))` on Podman binds
+  symlink-resolved host directories or files `nosuid,nodev`, read-only and
+  `noexec` by default, verified by container inspection. Other backends and the
+  remote protocol report `BIND_MOUNTS` unsupported and fail closed.
+- Podman `network=ENABLED` uses the engine's rootless user-mode network or
+  `bridge` when rootful; the mode and the absence of published ports are verified.
+- `SandboxPolicy.egress_proxy` injects `HTTP(S)_PROXY` variables and requires an
+  allowlist rule covering the literal-IP proxy, so egress is enforced, not advisory.
 - Node-based Markdown tooling is installed globally rather than in the repository.

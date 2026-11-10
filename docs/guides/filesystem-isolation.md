@@ -1,7 +1,8 @@
 # Filesystem isolation
 
 This guide shows how to control what a workload can read and write: the root
-filesystem, scratch space under `/tmp`, and a persistent per-instance workspace.
+filesystem, scratch space under `/tmp`, a persistent per-instance workspace and
+host directories bind-mounted into a container.
 
 !!! warning "Shared-kernel backends"
     Container, namespace and AppContainer backends share the host or node kernel,
@@ -12,13 +13,14 @@ filesystem, scratch space under `/tmp`, and a persistent per-instance workspace.
 
 ## The policy fields
 
-Three `SandboxPolicy` fields shape the filesystem view:
+Four `SandboxPolicy` fields shape the filesystem view:
 
 | Field | Default | Effect |
 | --- | --- | --- |
 | `read_only_root` | `True` | Mount the image or host root read-only. |
 | `scratch_bytes` | `None` | Size cap for the per-execution `/tmp`; required for `Capability.DISK_LIMIT`. |
 | `workspace` | `False` | Give the instance one writable directory shared by its executions. |
+| `mounts` | `()` | Bind host directories or files into the sandbox (Podman only). |
 
 Each backend accepts only the combinations it can enforce. Anything else raises
 `SandboxCapabilityError` from `Sandbox.create()` before a workload starts.
@@ -132,8 +134,54 @@ The native backends build a filesystem view from host paths you choose:
   `ExecutionRequest.cwd` maps below it. Nothing else is restricted unless
   `restricted_token=True`; see [restricted tokens](../backends/windows.md#restricted-low-integrity-tokens).
 
-Container backends never accept host bind mounts or devices. The image is the
-only source of files besides `/tmp` and the workspace.
+Container backends never add devices. Docker and Kubernetes never accept host
+bind mounts; Podman accepts only the explicit `mounts` described below.
+
+## Bind mounts
+
+`SandboxPolicy.mounts` exposes host paths to a Podman container. Mounts are
+read-only, `nosuid`, `nodev` and `noexec` unless a `BindMount` opts out:
+
+```python
+from isolattice import BindMount, SandboxPolicy
+
+policy = SandboxPolicy(
+    mounts=(
+        BindMount("/srv/reports/input", "/data"),
+        BindMount("/srv/reports/output", "/output", read_only=False),
+    ),
+)
+```
+
+Every mount adds `Capability.BIND_MOUNTS` to `required_capabilities`, so every
+backend except Podman, and every remote session, refuses the policy instead of
+ignoring the mounts. When the sandbox is created, Podman:
+
+1. resolves each source's symbolic links on the client host and refuses missing
+   paths, sockets, devices, pipes and filesystem roots;
+2. passes the resolved path to `--mount type=bind` with `nosuid` and `nodev`, plus
+   `ro` and `noexec` unless the mount opts out;
+3. inspects each created container and refuses to start it unless the bind
+   sources, targets and options match exactly, with no extra mounts.
+
+Things to know:
+
+- **Writable mounts change host files.** The workload runs as uid 65534 inside a
+  user namespace, so on a rootless engine the host directory must be writable by
+  the mapped user (for example mode `0777` on a throwaway directory).
+- **Resolution happens once.** A path component replaced between resolution and
+  the engine's mount is followed by the engine. Mount only directories that
+  untrusted users cannot rename or replace.
+- **Windows hosts.** Sources must be drive-letter paths; the Podman machine sees
+  them under `/mnt/<drive>/`. Directories made with an owner-only ACL, including
+  `tempfile.mkdtemp()` and `os.mkdir(path, 0o700)` on Python 3.13+, are not
+  readable by the machine and fail at container creation.
+- **SELinux hosts.** Isolattice never relabels host paths. Label sources for
+  container access yourself, or the workload sees permission errors.
+- Mounts cannot be combined with checkpoints.
+
+The [mounts and network example](https://github.com/smuniharish/isolattice/blob/main/examples/03-security/podman_mounts_network.py)
+shows a read-only input and a writable output mount.
 
 ## Related pages
 

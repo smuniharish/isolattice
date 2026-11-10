@@ -49,6 +49,7 @@ from ._cli import (
     reconcilable_id,
     run_command,
 )
+from ._mounts import ResolvedMount, resolve_mounts
 from ._podman_log_filter import parse_timestamp
 
 if TYPE_CHECKING:
@@ -102,6 +103,7 @@ class _Engine:
     transfer_timeout: float = 300.0
     runner: CommandRunner = _DEFAULT_RUNNER
     helper_interpreter: str = sys.executable
+    rootless_network: str = ""
 
     def command(self, *args: str) -> tuple[str, ...]:
         return (self.executable, f"--connection={self.connection}", *args)
@@ -317,10 +319,14 @@ def _report(
         Capability.FILESYSTEM_ISOLATION: CapabilityEvidence(
             limited,
             "read-only image root unless the policy requests a writable container layer; "
-            "the only host-backed mount is the optional owned workspace volume",
+            "host-backed mounts are the optional owned workspace volume and explicit "
+            "policy bind mounts",
         ),
         Capability.NETWORK_ISOLATION: CapabilityEvidence(
-            limited, "only an engine-created network namespace with networking disabled"
+            limited,
+            "engine-created network namespace: disabled by default, or an explicitly "
+            "requested user-mode or bridge network with unrestricted egress; ports are "
+            "never published and inbound host bindings are verified absent",
         ),
         Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
             CapabilityState.UNSUPPORTED,
@@ -347,6 +353,11 @@ def _report(
         ),
         Capability.CHECKPOINTS: _checkpoint_evidence(available, engine),
         Capability.PAUSE: _pause_evidence(available, engine),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
+            "nosuid nodev binds of symlink-resolved host paths, read-only and noexec "
+            "unless the policy opts out, verified by inspection before start",
+        ),
         Capability.INSTANCE_LIMITS: _instance_evidence(available, engine, controllers),
         Capability.DISK_LIMIT: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
@@ -531,6 +542,9 @@ class PodmanBackend(Backend):
             or not all(isinstance(item, str) for item in controllers)
         ):
             raise SandboxBackendError("Podman did not report valid cgroup controller metadata")
+        rootless_network = host.get("rootlessNetworkCmd", "")
+        if not isinstance(rootless_network, str):
+            raise SandboxBackendError("Podman reported an invalid rootless network command")
         image_result = await _invoke(
             provisional,
             "local image discovery",
@@ -558,6 +572,7 @@ class PodmanBackend(Backend):
             transfer_timeout=self._transfer_timeout,
             runner=self._runner,
             helper_interpreter=self._helper_interpreter,
+            rootless_network=rootless_network,
         )
 
     @override
@@ -570,8 +585,8 @@ class PodmanBackend(Backend):
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
-        if policy.network is not NetworkAccess.NONE:
-            raise SandboxCapabilityError("only disabled networking is implemented")
+        if policy.network is NetworkAccess.ALLOWLIST:
+            raise SandboxCapabilityError("Podman cannot enforce an egress allowlist")
         if policy.scratch_inodes is not None:
             raise SandboxCapabilityError("Podman cannot cap the scratch tmpfs inode count")
         if not policy.read_only_root and Capability.DISK_LIMIT in policy.required_capabilities:
@@ -590,10 +605,16 @@ class PodmanBackend(Backend):
                 "DISK_LIMIT cannot be required with a workspace: Podman volumes have no quota"
             )
         checkpoints = Capability.CHECKPOINTS in policy.required_capabilities
-        if checkpoints and (policy.workspace or budget is not None or not policy.read_only_root):
+        if checkpoints and (
+            policy.workspace
+            or budget is not None
+            or not policy.read_only_root
+            or policy.mounts
+            or policy.network is not NetworkAccess.NONE
+        ):
             raise SandboxCapabilityError(
-                "Podman checkpoints cannot be combined with workspaces, instance budgets "
-                "or a writable root"
+                "Podman checkpoints cannot be combined with workspaces, instance budgets, "
+                "a writable root, bind mounts or enabled networking"
             )
         if checkpoints and _client_refuses_checkpoints():
             raise SandboxCapabilityError(_NON_ROOT_CLIENT)
@@ -630,6 +651,17 @@ class PodmanBackend(Backend):
             if engine.rootless:
                 raise SandboxCapabilityError("CRIU checkpoints require a rootful Podman engine")
             await _probe_checkpoint(engine, sandbox_id)
+        network = "none"
+        if policy.network is NetworkAccess.ENABLED:
+            if not engine.rootless:
+                network = "bridge"
+            elif engine.rootless_network in {"pasta", "slirp4netns"}:
+                network = engine.rootless_network
+            else:
+                raise SandboxCapabilityError(
+                    "the rootless Podman engine reports no supported user-mode network"
+                )
+        mounts = await resolve_mounts(policy.mounts)
         session = _PodmanSession(
             engine,
             limits,
@@ -637,6 +669,8 @@ class PodmanBackend(Backend):
             scratch_bytes=policy.scratch_bytes,
             checkpoints=checkpoints,
             read_only_root=policy.read_only_root,
+            network=network,
+            mounts=mounts,
         )
         try:
             await session._allocate_instance(budget, workspace=policy.workspace)
@@ -948,8 +982,12 @@ class _PodmanSession(BackendSession):
         scratch_bytes: int | None = None,
         checkpoints: bool = False,
         read_only_root: bool = True,
+        network: str = "none",
+        mounts: tuple[ResolvedMount, ...] = (),
     ) -> None:
         self._engine = engine
+        self._network = network
+        self._mounts = mounts
         self._limits = limits if limits is not None else _Limits()
         self._sandbox_id = sandbox_id
         self._scratch_bytes = scratch_bytes
@@ -1082,6 +1120,18 @@ class _PodmanSession(BackendSession):
             args.extend(
                 ("--mount", f"type=volume,source={self._volume},destination={_WORKSPACE},U=true")
             )
+        for mount in self._mounts:
+            options = ",".join(
+                f"{flag}=true"
+                for flag in ("nosuid", "nodev") + (() if mount.mount.executable else ("noexec",))
+            )
+            args.extend(
+                (
+                    "--mount",
+                    f"type=bind,src={mount.host_path},dst={mount.mount.target},"
+                    f"ro={'true' if mount.mount.read_only else 'false'},{options}",
+                )
+            )
         return tuple(args)
 
     @override
@@ -1107,7 +1157,7 @@ class _PodmanSession(BackendSession):
                 "--label",
                 f"{_EXECUTION_LABEL}={execution_id}",
                 "--network",
-                "none",
+                self._network,
                 "--read-only" if self._read_only_root else "--read-only=false",
                 "--read-only-tmpfs=false",
                 "--cap-drop",
@@ -1284,7 +1334,7 @@ class _PodmanSession(BackendSession):
         ):
             raise SandboxCapabilityError("Podman did not apply the requested resource limits")
         expected = {
-            "NetworkMode": "none",
+            "NetworkMode": self._network,
             "PidMode": "private",
             "IpcMode": "private",
             "UTSMode": "private",
@@ -1294,6 +1344,8 @@ class _PodmanSession(BackendSession):
             any(host.get(key) != value for key, value in expected.items())
             or host.get("ReadonlyRootfs") is not self._read_only_root
             or host.get("Privileged") is not False
+            or host.get("PortBindings") not in (None, {})
+            or host.get("PublishAllPorts") not in (None, False)
         ):
             raise SandboxCapabilityError("Podman did not apply the required container isolation")
         dropped = host.get("CapDrop")
@@ -1381,29 +1433,67 @@ class _PodmanSession(BackendSession):
                 raise SandboxCapabilityError("Podman did not apply the size-capped scratch tmpfs")
         binds = host.get("Binds")
         mounts_value = data.get("Mounts")
-        if not self._volume_ready:
-            if binds not in (None, []) or mounts_value not in (None, []):
-                raise SandboxCapabilityError("Podman added an unexpected bind or volume mount")
-            return
-        prefix = f"{self._volume}:{_WORKSPACE}:"
+        binds_list = [] if binds is None else binds
+        mounts_list = [] if mounts_value is None else mounts_value
+        expected = len(self._mounts) + (1 if self._volume_ready else 0)
         if (
-            not isinstance(binds, list)
-            or len(binds) != 1
-            or not isinstance(binds[0], str)
-            or not binds[0].startswith(prefix)
-            or not {"nosuid", "nodev"}.issubset(binds[0][len(prefix) :].split(","))
-            or not isinstance(mounts_value, list)
-            or len(mounts_value) != 1
+            not isinstance(binds_list, list)
+            or not isinstance(mounts_list, list)
+            or len(binds_list) != expected
+            or len(mounts_list) != expected
+            or not all(isinstance(item, str) for item in binds_list)
         ):
-            raise SandboxCapabilityError("Podman did not mount exactly the owned workspace")
-        mount = _mapping(mounts_value[0], "workspace mount")
-        if (
-            mount.get("Type") != "volume"
-            or mount.get("Name") != self._volume
-            or mount.get("Destination") != _WORKSPACE
-            or mount.get("RW") is not True
-        ):
-            raise SandboxCapabilityError("Podman did not mount exactly the owned workspace")
+            raise SandboxCapabilityError("Podman did not mount exactly the requested paths")
+        bind_options: dict[str, set[str]] = {}
+        for entry in binds_list:
+            source, separator, rest = str(entry).partition(":/")
+            target, _, options = ("/" + rest).partition(":")
+            if not separator or target in bind_options:
+                raise SandboxCapabilityError("Podman reported an unexpected bind entry")
+            bind_options[target] = set(options.split(","))
+            bind_options[target].add("source=" + source)
+        by_target: dict[str, dict[str, object]] = {}
+        for item in mounts_list:
+            mount = _mapping(item, "container mount")
+            destination = mount.get("Destination")
+            if not isinstance(destination, str) or destination in by_target:
+                raise SandboxCapabilityError("Podman reported an unexpected mount entry")
+            by_target[destination] = mount
+        if self._volume_ready:
+            options = bind_options.get(_WORKSPACE, set())
+            mount = by_target.get(_WORKSPACE, {})
+            if (
+                f"source={self._volume}" not in options
+                or not {"nosuid", "nodev"}.issubset(options)
+                or mount.get("Type") != "volume"
+                or mount.get("Name") != self._volume
+                or mount.get("RW") is not True
+            ):
+                raise SandboxCapabilityError("Podman did not mount exactly the owned workspace")
+        for resolved in self._mounts:
+            target = resolved.mount.target
+            options = bind_options.get(target)
+            mount = by_target.get(target)
+            if options is None or mount is None:
+                raise SandboxCapabilityError(f"Podman did not apply the bind mount at {target}")
+            mount_options = mount.get("Options")
+            flags = set(mount_options) if isinstance(mount_options, list) else set()
+            required = {"nosuid", "nodev"}
+            noexec = not resolved.mount.executable
+            if (
+                f"source={resolved.engine_path}" not in options
+                or mount.get("Type") != "bind"
+                or mount.get("Source") != resolved.engine_path
+                or mount.get("RW") is not (not resolved.mount.read_only)
+                or ("ro" in options) is not resolved.mount.read_only
+                or not required.issubset(options)
+                or not required.issubset(flags)
+                or ("noexec" in options) is not noexec
+                or ("noexec" in flags) is not noexec
+            ):
+                raise SandboxCapabilityError(
+                    f"Podman did not apply the requested bind mount options at {target}"
+                )
 
     @override
     async def start_boundary(

@@ -35,6 +35,7 @@ from .errors import (
 )
 from .events import EventKind, EventSink, LoggingEventSink, SandboxEvent
 from .models import (
+    PROXY_ENVIRONMENT,
     ArtifactKind,
     ArtifactManifest,
     ArtifactSignature,
@@ -730,6 +731,24 @@ class ExecutionHandle:
         return self._termination
 
 
+def _with_egress_proxy(request: ExecutionRequest, proxy: str | None) -> ExecutionRequest:
+    """Return ``request`` with the policy's proxy variables, refusing conflicts."""
+    if proxy is None:
+        return request
+    conflicts = sorted(
+        name
+        for name in PROXY_ENVIRONMENT
+        if name in request.environment and request.environment[name] != proxy
+    )
+    if conflicts:
+        raise ValueError(
+            f"request environment {', '.join(conflicts)} conflicts with the policy egress_proxy"
+        )
+    environment = dict(request.environment)
+    environment.update(dict.fromkeys(PROXY_ENVIRONMENT, proxy))
+    return replace(request, environment=environment)
+
+
 class SandboxInstance:
     """An async owner of independent, per-execution backend boundaries."""
 
@@ -821,6 +840,7 @@ class SandboxInstance:
         """
         if not isinstance(request, ExecutionRequest):
             raise TypeError("request must be an ExecutionRequest")
+        request = _with_egress_proxy(request, self.policy.egress_proxy)
         async with self._lock:
             if self._state != "ready":
                 raise SandboxStateError("sandbox instance is not accepting executions")

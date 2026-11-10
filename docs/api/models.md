@@ -17,6 +17,8 @@ construction. Building them performs no I/O.
 
 ::: isolattice.TransportProtocol
 
+::: isolattice.BindMount
+
 ## Execution
 
 ::: isolattice.ExecutionRequest

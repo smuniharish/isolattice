@@ -111,10 +111,12 @@ a rootful engine and fail closed on rootless connections.
 ## Enforced configuration
 
 Before the workload starts, Isolattice inspects each container and rejects any
-mismatch: resolved image ID, private PID/IPC/UTS/cgroup namespaces, `network=none`,
-read-only root (unless `read_only_root=False`), non-root UID/GID, dropped baseline
-capabilities, `no-new-privileges`, no restart, healthcheck or logging, no binds,
-devices or unexpected mounts, and the explicit environment. For limited executions a
+mismatch: resolved image ID, private PID/IPC/UTS/cgroup namespaces, the requested
+network mode with no published ports, read-only root (unless
+`read_only_root=False`), non-root UID/GID, dropped baseline capabilities,
+`no-new-privileges`, no restart, healthcheck or logging, no devices, exactly the
+requested bind mounts with their options and no other mounts, and the explicit
+environment. For limited executions a
 `/bin/sh` prelude reads `memory.max`, `memory.swap.max`, `cpu.max` and `pids.max` inside
 the container before executing argv.
 
@@ -126,6 +128,12 @@ the container before executing argv.
   instance closes. Volumes have no quota.
 - `instance_budget` creates one owned pod per instance; its memory and CPU budgets are
   shared by all executions. Aggregate process budgets are rejected.
+- `network=NetworkAccess.ENABLED` attaches the engine's rootless user-mode network
+  (`pasta` or `slirp4netns`, from `podman info`) or `bridge` on a rootful engine.
+  Egress is unrestricted; no ports are published.
+- `mounts` bind symlink-resolved host paths `nosuid` and `nodev`, read-only and
+  `noexec` unless a `BindMount` opts out. See
+  [bind mounts](../guides/filesystem-isolation.md#bind-mounts).
 
 ## Snapshots
 
@@ -178,8 +186,8 @@ See [snapshots](../guides/snapshots.md).
 Requiring `Capability.CHECKPOINTS` on a rootful engine probes CRIU with a throwaway
 container during `create()`. `ExecutionHandle.checkpoint(key)` then dumps a running
 execution (it keeps running) and `SandboxInstance.restore(key)` resumes it in another
-instance. Checkpoints cannot be combined with workspaces, instance budgets or a writable
-root. Archives contain workload memory; treat them as sensitive, trusted restore inputs.
+instance. Checkpoints cannot be combined with workspaces, instance budgets, a writable
+root, bind mounts or enabled networking. Archives contain workload memory; treat them as sensitive, trusted restore inputs.
 
 ```python
 from isolattice import Capability, ExecutionRequest, Sandbox, SandboxPolicy
@@ -204,8 +212,8 @@ See [checkpoints](../guides/checkpoints.md).
 
 | Capability | Reported state | Reason |
 | --- | --- | --- |
-| `FILESYSTEM_ISOLATION` | LIMITED | Read-only image root; the only host-backed mount is the owned workspace volume |
-| `NETWORK_ISOLATION` | LIMITED | Engine network namespace with networking disabled |
+| `FILESYSTEM_ISOLATION` | LIMITED | Read-only image root; host-backed mounts are the owned workspace volume and explicit bind mounts |
+| `NETWORK_ISOLATION` | LIMITED | Engine network namespace, disabled by default; `ENABLED` is unrestricted egress |
 | `PROCESS_ISOLATION` | LIMITED | Private PID namespace; hostile-workload qualification incomplete |
 | `VERIFIED_TERMINATION` | LIMITED | Engine-reported state and owned container removal |
 | `ENVIRONMENT_ISOLATION` | LIMITED | Image environment removed; explicit values are visible to the engine |
@@ -217,9 +225,10 @@ See [checkpoints](../guides/checkpoints.md).
 | `INSTANCE_LIMITS` | SUPPORTED on rootful | Pod `memory.max` and `cpu.max`; UNSUPPORTED rootless |
 | `CHECKPOINTS` | LIMITED on rootful | CRIU, enabled only when required; UNSUPPORTED rootless |
 | `PAUSE` | SUPPORTED on cgroup v2 or rootful | `podman pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
+| `BIND_MOUNTS` | SUPPORTED | Resolved host paths with verified `nosuid`, `nodev`, `ro` and `noexec` options |
 
-`NETWORK_ISOLATION` is LIMITED, so requiring it fails closed. Policies must use
-`network=NetworkAccess.NONE`.
+`NETWORK_ISOLATION` is LIMITED, so requiring it fails closed. Policies may use
+`network=NetworkAccess.NONE` (the default) or `ENABLED`; `ALLOWLIST` is rejected.
 
 ## Limitations
 
@@ -228,7 +237,8 @@ See [checkpoints](../guides/checkpoints.md).
   execution authority; never pass it into workloads.
 - Environment values and command arguments are visible to the engine owner. This is not
   a secret-delivery mechanism.
-- No network allowlists, host bind mounts or secrets.
+- No network allowlists or secrets. Bind-mount sources are resolved once on the
+  client, and a writable mount lets the workload change host files.
 - Container snapshots exclude the workspace volume and `/tmp`.
 - On Windows and macOS the engine runs in a Linux VM, so its paths and networking are
   those of the VM.

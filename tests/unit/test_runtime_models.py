@@ -132,7 +132,10 @@ def test_request_copies_mutable_inputs() -> None:
 @pytest.mark.parametrize(
     "policy",
     [
-        SandboxPolicy(network=NetworkAccess.ENABLED),
+        SandboxPolicy(
+            network=NetworkAccess.ENABLED,
+            required_capabilities=(Capability.CHECKPOINTS,),
+        ),
         SandboxPolicy(
             network=NetworkAccess.ALLOWLIST, egress_allowlist=(EgressRule("192.0.2.0/24"),)
         ),

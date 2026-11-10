@@ -274,6 +274,9 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
             CapabilityState.UNSUPPORTED,
             "macOS has no freezer that atomically stops a process tree; SIGSTOP races forks",
         ),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "the Seatbelt backend has no mount namespace"
+        ),
     }
     version = f" (macOS {host.version})" if host.version else ""
     return BackendReport(

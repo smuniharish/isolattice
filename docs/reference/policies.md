@@ -22,6 +22,8 @@ Passed to `Sandbox.create(policy=...)`; `None` means `SandboxPolicy()`.
 | `scratch_bytes` | `int` or `None` | `None` | Size cap for the per-execution `/tmp` |
 | `scratch_inodes` | `int` or `None` | `None` | Inode (file and directory) cap for `/tmp`; needs `scratch_bytes` |
 | `workspace` | `bool` | `False` | Create a persistent per-instance workspace |
+| `mounts` | `tuple[BindMount, ...]` | `()` | Host paths exposed in the sandbox; implemented on Podman |
+| `egress_proxy` | `str` or `None` | `None` | Proxy URL exported to every execution; needs `ALLOWLIST` |
 | `required_capabilities` | `tuple[Capability, ...]` | `()` | Capabilities that must be SUPPORTED, or creation fails |
 | `execution_timeout` | `float` | `30.0` | Seconds after backend launch; `ExecutionRequest.timeout` overrides it |
 | `startup_timeout` | `float` | `120.0` | Seconds for boundary allocation and verified backend start, separate from execution |
@@ -40,6 +42,12 @@ Validation at construction:
 - `scratch_inodes` requires `scratch_bytes`.
 - `egress_allowlist` must be nonempty for `ALLOWLIST` and empty for other modes;
   duplicate rules are rejected. Requiring `NETWORK_ALLOWLIST` needs `ALLOWLIST`.
+- At most 16 `mounts`, with distinct targets that do not nest. Any mount adds
+  `BIND_MOUNTS` to `required_capabilities`, so a backend without mount support
+  refuses the policy; requiring `BIND_MOUNTS` without mounts is rejected.
+- `egress_proxy` must be `http://IP:PORT` or `socks5://IP:PORT` with a literal IP
+  (IPv6 in brackets), needs `ALLOWLIST`, and an `egress_allowlist` TCP rule must
+  cover its address and port.
 
 Backend-specific acceptance is summarized in the
 [capability matrix](capabilities.md#backend-matrix) and the guides for
@@ -89,6 +97,24 @@ On Windows backends `argv[0]` must be an absolute path with a drive letter.
 build argv for an inline script; extra arguments are positional parameters, never
 concatenated into the script. `inherit_environment("LANG", "TZ", source=os.environ)`
 returns a dict holding only those variables to pass as `environment`.
+
+## BindMount
+
+Frozen host-path mount used by `SandboxPolicy.mounts`.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `source` | `str` | required | Absolute host path (POSIX, or a Windows drive path); UNC paths are rejected |
+| `target` | `str` | required | Normalized absolute path in the sandbox, not `/` and not under `/proc`, `/sys`, `/dev`, `/tmp`, `/run` or `/workspace` |
+| `read_only` | `bool` | `True` | `False` lets the workload modify host files |
+| `executable` | `bool` | `False` | `True` drops `noexec` |
+
+Paths must not contain NUL, newlines, commas or double quotes. When the sandbox is
+created, the backend resolves symbolic links once and refuses missing sources,
+sockets, devices, pipes and filesystem roots. Every mount is `nosuid` and `nodev`.
+Podman inspects the created container and refuses to start it unless the bind
+sources, targets and options match exactly. See
+[filesystem isolation](../guides/filesystem-isolation.md#bind-mounts).
 
 ## NetworkAccess
 

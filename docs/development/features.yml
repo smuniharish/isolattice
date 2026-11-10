@@ -34,9 +34,9 @@ categories:
     examples: examples/03-security/README.md
     security: docs/security/capability-enforcement.md
     planned_tests: [filesystem-escape, network-rebinding, host-secret-leak, privilege-device-denial]
-    implemented: [isolated-root, readonly-paths, writable-paths, path-restrictions, no-network, destination-allowlist, environment-isolation, process-visibility, privileges]
-    tests: [tests/unit/test_runtime_models.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_kubernetes_backend.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/windows_appcontainer.py, examples/10-kubernetes/kubernetes_network_policy.py]
+    implemented: [isolated-root, readonly-paths, writable-paths, mounts, path-restrictions, safe-cwd, no-network, enabled-network, destination-allowlist, inbound-outbound-restrictions, proxy, environment-isolation, secret-filtering, process-visibility, process-escape, devices, privileges, combined-policies]
+    tests: [tests/unit/test_runtime_models.py, tests/unit/test_policy_mounts.py, tests/unit/test_observability.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_kubernetes_backend.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/03-security/podman_mounts_network.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/windows_appcontainer.py, examples/10-kubernetes/kubernetes_network_policy.py, examples/15-observability/podman_audit_log.py]
   - id: resources
     category: 4
     status: partial

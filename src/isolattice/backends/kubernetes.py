@@ -298,6 +298,9 @@ def _report(
         ),
         Capability.WORKSPACE: CapabilityEvidence(unsupported, "not implemented for Kubernetes"),
         Capability.PAUSE: CapabilityEvidence(unsupported, "Kubernetes has no Pod pause operation"),
+        Capability.BIND_MOUNTS: CapabilityEvidence(
+            unsupported, "host paths are refused; node files are not caller files"
+        ),
     }
     return BackendReport(
         name="kubernetes",

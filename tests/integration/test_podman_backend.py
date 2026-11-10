@@ -3,16 +3,21 @@
 import asyncio
 import contextlib
 import os
+import shutil
 import sys
+import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from isolattice import (
+    BindMount,
     Capability,
     CapabilityState,
     ExecutionRequest,
+    NetworkAccess,
     PodmanBackend,
     Sandbox,
     SandboxBackendError,
@@ -575,6 +580,20 @@ EXAMPLE_CASES = [
         "podman",
     ),
     (
+        "03-security",
+        "podman_mounts_network.py",
+        (
+            "report input",
+            "Read-only mount: write denied",
+            "Output mount: written",
+            "Network: default route present",
+            "Host file unchanged: True",
+            "Size written to host: 13",
+            "Default policy routes: none",
+        ),
+        "podman",
+    ),
+    (
         "18-failure-scenarios",
         "podman_failures.py",
         (
@@ -721,3 +740,195 @@ def test_resource_policy_matches_live_delegation(podman_config: tuple[str, str])
                     await sandbox.create(policy=requested)
 
     asyncio.run(check())
+
+
+@pytest.fixture
+def mount_root(tmp_path: Path) -> Iterator[Path]:
+    """A host directory the engine can read.
+
+    Python 3.13+ on Windows gives ``mkdir(mode=0o700)`` directories, including
+    pytest's ``tmp_path``, an owner-only ACL that the Podman machine cannot read.
+    """
+    if os.name != "nt":
+        yield tmp_path
+        return
+    root = Path(tempfile.gettempdir()) / f"isolattice-mount-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
+def writable_directory(path: Path) -> Path:
+    path.mkdir()
+    # The rootless workload runs as a mapped nobody user, not as the host owner.
+    path.chmod(0o777)
+    return path
+
+
+def test_real_bind_mounts_enforce_read_only_and_noexec(
+    podman_config: tuple[str, str], mount_root: Path
+) -> None:
+    connection, image = podman_config
+    shared = mount_root / "shared"
+    shared.mkdir()
+    (shared / "input.txt").write_bytes(b"host-data\n")
+    script = shared / "tool.sh"
+    script.write_bytes(b"#!/bin/sh\necho EXECUTED\n")
+    script.chmod(0o755)
+    output = writable_directory(mount_root / "output")
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(
+            mounts=(
+                BindMount(str(shared), "/data"),
+                BindMount(str(shared), "/tools", executable=True),
+                BindMount(str(output), "/output", read_only=False),
+            ),
+            execution_timeout=60,
+            termination=fast_termination(),
+        )
+        probe = (
+            "cat /data/input.txt; "
+            "if touch /data/new 2>/dev/null; then echo RO_WRITE_ALLOWED; "
+            "else echo RO_WRITE_DENIED; fi; "
+            "if /data/tool.sh 2>/dev/null; then echo EXEC_ALLOWED; else echo EXEC_DENIED; fi; "
+            "/tools/tool.sh; "
+            "echo sandbox-result > /output/result.txt && echo RW_WRITE_OK; "
+            "ls /data"
+        )
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
+        assert result.exit_code == 0, result.stderr
+        assert b"host-data\n" in result.stdout
+        assert b"RO_WRITE_DENIED\n" in result.stdout
+        assert b"EXEC_DENIED\n" in result.stdout
+        assert b"EXECUTED\n" in result.stdout
+        assert b"RW_WRITE_OK\n" in result.stdout
+        assert result.termination.resources_released
+
+    asyncio.run(check())
+    assert (output / "result.txt").read_bytes() == b"sandbox-result\n"
+    assert not (shared / "new").exists()
+
+
+def test_real_missing_mount_source_fails_before_allocation(
+    podman_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_config
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(mounts=(BindMount(str(tmp_path / "missing"), "/data"),))
+        async with Sandbox(backend=backend) as sandbox:
+            with pytest.raises(SandboxCapabilityError, match="does not exist"):
+                await sandbox.create(policy=policy)
+
+    asyncio.run(check())
+
+
+def test_real_devices_are_denied(podman_config: tuple[str, str]) -> None:
+    connection, image = podman_config
+    probe = (
+        "if mknod /tmp/null c 1 3 2>/dev/null; then echo MKNOD_ALLOWED; "
+        "else echo MKNOD_DENIED; fi; "
+        'for node in /dev/*; do [ -b "$node" ] && echo BLOCK=$node; done; '
+        "if [ -e /dev/mem ] || [ -e /dev/kmsg ]; then echo HOST_DEVICE; fi; echo DONE"
+    )
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(
+            scratch_bytes=1048576, execution_timeout=60, termination=fast_termination()
+        )
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
+        assert result.exit_code == 0, result.stderr
+        assert b"MKNOD_DENIED\n" in result.stdout
+        assert b"BLOCK=" not in result.stdout
+        assert b"HOST_DEVICE" not in result.stdout
+        assert b"DONE\n" in result.stdout
+
+    asyncio.run(check())
+
+
+def test_real_enabled_network_has_egress_and_no_published_ports(
+    podman_config: tuple[str, str],
+) -> None:
+    connection, image = podman_config
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(
+            network=NetworkAccess.ENABLED,
+            execution_timeout=60,
+            termination=fast_termination(),
+        )
+        async with Sandbox(backend=backend) as sandbox:
+            async with await sandbox.create(policy=policy) as instance:
+                result = await instance.run(
+                    ExecutionRequest(argv=("/bin/sh", "-c", "/sbin/ip route; /sbin/ip -o link"))
+                )
+            assert result.exit_code == 0, result.stderr
+            assert b"default" in result.stdout
+            links = [line for line in result.stdout.splitlines() if b": lo:" not in line]
+            assert any(b"link/ether" in line for line in links)
+            async with await sandbox.create(policy=SandboxPolicy()) as instance:
+                isolated = await instance.run(ExecutionRequest(argv=("/sbin/ip", "route")))
+            assert isolated.stdout == b""
+
+    asyncio.run(check())
+
+
+def test_real_combined_policy(podman_config: tuple[str, str], mount_root: Path) -> None:
+    connection, image = podman_config
+    shared = mount_root / "shared"
+    shared.mkdir()
+    (shared / "input.txt").write_bytes(b"combined\n")
+    output = writable_directory(mount_root / "output")
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        report = await backend.discover()
+        limited = report.capabilities[Capability.MEMORY_LIMIT].state is CapabilityState.SUPPORTED
+        policy = SandboxPolicy(
+            network=NetworkAccess.ENABLED,
+            mounts=(
+                BindMount(str(shared), "/data"),
+                BindMount(str(output), "/output", read_only=False),
+            ),
+            memory_bytes=67108864 if limited else None,
+            scratch_bytes=1048576,
+            execution_timeout=60,
+            termination=fast_termination(),
+        )
+        probe = (
+            "cp /data/input.txt /output/copy.txt; "
+            "head -c 2097152 /dev/zero > /tmp/fill 2>/dev/null && echo SCRATCH_UNBOUNDED; "
+            "touch / 2>/dev/null || echo ROOT_READ_ONLY; id -u; "
+            "/sbin/ip route | grep -q default && echo NETWORK; "
+            "cat /sys/fs/cgroup/memory.max 2>/dev/null || true"
+        )
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
+        assert b"SCRATCH_UNBOUNDED" not in result.stdout
+        assert b"ROOT_READ_ONLY\n" in result.stdout
+        assert b"65534\n" in result.stdout
+        assert b"NETWORK\n" in result.stdout
+        if limited:
+            assert b"67108864\n" in result.stdout
+        assert result.termination.resources_released
+
+    asyncio.run(check())
+    assert (output / "copy.txt").read_bytes() == b"combined\n"

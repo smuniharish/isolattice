@@ -156,8 +156,9 @@ class NoNetwork(RemoteAdmission):
 
 ## Limitations
 
-- Snapshots and checkpoints are not carried by the protocol. Run them on the server
-  host; a policy that requires them is rejected.
+- Snapshots, checkpoints, pause and bind mounts are not carried by the protocol.
+  Run them on the server host; a policy that requires them, or has any `mounts`, is
+  rejected, so a client can never mount the server's host paths.
 - Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
   Kubernetes. Other server backends report such sessions as unreconciled.
 - Running workloads never move between endpoints.
