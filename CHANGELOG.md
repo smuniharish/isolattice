@@ -74,6 +74,12 @@
   Object and Podman backends. The Linux backend now exposes `/dev/shm` as a link to
   the sandbox's bounded private `/tmp`, so POSIX semaphores and `multiprocessing`
   work inside it.
+- Policy configuration and customization: `PolicyValidator` baselines run by
+  `Sandbox(policy_validators=...)` and fail closed, strict `TomlConfigurationProvider`
+  and `MappingConfigurationProvider`, `select_backend()` with an injectable
+  `BackendResolver`, versioned `ExtensionPoint` contracts checked at class
+  definition and allowlisted `load_trusted_plugin()`. Verified live over rootless
+  Podman.
 - Optional `isolattice[otel]` integration records lifecycle event counts, execution
   durations by outcome and sandbox lifetimes through an injected OpenTelemetry meter
   without exporting IDs, event details or workload data, and

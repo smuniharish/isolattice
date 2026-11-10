@@ -13,6 +13,15 @@ from .backends import (
     WindowsJobBackend,
 )
 from .commands import CommandRunner, SubprocessRunner
+from .configuration import (
+    BaselinePolicyValidator,
+    ConfigurationProvider,
+    MappingConfigurationProvider,
+    PolicyValidator,
+    TomlConfigurationProvider,
+    policy_from_mapping,
+)
+from .contracts import CONTRACT_VERSION, ExtensionPoint, extension_points, load_trusted_plugin
 from .errors import (
     SandboxArtifactError,
     SandboxBackendError,
@@ -60,6 +69,7 @@ from .observability import (
     SecretRedactor,
     verify_audit_log,
 )
+from .resolution import BackendResolver, Candidate, CapabilityResolver, select_backend
 from .runtime import ExecutionHandle, Sandbox, SandboxInstance
 from .s3 import S3ArtifactStore, S3Credentials
 from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier, LocalArtifactStore
@@ -78,6 +88,7 @@ except PackageNotFoundError:  # pragma: no cover - only when run from an uninsta
     __version__ = "0.0.0"
 
 __all__ = [
+    "CONTRACT_VERSION",
     "ArtifactKind",
     "ArtifactManifest",
     "ArtifactSignature",
@@ -89,13 +100,18 @@ __all__ = [
     "AuditLogSummary",
     "Backend",
     "BackendReport",
+    "BackendResolver",
     "BackendSession",
+    "BaselinePolicyValidator",
     "Boundary",
     "BoundaryState",
+    "Candidate",
     "Capability",
     "CapabilityEvidence",
+    "CapabilityResolver",
     "CapabilityState",
     "CommandRunner",
+    "ConfigurationProvider",
     "DockerBackend",
     "EgressRule",
     "EventKind",
@@ -103,6 +119,7 @@ __all__ = [
     "ExecutionHandle",
     "ExecutionRequest",
     "ExecutionResult",
+    "ExtensionPoint",
     "FailedAttempt",
     "FanOutEventSink",
     "InstanceDiagnostics",
@@ -111,10 +128,12 @@ __all__ = [
     "LocalArtifactStore",
     "LoggingEventSink",
     "MacOSSeatbeltBackend",
+    "MappingConfigurationProvider",
     "NetworkAccess",
     "Observation",
     "OutputChunk",
     "PodmanBackend",
+    "PolicyValidator",
     "RecordingEventSink",
     "RedactingEventSink",
     "Redactor",
@@ -144,12 +163,17 @@ __all__ = [
     "TerminationPolicy",
     "TerminationReport",
     "TerminationVerificationError",
+    "TomlConfigurationProvider",
     "TransportProtocol",
     "WindowsAppContainerBackend",
     "WindowsJobBackend",
     "__version__",
+    "extension_points",
     "inherit_environment",
+    "load_trusted_plugin",
+    "policy_from_mapping",
     "run_supervised",
+    "select_backend",
     "terminate_boundary",
     "validate_artifact_key",
     "verify_audit_log",

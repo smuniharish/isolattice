@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+from .contracts import ExtensionPoint
 from .errors import SandboxBackendError, TerminationVerificationError
 from .models import TerminationPolicy, TerminationReport
 
@@ -44,7 +45,7 @@ class Observation:
     detail: str = ""
 
 
-class TerminationDriver(ABC):
+class TerminationDriver(ExtensionPoint):
     """Identity-bound control of one boundary.
 
     Attributes:

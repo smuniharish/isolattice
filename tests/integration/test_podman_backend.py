@@ -495,6 +495,20 @@ EXAMPLE_CASES = [
         "podman",
     ),
     (
+        "14-customization",
+        "podman_policy_configuration.py",
+        (
+            "Provider conformance: passed",
+            "Policies: loose, untrusted",
+            "Untrusted plugin refused: True",
+            "Selected the reachable backend: True",
+            "Loose policy refused by the baseline: True",
+            "Output: baseline-checked",
+            "Termination: terminated",
+        ),
+        "podman",
+    ),
+    (
         "15-observability",
         "podman_event_sink.py",
         (

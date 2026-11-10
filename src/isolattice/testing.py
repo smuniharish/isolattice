@@ -11,9 +11,11 @@ import uuid
 from typing import TYPE_CHECKING
 
 from ._async import raise_with_cleanup
-from .errors import SandboxArtifactError
-from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk
+from .configuration import ConfigurationProvider, PolicyValidator
+from .errors import SandboxArtifactError, SandboxCapabilityError
+from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk, SandboxPolicy
 from .observability import Redactor
+from .resolution import BackendResolver, Candidate
 from .storage import ArtifactStore
 
 if TYPE_CHECKING:
@@ -24,7 +26,10 @@ __all__ = [
     "ConformanceError",
     "check_artifact_store",
     "check_authenticator",
+    "check_backend_resolver",
+    "check_configuration_provider",
     "check_placement_strategy",
+    "check_policy_validator",
     "check_redactor",
 ]
 
@@ -109,6 +114,98 @@ async def check_authenticator(
     for token in rejected:
         if await authenticator.authenticate(token) is not None:
             raise ConformanceError("an invalid token was authenticated")
+
+
+def check_policy_validator(
+    validator: object, *, admitted: Iterable[SandboxPolicy], refused: Iterable[SandboxPolicy]
+) -> None:
+    """Verify that a ``PolicyValidator`` admits and refuses policies consistently.
+
+    Each policy in ``admitted`` must pass twice, and each policy in ``refused`` must
+    raise ``SandboxCapabilityError`` twice, so the decision is deterministic.
+
+    Raises:
+        TypeError: If ``validator`` is not a ``PolicyValidator``.
+        ValueError: If no policies are given.
+        ConformanceError: If a decision differs from the expectation.
+    """
+    if not isinstance(validator, PolicyValidator):
+        raise TypeError("validator must be a PolicyValidator")
+    accepted, rejected = tuple(admitted), tuple(refused)
+    if not accepted and not rejected:
+        raise ValueError("at least one admitted or refused policy is required")
+    for policy in accepted:
+        for _ in range(2):
+            try:
+                validator.validate(policy)
+            except SandboxCapabilityError as error:
+                raise ConformanceError("an admissible policy was refused") from error
+    for policy in rejected:
+        for _ in range(2):
+            try:
+                validator.validate(policy)
+            except SandboxCapabilityError:
+                continue
+            raise ConformanceError("a refused policy did not raise SandboxCapabilityError")
+
+
+async def check_configuration_provider(provider: object) -> None:
+    """Verify that a ``ConfigurationProvider`` serves exactly the policies it names.
+
+    ``names()`` must return unique strings in a stable order, each name must
+    resolve to a ``SandboxPolicy``, and an undefined name must raise ``KeyError``.
+
+    Raises:
+        TypeError: If ``provider`` is not a ``ConfigurationProvider``.
+        ConformanceError: If the provider violates its contract.
+    """
+    if not isinstance(provider, ConfigurationProvider):
+        raise TypeError("provider must be a ConfigurationProvider")
+    names = await provider.names()
+    if not isinstance(names, tuple) or not all(isinstance(name, str) for name in names):
+        raise ConformanceError("names() must return a tuple of strings")
+    if len(set(names)) != len(names) or await provider.names() != names:
+        raise ConformanceError("names() must be unique and stable")
+    for name in names:
+        if not isinstance(await provider.policy(name), SandboxPolicy):
+            raise ConformanceError(f"policy {name!r} is not a SandboxPolicy")
+    missing = f"undefined-{uuid.uuid4().hex}"
+    try:
+        await provider.policy(missing)
+    except KeyError:
+        return
+    raise ConformanceError("an undefined policy name did not raise KeyError")
+
+
+async def check_backend_resolver(
+    resolver: object, policy: SandboxPolicy, candidates: Iterable[Candidate]
+) -> None:
+    """Verify that a ``BackendResolver`` only chooses among its candidates.
+
+    The resolver must, twice, return one of the candidates' backends (by
+    identity) or raise ``SandboxCapabilityError``, and must refuse an empty
+    candidate list.
+
+    Raises:
+        TypeError: If ``resolver`` is not a ``BackendResolver``.
+        ConformanceError: If the resolver chose an unknown backend or accepted no
+            candidates.
+    """
+    if not isinstance(resolver, BackendResolver):
+        raise TypeError("resolver must be a BackendResolver")
+    offered = tuple(candidates)
+    for _ in range(2):
+        try:
+            chosen = await resolver.resolve(policy, offered)
+        except SandboxCapabilityError:
+            continue
+        if not any(chosen is candidate.backend for candidate in offered):
+            raise ConformanceError("the resolver returned a backend it was not offered")
+    try:
+        await resolver.resolve(policy, ())
+    except SandboxCapabilityError:
+        return
+    raise ConformanceError("the resolver accepted an empty candidate list")
 
 
 async def _chunks(parts: Iterable[bytes]) -> AsyncIterator[OutputChunk]:

@@ -65,6 +65,7 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-027 | Implemented | Kubernetes network restrictions use owned NetworkPolicies and an in-Pod canary before workload release; CNI and policy administration remain trusted |
 | ADR-028 | Implemented | Boundary allocation and verified startup have a separate policy deadline; execution time begins after backend launch |
 | ADR-029 | Implemented | Pools and restart supervision are composed from instances in the core; an instance is reused and a workload restarted only after verified termination |
+| ADR-030 | Implemented | Extension points carry an integer contract version checked at class definition; implementations load by reference only from an explicit caller allowlist, refining ADR-009 without a registry |
 
 ADR-024 uses the OpenTelemetry Metrics API rather than coupling Isolattice to an
 exporter or collector. The application owns provider, reader and exporter
@@ -92,6 +93,16 @@ Unit tamper tests and a live Podman snapshot example validate the flow; they do
 not qualify signer authorization, key custody, rotation or artifact
 confidentiality.
 
+ADR-030 answers the contract-versioning question. Every public ABC derives from
+`ExtensionPoint`, whose `contract_version` is bumped on an incompatible change; an
+implementation that pins another version fails with `TypeError` when its class is
+defined rather than misbehaving later. ADR-009 still holds: nothing is discovered
+through entry points or a registry. `load_trusted_plugin()` only resolves a
+`module:Qualified.Name` reference the caller explicitly trusted, before importing
+anything, and requires a concrete subclass of the requested extension point.
+Policy validators, configuration providers and backend resolvers are additive and
+can only refuse or choose: backend `prepare()` still enforces the policy.
+
 ## Open questions
 
 1. Security qualification criteria, including independent adversarial review,
@@ -101,4 +112,4 @@ confidentiality.
    API-object deletion.
 4. Artifact signer authorization and key rotation, confidentiality, and the CRIU
    restore compatibility matrix.
-5. Public contract versioning for extension points.
+5. Resolved by ADR-030: extension-point contract versions and allowlisted loading.

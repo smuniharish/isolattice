@@ -1,0 +1,309 @@
+"""Policy admission validators and configuration providers.
+
+A :class:`PolicyValidator` is an admission check that ``Sandbox.create()`` runs
+before any backend work. Validators can only refuse a policy: they receive the
+immutable policy, cannot replace it, and the backend still validates and enforces
+everything afterwards. A validator is therefore never a way to bypass a backend
+refusal.
+
+A :class:`ConfigurationProvider` supplies named policies from configuration the
+application owns, such as a TOML file. Parsing is strict: unknown keys, wrong types
+and invalid values are refused, and every value goes through the same model
+validation as policies built in code.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import os
+import tomllib
+from abc import abstractmethod
+from collections.abc import Collection, Mapping
+from dataclasses import fields
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from .contracts import ExtensionPoint
+from .errors import SandboxCapabilityError
+from .models import (
+    Capability,
+    EgressRule,
+    NetworkAccess,
+    ResourceBudget,
+    SandboxPolicy,
+    TerminationPolicy,
+    TransportProtocol,
+)
+
+__all__ = [
+    "BaselinePolicyValidator",
+    "ConfigurationProvider",
+    "MappingConfigurationProvider",
+    "PolicyValidator",
+    "TomlConfigurationProvider",
+    "policy_from_mapping",
+]
+
+MAX_CONFIGURATION_BYTES = 1024 * 1024
+MAX_POLICY_NAME = 128
+
+
+class PolicyValidator(ExtensionPoint):
+    """An admission check run by ``Sandbox.create()`` before any backend work.
+
+    ``validate()`` must be fast, side-effect free and must not block: it runs on the
+    event loop. Raise ``SandboxCapabilityError`` to refuse; any other exception also
+    refuses the policy, wrapped in ``SandboxCapabilityError``. A return value is
+    ignored, so a validator cannot accept on a backend's behalf or alter the policy.
+    """
+
+    @abstractmethod
+    def validate(self, policy: SandboxPolicy) -> None:
+        """Raise ``SandboxCapabilityError`` when ``policy`` is not admissible."""
+
+
+class BaselinePolicyValidator(PolicyValidator):
+    """Refuse policies weaker than an organization-wide baseline.
+
+    Args:
+        required_capabilities: Capabilities every policy must list as required, so
+            the backend fails closed when it cannot enforce them.
+        allowed_network: Network modes a policy may use; ``None`` allows all.
+        max_execution_timeout: Upper bound for ``execution_timeout`` in seconds.
+        max_memory_bytes: Every policy must set ``memory_bytes`` no larger than this.
+        require_read_only_root: Refuse policies with a writable root filesystem.
+    """
+
+    def __init__(
+        self,
+        *,
+        required_capabilities: Collection[Capability] = (),
+        allowed_network: Collection[NetworkAccess] | None = None,
+        max_execution_timeout: float | None = None,
+        max_memory_bytes: int | None = None,
+        require_read_only_root: bool = False,
+    ) -> None:
+        if isinstance(required_capabilities, (str, bytes)) or not all(
+            isinstance(item, Capability) for item in required_capabilities
+        ):
+            raise TypeError("required_capabilities must contain Capability values")
+        if allowed_network is not None and (
+            isinstance(allowed_network, (str, bytes))
+            or not allowed_network
+            or not all(isinstance(item, NetworkAccess) for item in allowed_network)
+        ):
+            raise TypeError("allowed_network must be a nonempty collection of NetworkAccess")
+        if max_execution_timeout is not None and (
+            isinstance(max_execution_timeout, bool)
+            or not isinstance(max_execution_timeout, (int, float))
+            or not math.isfinite(max_execution_timeout)
+            or max_execution_timeout <= 0
+        ):
+            raise ValueError("max_execution_timeout must be a finite positive number")
+        if max_memory_bytes is not None and (
+            type(max_memory_bytes) is not int or max_memory_bytes <= 0
+        ):
+            raise ValueError("max_memory_bytes must be a positive integer")
+        if type(require_read_only_root) is not bool:
+            raise TypeError("require_read_only_root must be a bool")
+        self._required = frozenset(required_capabilities)
+        self._network = None if allowed_network is None else frozenset(allowed_network)
+        self._timeout = max_execution_timeout
+        self._memory = max_memory_bytes
+        self._read_only = require_read_only_root
+
+    def validate(self, policy: SandboxPolicy) -> None:
+        """Refuse ``policy`` with every baseline violation listed."""
+        problems: list[str] = []
+        missing = sorted(item.value for item in self._required - set(policy.required_capabilities))
+        if missing:
+            problems.append(f"must require {', '.join(missing)}")
+        if self._network is not None and policy.network not in self._network:
+            problems.append(f"network {policy.network.value} is not allowed")
+        if self._timeout is not None and policy.execution_timeout > self._timeout:
+            problems.append(f"execution_timeout exceeds {self._timeout:g} seconds")
+        if self._memory is not None and (
+            policy.memory_bytes is None or policy.memory_bytes > self._memory
+        ):
+            problems.append(f"memory_bytes must be set to at most {self._memory}")
+        if self._read_only and not policy.read_only_root:
+            problems.append("the root filesystem must be read-only")
+        if problems:
+            raise SandboxCapabilityError("policy violates the baseline: " + "; ".join(problems))
+
+
+def run_validators(validators: tuple[PolicyValidator, ...], policy: SandboxPolicy) -> None:
+    """Run admission validators in order; any failure refuses the policy."""
+    for validator in validators:
+        try:
+            validator.validate(policy)
+        except SandboxCapabilityError:
+            raise
+        except Exception as error:
+            raise SandboxCapabilityError(
+                f"policy validator {type(validator).__name__} failed; the policy is refused"
+            ) from error
+
+
+def _table(value: object, name: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
+        raise TypeError(f"{name} must be a table with string keys")
+    return value
+
+
+def _strict(cls: type, value: object, name: str) -> dict[str, Any]:
+    table = _table(value, name)
+    allowed = {item.name for item in fields(cls)}
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise ValueError(f"{name} has unknown keys: {', '.join(unknown)}")
+    return dict(table)
+
+
+def _sequence(value: object, name: str) -> tuple[object, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise TypeError(f"{name} must be an array")
+    return tuple(value)
+
+
+def _enum[E: (NetworkAccess, Capability, TransportProtocol)](
+    kind: type[E], value: object, name: str
+) -> E:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    try:
+        return kind(value)
+    except ValueError as error:
+        choices = ", ".join(item.value for item in kind)
+        raise ValueError(f"{name} must be one of: {choices}") from error
+
+
+def policy_from_mapping(data: Mapping[str, object]) -> SandboxPolicy:
+    """Build a ``SandboxPolicy`` from plain configuration data, refusing unknown keys.
+
+    Enumerations are their string values, ``egress_allowlist`` is an array of
+    ``{cidr, ports, protocol}`` tables, and ``instance_budget`` and ``termination``
+    are tables of their model fields.
+    """
+    values = _strict(SandboxPolicy, data, "policy")
+    if "network" in values:
+        values["network"] = _enum(NetworkAccess, values["network"], "network")
+    if "required_capabilities" in values:
+        values["required_capabilities"] = tuple(
+            _enum(Capability, item, "required_capabilities")
+            for item in _sequence(values["required_capabilities"], "required_capabilities")
+        )
+    if "egress_allowlist" in values:
+        rules = []
+        for item in _sequence(values["egress_allowlist"], "egress_allowlist"):
+            rule = _strict(EgressRule, item, "egress_allowlist entry")
+            if "ports" in rule:
+                rule["ports"] = _sequence(rule["ports"], "ports")
+            if "protocol" in rule:
+                rule["protocol"] = _enum(TransportProtocol, rule["protocol"], "protocol")
+            rules.append(EgressRule(**rule))
+        values["egress_allowlist"] = tuple(rules)
+    if "instance_budget" in values:
+        values["instance_budget"] = ResourceBudget(
+            **_strict(ResourceBudget, values["instance_budget"], "instance_budget")
+        )
+    if "termination" in values:
+        values["termination"] = TerminationPolicy(
+            **_strict(TerminationPolicy, values["termination"], "termination")
+        )
+    return SandboxPolicy(**values)
+
+
+def _check_name(name: object) -> str:
+    if not isinstance(name, str) or not 1 <= len(name) <= MAX_POLICY_NAME:
+        raise ValueError(f"policy names must be 1 to {MAX_POLICY_NAME} characters")
+    return name
+
+
+class ConfigurationProvider(ExtensionPoint):
+    """A source of named sandbox policies owned by the application."""
+
+    @abstractmethod
+    async def policy(self, name: str) -> SandboxPolicy:
+        """Return the named policy, or raise ``KeyError`` when it is not defined."""
+
+    @abstractmethod
+    async def names(self) -> tuple[str, ...]:
+        """Return the defined policy names in a stable order."""
+
+
+class MappingConfigurationProvider(ConfigurationProvider):
+    """Named policies held in memory, built in code or parsed elsewhere."""
+
+    def __init__(self, policies: Mapping[str, SandboxPolicy]) -> None:
+        if not isinstance(policies, Mapping):
+            raise TypeError("policies must be a mapping")
+        checked: dict[str, SandboxPolicy] = {}
+        for name, policy in policies.items():
+            if not isinstance(policy, SandboxPolicy):
+                raise TypeError("policies must map names to SandboxPolicy")
+            checked[_check_name(name)] = policy
+        self._policies = MappingProxyType(checked)
+
+    async def policy(self, name: str) -> SandboxPolicy:
+        """Return the named policy."""
+        try:
+            return self._policies[name]
+        except KeyError:
+            raise KeyError(name) from None
+
+    async def names(self) -> tuple[str, ...]:
+        """Return the policy names, sorted."""
+        return tuple(sorted(self._policies))
+
+
+class TomlConfigurationProvider(ConfigurationProvider):
+    """Named policies under ``[policies.<name>]`` tables in a TOML file.
+
+    The file is read off the event loop on every call, so edits apply to later
+    calls, and it is refused when larger than ``max_bytes``. Every table is parsed
+    with :func:`policy_from_mapping`, so one invalid policy makes the whole file
+    invalid instead of silently skipping it.
+    """
+
+    def __init__(
+        self, path: str | os.PathLike[str], *, max_bytes: int = MAX_CONFIGURATION_BYTES
+    ) -> None:
+        if not isinstance(path, (str, os.PathLike)):
+            raise TypeError("path must be a path")
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        self._path = Path(path)
+        self._max_bytes = max_bytes
+
+    def _read(self) -> dict[str, SandboxPolicy]:
+        with self._path.open("rb") as handle:
+            data = handle.read(self._max_bytes + 1)
+        if len(data) > self._max_bytes:
+            raise ValueError(f"{self._path} is larger than {self._max_bytes} bytes")
+        document = tomllib.loads(data.decode("utf-8"))
+        unknown = sorted(set(document) - {"policies"})
+        if unknown:
+            raise ValueError(f"{self._path} has unknown top-level keys: {', '.join(unknown)}")
+        tables = _table(document.get("policies", {}), "policies")
+        return {
+            _check_name(name): policy_from_mapping(_table(table, f"policies.{name}"))
+            for name, table in tables.items()
+        }
+
+    async def _load(self) -> dict[str, SandboxPolicy]:
+        return await asyncio.to_thread(self._read)
+
+    async def policy(self, name: str) -> SandboxPolicy:
+        """Read the file and return the named policy."""
+        policies = await self._load()
+        try:
+            return policies[name]
+        except KeyError:
+            raise KeyError(name) from None
+
+    async def names(self) -> tuple[str, ...]:
+        """Read the file and return its policy names, sorted."""
+        return tuple(sorted(await self._load()))

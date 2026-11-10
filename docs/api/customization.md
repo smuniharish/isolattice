@@ -1,0 +1,115 @@
+# Policy configuration and customization
+
+Isolattice has no global plugin registry: every extension point is an abstract base
+class passed explicitly as an instance. This page covers the extension points that
+shape *which* policy is used and *where* it runs, plus versioning and trusted loading
+of implementations.
+
+| Extension point | Default implementation | Used by |
+| --- | --- | --- |
+| `PolicyValidator` | `BaselinePolicyValidator` | `Sandbox(policy_validators=[...])`, before any backend work |
+| `ConfigurationProvider` | `MappingConfigurationProvider`, `TomlConfigurationProvider` | Your application, to look up named `SandboxPolicy` values |
+| `BackendResolver` | `CapabilityResolver` | `select_backend(policy, backends, resolver=...)` |
+
+```python
+import asyncio
+
+from isolattice import (
+    BaselinePolicyValidator,
+    Capability,
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    TomlConfigurationProvider,
+    select_backend,
+)
+
+
+async def main() -> None:
+    policies = TomlConfigurationProvider("policies.toml")
+    policy = await policies.policy("untrusted")
+    backend = await select_backend(
+        policy,
+        [
+            PodmanBackend(connection="primary", image="docker.io/library/alpine:3.22"),
+            PodmanBackend(connection="fallback", image="docker.io/library/alpine:3.22"),
+        ],
+    )
+    baseline = BaselinePolicyValidator(
+        required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
+    )
+    async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
+        async with await sandbox.create(policy=policy) as instance:
+            result = await instance.run(ExecutionRequest(argv=("echo", "ok")))
+            print(result.stdout)
+
+
+asyncio.run(main())
+```
+
+A TOML file holds `[policies.<name>]` tables whose keys are `SandboxPolicy` fields;
+nested `termination` and `instance_budget` tables and `egress_allowlist` arrays of
+tables are supported, and enum values use their lower-case names:
+
+```toml
+[policies.untrusted]
+network = "none"
+read_only_root = true
+memory_bytes = 268435456
+required_capabilities = ["memory_limit"]
+execution_timeout = 60
+
+[policies.untrusted.termination]
+graceful_timeout = 1
+```
+
+## Guarantees and limits
+
+- **Validators only refuse.** They run in order and the first refusal raises
+  `SandboxCapabilityError`; any other exception is wrapped in one, so a buggy
+  validator fails closed. A validator cannot admit a policy the backend refuses:
+  the backend's `prepare()` still validates and enforces every requested capability.
+- **Configuration is strict.** Unknown keys, wrong types and invalid values refuse
+  the *whole* file, so a typo never yields a silently weaker policy. Files are read
+  off the event loop and bounded (1 MiB by default). Configuration validation is not
+  enforcement.
+- **Resolution is advisory.** `select_backend` discovers 1 to 64 distinct candidates
+  concurrently; a probe that raises makes only that candidate ineligible. With no
+  satisfying candidate it raises `SandboxCapabilityError` listing every reason. A
+  resolver must return one of the offered backends. It never weakens the policy.
+- **Contract versions.** Every extension point derives from `ExtensionPoint` and
+  carries `contract_version` (currently `CONTRACT_VERSION = 1`). An implementation
+  may pin the version it was written for; a mismatch raises `TypeError` when the
+  class is defined, not at run time.
+- **Trusted loading.** `load_trusted_plugin("package.module:Class", base=...,
+  trusted={...})` refuses any reference not on your explicit allowlist *before*
+  importing it, then requires a concrete subclass of `base`. Importing runs the
+  module's code with your process's privileges, so only list code you trust.
+
+::: isolattice.ExtensionPoint
+
+::: isolattice.CONTRACT_VERSION
+
+::: isolattice.extension_points
+
+::: isolattice.load_trusted_plugin
+
+::: isolattice.PolicyValidator
+
+::: isolattice.BaselinePolicyValidator
+
+::: isolattice.ConfigurationProvider
+
+::: isolattice.MappingConfigurationProvider
+
+::: isolattice.TomlConfigurationProvider
+
+::: isolattice.policy_from_mapping
+
+::: isolattice.BackendResolver
+
+::: isolattice.CapabilityResolver
+
+::: isolattice.Candidate
+
+::: isolattice.select_backend
