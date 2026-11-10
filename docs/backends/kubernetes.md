@@ -3,8 +3,9 @@
 `KubernetesBackend` runs each execution as one owned Pod in one explicit namespace,
 driven through `kubectl`. It applies container memory and CPU limits and a size-capped
 `/tmp`, verifies them from inside the Pod before the workload starts, and deletes the Pod
-by UID. Optional NetworkPolicy enforcement restricts networking; there are no workspaces, snapshots,
-checkpoints, process limits or instance budgets.
+by UID. Optional NetworkPolicy enforcement restricts networking, and an optional owned
+PersistentVolumeClaim gives each instance a `/workspace` shared by its Pods. There are no
+snapshots, checkpoints, process limits or instance budgets.
 
 !!! warning "Shared node kernel"
     Pods share the node kernel; kernel, runtime or cluster exploits are out of
@@ -35,6 +36,8 @@ checkpoints, process limits or instance budgets.
 | `service_account` | `None` | Existing ServiceAccount the Pods run as; its token is never mounted |
 | `node_selector` | `{}` | Node labels every Pod must be scheduled onto |
 | `workload` | `"pod"` | `"job"` runs each execution as a single-attempt `batch/v1` Job (API server 1.27+) |
+| `workspace_bytes` | `None` | Size of the owned PersistentVolumeClaim that enables `workspace=True` |
+| `workspace_storage_class` | `None` | StorageClass of that claim; `None` uses the namespace default |
 | `runner` | `None` | [`CommandRunner`](../guides/custom-integrations.md#custom-command-runner) that starts CLI processes |
 
 ## Example
@@ -81,8 +84,8 @@ admission the Pod spec is inspected; a shell prelude then reads capabilities,
 executing argv. Any mismatch fails closed and deletes the Pod.
 
 Without `network_probe_image`, `prepare` rejects `network` other than `ENABLED`.
-It also rejects `read_only_root=False`,
-`workspace=True`, `instance_budget` and `process_limit`. Termination deletes the Pod
+It also rejects `read_only_root=False`, `instance_budget`, `process_limit`, and
+`workspace=True` unless `workspace_bytes` is configured. Termination deletes the Pod
 with a UID precondition, so a recreated Pod with the same name is never touched, and
 succeeds only when the API server no longer reports that UID. The grace period is
 `ceil(TerminationPolicy.graceful_timeout)` seconds (at least 1).
@@ -101,9 +104,11 @@ succeeds only when the API server no longer reports that UID. The grace period i
 | `NETWORK_ISOLATION` | LIMITED with probe image; otherwise UNSUPPORTED | In-Pod canary verifies deny-all activation; CNI is trusted for other traffic |
 | `NETWORK_ALLOWLIST` | SUPPORTED with probe image; otherwise UNSUPPORTED | Owned CIDR/protocol/port NetworkPolicy, validated after admission and gated by an in-Pod probe |
 | `PROCESS_LIMIT` | UNSUPPORTED | Kubernetes only has a node-wide per-Pod PID limit |
-| `WORKSPACE`, `SNAPSHOTS`, `CHECKPOINTS` | UNSUPPORTED | Not implemented for Kubernetes |
+| `WORKSPACE` | SUPPORTED with `workspace_bytes`; otherwise UNSUPPORTED | Owned PersistentVolumeClaim validated after admission, mounted in every Pod and deleted by UID on close |
+| `SNAPSHOTS`, `CHECKPOINTS` | UNSUPPORTED | Not implemented for Kubernetes |
 | `PAUSE` | UNSUPPORTED | Kubernetes has no Pod pause operation |
 | `INSTANCE_LIMITS` | UNSUPPORTED | Pods of one sandbox share no aggregate cgroup |
+| `RESOURCE_MONITORING` | UNSUPPORTED | The optional metrics API is not read |
 
 ## NetworkPolicy enforcement
 
@@ -132,6 +137,43 @@ Each policy has an owner reference to the Pod UID as a garbage-collection backst
 After Pod deletion is confirmed, Isolattice also deletes the owned policy with its
 own UID precondition and confirms its absence before reporting resource release.
 An uncertain create is reconciled by execution labels and Pod owner UID.
+
+## Persistent workspaces
+
+`workspace_bytes` makes `workspace=True` available. Creating such an instance
+creates one PersistentVolumeClaim named `isolattice-<sandbox_id>-workspace`, labelled
+with the sandbox owner, requesting `ReadWriteOnce`, `volumeMode: Filesystem`, that
+size and `workspace_storage_class` (or the namespace default). The admitted claim
+must keep those settings and carry no data source, selector or pre-bound volume;
+otherwise creation fails closed and the claim is deleted.
+
+Every Pod (or Job Pod) of the instance mounts exactly that claim at `/workspace`
+and runs with `fsGroup: 65534` and `fsGroupChangePolicy: OnRootMismatch`, so drivers
+that honour `fsGroup` make it writable by the workload. Admission that changes the
+volume, its mount or the group fails closed. Closing the instance deletes the claim
+with a UID precondition after every Pod is gone and waits, within
+`startup_timeout`, until the API server no longer reports it. An uncertain create is
+reconciled by name and owner label, and a same-named claim is never deleted after
+a rejected create.
+
+```python
+backend = KubernetesBackend(
+    kubeconfig="/etc/isolattice/operator.kubeconfig",
+    context="isolattice-operator",
+    namespace="isolattice",
+    image="docker.io/library/alpine:3.22",
+    workspace_bytes=1024**3,
+    workspace_storage_class="standard",
+)
+policy = SandboxPolicy(network=NetworkAccess.ENABLED, workspace=True)
+```
+
+The StorageClass and CSI driver are trusted. Whether the size is enforced, whether
+data survives node loss, and whether the bound PersistentVolume is deleted
+(`reclaimPolicy: Delete`) or retained are their decisions, so `DISK_LIMIT` cannot be
+required together with a workspace. `ReadWriteOnce` binds the volume to one node, so
+all Pods of an instance are scheduled there. Snapshots of the workspace are not
+implemented.
 
 ## Placement, identity and recovery
 
@@ -193,7 +235,8 @@ defines the identity Isolattice itself should use. Replace
 `kubectl create token isolattice-operator`. It grants only Pod and Job create,
 get, list and delete, attach, log reads, ServiceAccount reads, owned
 NetworkPolicy management in the one namespace, and `get` on that namespace. The
-Job rule is only needed with `workload="job"`. It grants no
+Job rule is only needed with `workload="job"`, and the PersistentVolumeClaim rule
+only with `workspace_bytes`. It grants no
 Secret access and nothing in other namespaces. CI runs the live suite with this
 identity and asserts that both restrictions hold.
 
@@ -202,7 +245,9 @@ identity and asserts that both restrictions hold.
 `await backend.reconcile(sandbox_id, termination_policy)` lists the namespace's Pods
 labelled as owned by that sandbox and deletes, by UID, each one whose name matches
 its execution label. In Job mode, owned Jobs are released first, together with
-their Pods, before any remaining standalone Pods. Pods whose ownership it cannot prove are left in place and
+their Pods, before any remaining standalone Pods. A backend configured with
+`workspace_bytes` then releases the sandbox's owner-labelled workspace claim by UID.
+Pods and claims whose ownership it cannot prove are left in place and
 reported in a combined `SandboxBackendError`. The remote server uses this after a
 crash.
 
@@ -218,16 +263,17 @@ crash.
 - `ipBlock` behavior for Pod and Service destinations depends on CNI/NAT handling.
   An allowlist including the API canary endpoint fails closed because the probe
   cannot observe denial. Ingress is denied in both restricted network modes.
-- Each execution is a separate Pod (or single-attempt Job); nothing persists
-  between executions.
+- Each execution is a separate Pod (or single-attempt Job); only the optional
+  workspace claim persists between executions, and only until the instance closes.
+- Workspace capacity, durability and volume reclamation depend on the trusted
+  StorageClass and CSI driver; only the local-path provisioner on kind is tested.
 - Mutating admission must preserve the restricted Pod's labels and network probe;
   extra labels could select additive policies and are rejected.
 - The control plane, node, image and admission chain are trusted. API absence does not
   prove a lost node stopped the process.
 - Workload output stays in node container logs until the Pod is deleted.
 - Environment values and command arguments are visible to namespace readers.
-- Persistent volumes are not implemented. Isolattice does not create
-  ServiceAccounts or RBAC objects; apply them yourself.
+- Isolattice does not create ServiceAccounts or RBAC objects; apply them yourself.
 - Job mode trusts the Job controller not to create a Pod after the Job's
   foreground deletion is confirmed.
 

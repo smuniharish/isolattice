@@ -41,6 +41,14 @@ construction. Building them performs no I/O.
 
 ::: isolattice.BackendReport
 
+::: isolattice.DISABLEABLE_CAPABILITIES
+
+## Health and usage
+
+::: isolattice.SandboxHealth
+
+::: isolattice.ResourceUsage
+
 ## Artifacts
 
 ::: isolattice.ArtifactKind

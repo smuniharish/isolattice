@@ -10,7 +10,8 @@ runs. The rules are in the [security model](../concepts/security-model.md) and t
 The backend's `prepare()` rejects the policy with `SandboxCapabilityError` when:
 
 1. A policy setting cannot be enforced, such as `network=NetworkAccess.NONE` on
-   Kubernetes, `workspace=True` on Windows Job or Podman's Docker-compatible API, or
+   Kubernetes without a network probe image, `workspace=True` on Kubernetes without
+   `workspace_bytes`, on Windows Job or Podman's Docker-compatible API, or
    `scratch_bytes` on Windows Job.
 2. A capability in `required_capabilities` is reported `LIMITED` or `UNSUPPORTED`.
 3. A required limit has no budget, for example `Capability.MEMORY_LIMIT` without

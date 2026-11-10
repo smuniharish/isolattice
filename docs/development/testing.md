@@ -97,7 +97,8 @@ CPU and process pressure inside the sandbox.
 | `ISOLATTICE_TEST_PODMAN_MACHINE` | Optional. Podman machine name; the suite checks recorded host PIDs from inside that machine |
 | `ISOLATTICE_TEST_PODMAN_RESOURCE_CONNECTION`, `ISOLATTICE_TEST_PODMAN_RESOURCE_IMAGE` | Resource profile: a connection with delegated cgroup v2 memory, CPU and pids controllers |
 | `ISOLATTICE_TEST_PODMAN_RESOURCE_ROOTFUL` | Optional, `0` (default) or `1` when the resource connection is rootful |
-| `ISOLATTICE_TEST_PODMAN_ROOTFUL_CONNECTION`, `ISOLATTICE_TEST_PODMAN_ROOTFUL_IMAGE` | Rootful profile: pod instance budgets, CRIU checkpoints and container snapshots |
+| `ISOLATTICE_TEST_PODMAN_ROOTFUL_CONNECTION`, `ISOLATTICE_TEST_PODMAN_ROOTFUL_IMAGE` | Rootful profile: pod instance budgets, CRIU checkpoints, remote checkpoint moves and container snapshots |
+| `ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE` | Optional. A local Python image on the default connection for the framework and production examples |
 
 ```powershell
 $env:ISOLATTICE_TEST_PODMAN_CONNECTION = "ROOTLESS_CONNECTION"
@@ -113,8 +114,9 @@ Use a trusted image containing `/bin/sh` and BusyBox utilities (for example
 Alpine). The `podman` marker covers `test_podman_backend.py`,
 `test_podman_resources.py`, `test_podman_instance.py`,
 `test_podman_container_snapshot.py` and `test_remote_podman.py`, which runs the
-remote service over the default profile: execution, lease expiry and reconciliation
-after the server process is killed. Configure all three profiles to run every
+remote service over the default profile (execution, lease expiry and
+reconciliation after the server process is killed) and moves a checkpointed
+workload between two servers over the rootful profile. Configure all three profiles to run every
 case, including every Podman example script. On a WSL-based Podman machine,
 [scripts/podman-machine/Install-IsolatticeRootless.ps1](https://github.com/smuniharish/isolattice/blob/main/scripts/podman-machine/Install-IsolatticeRootless.ps1)
 installs a rootless service with delegated controllers and registers a
@@ -140,6 +142,8 @@ The maintainer runs this suite against Podman's Docker-compatible API.
 | --- | --- |
 | `ISOLATTICE_TEST_KUBERNETES_KUBECONFIG`, `_CONTEXT`, `_NAMESPACE`, `_IMAGE` | Required. Explicit kubeconfig, context, an existing dedicated namespace and an image present on the node |
 | `ISOLATTICE_TEST_KUBERNETES_EXECUTABLE` | Optional. `kubectl` path |
+| `ISOLATTICE_TEST_KUBERNETES_OPERATOR_KUBECONFIG`, `_OPERATOR_CONTEXT` | Optional. Credentials bound only to `deploy/kubernetes/operator-rbac.yaml`, proving the documented RBAC suffices |
+| `ISOLATTICE_TEST_KUBERNETES_MULTINODE` | Optional, `1` when the cluster has at least two schedulable nodes for placement tests |
 
 ```powershell
 uv run pytest -m kubernetes

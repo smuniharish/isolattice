@@ -121,6 +121,7 @@ Snapshots are cold filesystem state, never process memory. A root snapshot exclu
 | `CHECKPOINTS` | UNSUPPORTED | Not implemented for Docker |
 | `PAUSE` | SUPPORTED on cgroup v2 or rootful | `docker pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
 | `INSTANCE_LIMITS` | UNSUPPORTED | No aggregate cgroup shared by several containers |
+| `RESOURCE_MONITORING` | UNSUPPORTED | Resource usage is not read from the Docker API |
 
 ## Limitations
 

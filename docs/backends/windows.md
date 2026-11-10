@@ -108,6 +108,7 @@ workspace directory. `SandboxInstance.snapshot(key)` and
 | `RESOURCE_LIMITS` | LIMITED | No disk or network budgets |
 | `CHECKPOINTS` | UNSUPPORTED | Windows provides no process checkpoint facility |
 | `PAUSE` | UNSUPPORTED | Job Objects have no documented freeze operation |
+| `RESOURCE_MONITORING` | SUPPORTED | Job Object accounting: peak memory, CPU time and active processes |
 | `DISK_LIMIT` | UNSUPPORTED | The instance directory has no quota |
 
 ### Limitations
@@ -216,6 +217,7 @@ under a weaker token.
 | `NETWORK_ISOLATION` | UNSUPPORTED | Job Objects cannot restrict networking |
 | `SNAPSHOTS`, `WORKSPACE`, `CHECKPOINTS` | UNSUPPORTED | Not implemented |
 | `PAUSE` | UNSUPPORTED | Job Objects have no documented freeze operation |
+| `RESOURCE_MONITORING` | SUPPORTED | Job Object accounting: peak memory, CPU time and active processes |
 | `INSTANCE_LIMITS` | UNSUPPORTED | No aggregate instance budget |
 | `DISK_LIMIT` | UNSUPPORTED | Job Objects cannot cap disk usage |
 
@@ -228,6 +230,12 @@ under a weaker token.
 - Termination is forced; if the owning Python process dies, `KILL_ON_JOB_CLOSE` ends
   the tree. If the host already places Python in a job that forbids nesting, assignment
   fails closed.
+
+## Resource usage
+
+On both Windows backends `ExecutionHandle.usage()` reads the Job Object
+accounting: peak job memory, CPU seconds and active processes. The process count
+includes console hosts the job contains; current memory is not reported.
 
 ## Live testing
 

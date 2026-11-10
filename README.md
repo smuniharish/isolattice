@@ -121,8 +121,8 @@ engine: a Podman `ssh://` connection (live-tested in CI), a remote Docker host o
 kubeconfig context. The optional `isolattice[remote]` service runs a
 `RemoteServer` next to any backend and serves token-authenticated `RemoteBackend`
 clients, with TLS beyond loopback, server-side leases, idempotent session creation
-and reconciliation of owned resources after a crash. Snapshots, checkpoints and
-pause are not carried over it.
+and reconciliation of owned resources after a crash. Checkpoints are carried,
+so a running workload can move between servers; snapshots and pause are not.
 
 The [tested platforms](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/)
 page lists every CI job and what it verifies. The

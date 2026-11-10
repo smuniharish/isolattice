@@ -47,7 +47,8 @@ other backend.
 | Server or engine host restarts | Not applicable | Journal-driven reconciliation of owned sessions |
 | Authentication | The engine's own (SSH, TLS, kubeconfig) | Bearer token per owner, optional mTLS |
 | Several hosts | One backend per host | One `RemoteBackend` across endpoints, with least-loaded, priority, round-robin or lowest-latency placement |
-| Snapshots, checkpoints and pause | Supported where the backend supports them | Not carried by the protocol |
+| Snapshots and pause | Supported where the backend supports them | Not carried by the protocol |
+| Checkpoints and `usage()` | Supported where the backend supports them | Carried; checkpoints are bounded at 16 GiB and can move a workload between servers |
 
 ```python
 from isolattice.remote import RemoteBackend, RemoteEndpoint
@@ -60,14 +61,16 @@ backend = RemoteBackend(
 )
 ```
 
-The server's capability report is the server backend's, with snapshots,
-checkpoints and pause marked unsupported. `RemoteBackend` reports the weakest state of each
+The server's capability report is the server backend's, with snapshots, pause
+and bind mounts marked unsupported. `RemoteBackend` reports the weakest state of each
 capability across endpoints, so a required guarantee holds wherever a session lands.
 The server's backend keeps its own threat model: the shared-kernel caveats of Podman,
 Docker and Kubernetes still apply on the server host.
 
-Live tests run the service over rootless Podman: execution, lease expiry and
-reconciliation after the server process is killed. See the
+Live tests run the service over rootless Podman (execution, lease expiry and
+reconciliation after the server process is killed) and move a checkpointed workload
+between two servers over one rootful engine. That shares one engine, so it is not
+cross-host evidence. See the
 [remote execution guide](../guides/remote-execution.md) for deployment and the
 [remote backend protocol](../architecture/15-remote-backend-protocol.md) for the
 semantics.

@@ -46,8 +46,8 @@ categories:
     examples: examples/04-resource-management/README.md
     security: docs/security/threat-model.md
     planned_tests: [exact-budget-enforcement, descendant-accounting, cleanup-under-pressure]
-    implemented: [cpu, memory, scratch-disk-bytes, disk-inodes, process-count, wall-time, aggregate-accounting]
-    tests: [tests/unit/test_podman_contract.py, tests/unit/test_properties.py, tests/unit/test_podman_instance_contract.py, tests/unit/test_runtime_artifacts.py, tests/unit/test_docker_contract.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_podman_resources.py, tests/integration/test_podman_backend.py, tests/integration/test_podman_instance.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_appcontainer.py]
+    implemented: [cpu, memory, scratch-disk-bytes, disk-inodes, process-count, wall-time, aggregate-accounting, monitoring]
+    tests: [tests/unit/test_production_controls.py, tests/unit/test_podman_contract.py, tests/unit/test_properties.py, tests/unit/test_podman_instance_contract.py, tests/unit/test_runtime_artifacts.py, tests/unit/test_docker_contract.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_podman_resources.py, tests/integration/test_podman_backend.py, tests/integration/test_podman_instance.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_appcontainer.py]
     runnable_examples: [examples/04-resource-management/podman_limits.py, examples/04-resource-management/podman_instance_budget.py, examples/04-resource-management/windows_job_limits.py]
   - id: lifecycle
     category: 5
@@ -70,9 +70,9 @@ categories:
     examples: examples/06-async-and-cancellation/README.md
     security: docs/security/guarantees.md
     planned_tests: [startup-stop-race, cancelled-waiters, exact-attempts, cleanup-error-preservation]
-    implemented: [async-only, concurrent-sandboxes, cancellation, cooperative-startup-cancellation, repeated-cancellation, timeout, bounded-cleanup, failure-cleanup, error-groups]
-    tests: [tests/unit/test_async_runtime.py, tests/unit/test_podman_contract.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/06-async-and-cancellation/podman_stream_cancel.py]
+    implemented: [async-only, concurrent-sandboxes, cancellation, cooperative-startup-cancellation, repeated-cancellation, timeout, race-safety, bounded-cleanup, parent-shutdown, failure-cleanup, error-groups]
+    tests: [tests/unit/test_async_runtime.py, tests/unit/test_shutdown.py, tests/unit/test_production_controls.py, tests/unit/test_podman_contract.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_macos_backend.py]
+    runnable_examples: [examples/06-async-and-cancellation/podman_stream_cancel.py, examples/06-async-and-cancellation/windows_shutdown_signal.py]
   - id: capabilities
     category: 7
     status: partial
@@ -82,8 +82,8 @@ categories:
     examples: examples/07-capabilities-and-backends/README.md
     security: docs/security/capability-enforcement.md
     planned_tests: [granular-match, stale-probe, rejected-alternative, explicit-engine-unavailable]
-    implemented: [discovery, supported-limited-unsupported, explicit-selection, auto-selection, backend-failure]
-    tests: [tests/unit/test_runtime_models.py, tests/unit/test_customization.py, tests/unit/test_podman_contract.py, tests/unit/test_linux_contract.py, tests/unit/test_windows_appcontainer_contract.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    implemented: [discovery, supported-limited-unsupported, required-preferred-disabled, evidence-freshness, explicit-selection, auto-selection, preferences, compatibility, health-capacity, backend-failure]
+    tests: [tests/unit/test_production_controls.py, tests/unit/test_runtime_models.py, tests/unit/test_customization.py, tests/unit/test_podman_contract.py, tests/unit/test_linux_contract.py, tests/unit/test_windows_appcontainer_contract.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
     runnable_examples: [examples/07-capabilities-and-backends/podman_capabilities.py, examples/07-capabilities-and-backends/windows_job_capabilities.py, examples/14-customization/podman_policy_configuration.py]
   - id: native
     category: 8
@@ -118,9 +118,9 @@ categories:
     examples: examples/10-kubernetes/README.md
     security: docs/security/capability-enforcement.md
     planned_tests: [cni-denial, admission-rbac, job-retry-identity, node-loss-unknown]
-    implemented: [local-cluster, pods-jobs, namespaces, requests-limits-quotas, security-contexts, serviceaccounts-rbac, networkpolicies-cni, node-selection-multinode, logs-streaming, recovery-orphans, custom-cluster-config]
+    implemented: [local-cluster, pods-jobs, namespaces, requests-limits-quotas, security-contexts, serviceaccounts-rbac, networkpolicies-cni, persistent-volumes-csi, node-selection-multinode, logs-streaming, recovery-orphans, custom-cluster-config]
     tests: [tests/unit/test_kubernetes_contract.py, tests/integration/test_kubernetes_backend.py]
-    runnable_examples: [examples/10-kubernetes/kubernetes_isolated_run.py, examples/10-kubernetes/kubernetes_network_policy.py, examples/10-kubernetes/kubernetes_job.py]
+    runnable_examples: [examples/10-kubernetes/kubernetes_isolated_run.py, examples/10-kubernetes/kubernetes_network_policy.py, examples/10-kubernetes/kubernetes_job.py, examples/10-kubernetes/kubernetes_workspace.py]
   - id: remote
     category: 11
     status: partial
@@ -130,7 +130,7 @@ categories:
     examples: examples/11-remote-execution/README.md
     security: docs/security/threat-model.md
     planned_tests: [partition-acceptance]
-    implemented: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover]
+    implemented: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
     tests: [tests/unit/test_remote.py, tests/integration/test_remote_podman.py, tests/integration/test_podman_backend.py]
     runnable_examples: [examples/11-remote-execution/podman_remote.py]
   - id: snapshots
@@ -154,8 +154,8 @@ categories:
     examples: examples/13-checkpoints/README.md
     security: docs/security/best-practices.md
     planned_tests: [real-position-restore, corrupt-state, incompatible-runtime, source-recovery]
-    implemented: [memory-registers-threads-position, criu-runtime, checkpoint-storage]
-    tests: [tests/unit/test_runtime_artifacts.py, tests/unit/test_podman_instance_contract.py, tests/integration/test_podman_instance.py, tests/integration/test_podman_backend.py]
+    implemented: [memory-registers-threads-position, descriptors-process-tree, criu-runtime, compatibility, checkpoint-storage]
+    tests: [tests/unit/test_runtime_artifacts.py, tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/unit/test_podman_contract.py, tests/unit/test_podman_instance_contract.py, tests/integration/test_remote_podman.py, tests/integration/test_podman_instance.py, tests/integration/test_podman_backend.py]
     runnable_examples: [examples/13-checkpoints/podman_checkpoint.py]
   - id: customization
     category: 14
@@ -166,8 +166,8 @@ categories:
     examples: examples/14-customization/README.md
     security: docs/security/best-practices.md
     planned_tests: [plugin-trust, incompatible-contract, forbidden-validator-bypass, handler-failure]
-    implemented: [backend, policy, capability-provider, resolver, event-handler, command-runner, logger, metrics-exporter, snapshot-storage, checkpoint-storage, remote-authenticator, configuration-provider, trusted-plugin-registration, contract-versioning]
-    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_remote.py, tests/unit/test_customization.py, tests/unit/test_otel_metrics.py, tests/integration/test_podman_backend.py]
+    implemented: [backend, policy, capability-provider, resolver, resource-controller, event-handler, command-runner, logger, metrics-exporter, snapshot-storage, checkpoint-storage, remote-authenticator, configuration-provider, trusted-plugin-registration, contract-versioning]
+    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_remote.py, tests/unit/test_customization.py, tests/unit/test_production_controls.py, tests/unit/test_otel_metrics.py, tests/integration/test_podman_backend.py]
     runnable_examples: [examples/14-customization/podman_custom_extensions.py, examples/14-customization/podman_remote_authenticator.py, examples/14-customization/podman_policy_configuration.py]
   - id: observability
     category: 15
@@ -190,19 +190,21 @@ categories:
     examples: examples/16-framework-integrations/README.md
     security: docs/security/threat-model.md
     planned_tests: [client-disconnect, auth-request-limits, notebook-host-secrets]
-    implemented: [fastapi-lifespan]
+    implemented: [fastapi-lifespan, starlette, asyncio-apps, jupyter, ml, data-processing, llm-code, background-workers]
     tests: [tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/16-framework-integrations/podman_fastapi.py]
+    runnable_examples: [examples/16-framework-integrations/podman_fastapi.py, examples/16-framework-integrations/podman_starlette.py, examples/16-framework-integrations/podman_asyncio_service.py, examples/16-framework-integrations/podman_jupyter.py, examples/16-framework-integrations/podman_ml_training.py, examples/16-framework-integrations/podman_data_processing.py, examples/16-framework-integrations/podman_llm_code.py, examples/16-framework-integrations/podman_background_workers.py]
   - id: production
     category: 17
-    status: proposed
+    status: partial
     features: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/17-security-threat-model.md, docs/architecture/15-remote-backend-protocol.md]
     examples: examples/17-production-workflows/README.md
     security: docs/security/threat-model.md
-    planned_tests: [tenant-quotas, auth-ownership, restart-reconciliation, deployment-hardening]
-    tests: []
+    planned_tests: [deployment-hardening]
+    implemented: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application]
+    tests: [tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/17-production-workflows/podman_multi_tenant.py, examples/17-production-workflows/podman_code_runner_service.py, examples/17-production-workflows/podman_failover.py, examples/17-production-workflows/podman_production_service.py]
   - id: failures
     category: 18
     status: partial
@@ -212,16 +214,18 @@ categories:
     examples: examples/18-failure-scenarios/README.md
     security: docs/security/guarantees.md
     planned_tests: [partial-setup, observation-loss, grouped-errors, artifact-corruption]
-    implemented: [unavailable, capability-mismatch, termination-failed, verification-unknown, respawned, snapshot-corruption, structured-exceptions]
-    tests: [tests/integration/test_linux_backend.py, tests/unit/test_async_runtime.py, tests/unit/test_podman_contract.py, tests/unit/test_termination.py, tests/unit/test_runtime_faults.py, tests/unit/test_runtime_artifacts.py, tests/integration/test_podman_backend.py]
+    implemented: [unavailable, capability-mismatch, survived, respawned, termination-failed, verification-unknown, remote-disconnect, snapshot-corruption, checkpoint-corruption, structured-exceptions]
+    tests: [tests/unit/test_remote.py, tests/unit/test_production_controls.py, tests/integration/test_linux_backend.py, tests/unit/test_async_runtime.py, tests/unit/test_podman_contract.py, tests/unit/test_termination.py, tests/unit/test_runtime_faults.py, tests/unit/test_runtime_artifacts.py, tests/integration/test_podman_backend.py]
     runnable_examples: [examples/18-failure-scenarios/podman_failures.py]
   - id: platforms
     category: 19
-    status: proposed
+    status: partial
     features: [version-privilege-matrix, skipped-evidence-reporting, independent-security-review]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/20-testing-strategy.md, docs/architecture/21-packaging-and-distribution.md]
     examples: examples/19-platform-specific/README.md
     security: docs/security/platform-limitations.md
-    planned_tests: [version-privilege-matrix, skipped-evidence-reporting, independent-security-review]
-    tests: []
+    planned_tests: [independent-security-review]
+    implemented: [version-privilege-matrix, skipped-evidence-reporting]
+    tests: [tests/unit/test_compatibility_matrix.py, tests/unit/test_check_live_skips.py, tests/unit/test_repository_validation.py, tests/integration/test_windows_backend.py, tests/integration/test_macos_backend.py, tests/integration/test_linux_backend.py]
+    runnable_examples: [examples/19-platform-specific/platform_report.py]

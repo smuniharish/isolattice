@@ -116,9 +116,18 @@ reports any pending cleanup, unobserved failure or cleanup failure.
 `TerminationReport`, `BackendReport` and `ArtifactManifest` are the evidence for
 individual operations and are returned to the caller.
 
-## Proposed
+## Resource usage
 
-Tracing and metrics beyond the built-in lifecycle event counter remain proposed.
-Applications can build them today as an `EventSink`. See the
+`ExecutionHandle.usage()` reads the boundary's current `ResourceUsage` on demand:
+current and peak memory, CPU seconds and process count where the backend reports
+them, with `observed_at`. Unreported fields stay `None`; backends without usage
+raise `SandboxCapabilityError`. Usage is a sample, not a metric stream; callers
+export it through their own telemetry.
+
+## Exporters
+
+The optional `otel` extra provides the lifecycle event counter, duration and
+lifetime metrics and sandbox/execution tracing as `EventSink` adapters. Other
+pipelines are built as an `EventSink`. See the
 [events reference](../reference/events.md) and the
 [operations observability guide](../operations/observability.md).

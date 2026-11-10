@@ -31,7 +31,7 @@ All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 | Operation | Path | Semantics |
 | --- | --- | --- |
 | Health | `GET /v1/health` | Protocol version, accepting flag, session count, capacity and unreconciled count |
-| Capabilities | `GET /v1/capabilities` | The server backend's report; snapshots and checkpoints are `UNSUPPORTED` |
+| Capabilities | `GET /v1/capabilities` | The server backend's report; snapshots, pause and bind mounts are `UNSUPPORTED` |
 | Create session | `POST /v1/sessions` | Requires `Idempotency-Key`; returns the session ID and lease |
 | Heartbeat | `POST /v1/sessions/{id}/heartbeat` | Extends the lease |
 | Close session | `DELETE /v1/sessions/{id}` | Terminates every execution and releases the backend session |
@@ -40,6 +40,10 @@ All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 | Attach | `GET /v1/attach` | WebSocket carrying stdin, stdout, stderr, exit and failure frames |
 | Exit code | `GET …/executions/{id}/exit` | The authoritative exit code |
 | Terminate, force | `POST …/executions/{id}/terminate`, `…/force` | Server-side verified termination; returns the report |
+| Usage | `GET …/executions/{id}/usage` | The boundary's current `ResourceUsage` |
+| Checkpoint | `POST …/executions/{id}/checkpoint` | Body `{"leave_running": bool}`; streams the archive with its SHA-256 digest header |
+| Environment | `GET /v1/sessions/{id}/environment`, `POST …/environment/check` | The server's artifact environment; refuses an incompatible recorded one |
+| Restore | `POST /v1/sessions/{id}/restores/{execution_id}` | Uploads a digest-checked archive and restores it as a new execution; idempotent on the execution ID |
 
 ## Idempotency and lost responses
 
@@ -80,20 +84,32 @@ non-accepting and full endpoints, and asks an injectable `PlacementStrategy` to
 order the rest: least-loaded (default), priority, round-robin or lowest-latency, or
 a caller-supplied implementation. A strategy result that is not a permutation of
 its candidates is rejected. The backend moves to the next endpoint only when one
-definitively rejects the session for capacity or capability. Running workloads
-never move between endpoints.
+definitively rejects the session for capacity or capability. Accepted sessions
+never fail over transparently.
+
+## Moving a running workload
+
+A caller moves a running workload explicitly: `checkpoint(key,
+leave_running=False)` in a session on one server stops the workload as part of the
+dump and publishes the archive to the caller's artifact store, and `restore(key)`
+in a session placed on another server uploads it there. The transfer digest is
+verified in both directions, and the receiving server checks the recorded
+environment before restoring. Transfers are bounded at 16 GiB.
 
 ## Limitations
 
-- Snapshots, checkpoints, pause and bind mounts are not carried; run them on the
-  server host. A policy that requires them, or has `mounts`, is rejected with
+- Snapshots, pause and bind mounts are not carried; run them on the server
+  host. A policy that requires them, or has `mounts`, is rejected with
   `SandboxCapabilityError`.
 - `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
   other server backends are reported as unreconciled after a crash.
 - The attach helper is a Python subprocess (`python -m isolattice.remote._attach`).
   On Windows, killing a virtual-environment launcher can leave the helper running
   until the server closes its WebSocket.
-- Migration of running workloads is not implemented.
+- Moves need compatible engines on both servers (see the
+  [checkpoint architecture](14-checkpoint-architecture.md)), and established TCP
+  connections are closed by the move. The live test uses two servers over one
+  engine, so it is not cross-host evidence.
 
 See the [remote backend page](../backends/remote.md) and the
 [remote execution guide](../guides/remote-execution.md).

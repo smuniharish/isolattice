@@ -185,9 +185,14 @@ See [snapshots](../guides/snapshots.md).
 
 Requiring `Capability.CHECKPOINTS` on a rootful engine probes CRIU with a throwaway
 container during `create()`. `ExecutionHandle.checkpoint(key)` then dumps a running
-execution (it keeps running) and `SandboxInstance.restore(key)` resumes it in another
-instance. Checkpoints cannot be combined with workspaces, instance budgets, a writable
-root, bind mounts or enabled networking. Archives contain workload memory; treat them as sensitive, trusted restore inputs.
+execution and its whole process tree (it keeps running unless
+`leave_running=False`) and `SandboxInstance.restore(key)` resumes it in another
+instance. The manifest records the Podman, kernel, OCI runtime and image versions,
+and restore refuses an incompatible engine; CRIU versions are not compared.
+Established TCP connections are closed on restore (`--tcp-close`). Checkpoints
+cannot be combined with workspaces, instance budgets, a writable root, bind mounts
+or enabled networking. Archives contain workload memory; treat them as sensitive,
+trusted restore inputs.
 
 ```python
 from isolattice import Capability, ExecutionRequest, Sandbox, SandboxPolicy
@@ -208,6 +213,12 @@ async def move(sandbox: Sandbox) -> None:
 
 See [checkpoints](../guides/checkpoints.md).
 
+## Resource usage
+
+`ExecutionHandle.usage()` samples `podman stats` for the execution's container:
+current memory, CPU seconds and process count. It needs a cgroup v2 engine; peak
+memory is not reported.
+
 ## Capabilities
 
 | Capability | Reported state | Reason |
@@ -226,6 +237,7 @@ See [checkpoints](../guides/checkpoints.md).
 | `CHECKPOINTS` | LIMITED on rootful | CRIU, enabled only when required; UNSUPPORTED rootless |
 | `PAUSE` | SUPPORTED on cgroup v2 or rootful | `podman pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
 | `BIND_MOUNTS` | SUPPORTED | Resolved host paths with verified `nosuid`, `nodev`, `ro` and `noexec` options |
+| `RESOURCE_MONITORING` | SUPPORTED on cgroup v2 | `podman stats` of the owned container: memory, CPU time and processes |
 
 `NETWORK_ISOLATION` is LIMITED, so requiring it fails closed. Policies may use
 `network=NetworkAccess.NONE` (the default) or `ENABLED`; `ALLOWLIST` is rejected.
