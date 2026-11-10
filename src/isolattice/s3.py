@@ -28,7 +28,7 @@ from .models import (
     _positive_number,
     validate_artifact_key,
 )
-from .storage import ArtifactStore
+from .storage import MAX_LISTED_ARTIFACTS, ArtifactStore
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -462,6 +462,38 @@ class S3ArtifactStore(ArtifactStore):
             except Exception as error:
                 raise SandboxArtifactError(f"artifact {key!r} archive is unreadable") from error
         return manifest
+
+    @override
+    async def list(self, prefix: str = "") -> tuple[str, ...]:
+        """List keys with a published manifest below the store prefix."""
+        if not isinstance(prefix, str):
+            raise TypeError("prefix must be a string")
+        keys: list[str] = []
+        async with self._client() as client:
+            try:
+                paginator = client.get_paginator("list_objects_v2")
+                async for page in paginator.paginate(
+                    Bucket=self._bucket, Prefix=self._prefix + prefix
+                ):
+                    for item in page.get("Contents", ()):
+                        name = item.get("Key", "")
+                        if not name.endswith(MANIFEST_SUFFIX):
+                            continue
+                        key = name[len(self._prefix) :].removesuffix(MANIFEST_SUFFIX)
+                        try:
+                            validate_artifact_key(key)
+                        except ValueError:
+                            continue
+                        keys.append(key)
+                        if len(keys) > MAX_LISTED_ARTIFACTS:
+                            raise SandboxArtifactError(
+                                f"more than {MAX_LISTED_ARTIFACTS} artifacts match the prefix"
+                            )
+            except SandboxArtifactError:
+                raise
+            except Exception as error:
+                raise SandboxArtifactError("could not list the S3 artifact store") from error
+        return tuple(sorted(keys))
 
     @override
     async def exists(self, key: str) -> bool:

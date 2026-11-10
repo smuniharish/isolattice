@@ -281,6 +281,38 @@ def test_partial_feature_requires_real_test_and_example_evidence(tmp_path: Path)
     assert any("missing tests source" in error for error in validator.errors)
 
 
+@pytest.mark.parametrize(
+    ("replacement", "error"),
+    [
+        ("import isolattice", None),
+        ("import json", "source must import the actual runtime"),
+        ("import (", "invalid notebook"),
+    ],
+)
+def test_notebook_runner_counts_only_the_imports_of_its_notebook(
+    tmp_path: Path, replacement: str, error: str | None
+) -> None:
+    shutil.copytree(ROOT / "docs", tmp_path / "docs")
+    shutil.copytree(ROOT / "examples", tmp_path / "examples")
+    shutil.copytree(
+        ROOT / "tests", tmp_path / "tests", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    notebook = tmp_path / "examples" / "16-framework-integrations" / "isolattice_notebook.ipynb"
+    source = notebook.read_text(encoding="utf-8")
+    assert "from isolattice import" in source
+    notebook.write_text(
+        source.replace("from isolattice import", f"{replacement} #"), encoding="utf-8"
+    )
+    validator = RepositoryValidator(tmp_path)
+    validator.documents()
+    validator.coverage()
+    frameworks = [item for item in validator.errors if "frameworks: " in item]
+    if error is None:
+        assert frameworks == []
+    else:
+        assert any(error in item for item in frameworks)
+
+
 def test_navigation_parser_rejects_invalid_shape() -> None:
     with pytest.raises(ValidationError):
         nav_targets(42)

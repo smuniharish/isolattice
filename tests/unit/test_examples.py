@@ -100,5 +100,10 @@ def test_every_example_belongs_to_a_live_tested_backend() -> None:
     assert examples
     for example in examples:
         assert example.name.startswith(
-            ("podman_", "windows_", "linux_", "macos_", "docker_", "kubernetes_")
+            ("podman_", "windows_", "linux_", "macos_", "docker_", "kubernetes_", "platform_")
         ), example
+    # A platform_ example probes every native backend, so each native live suite runs it.
+    tests = Path(__file__).resolve().parents[1] / "integration"
+    for example in (item for item in examples if item.name.startswith("platform_")):
+        for suite in ("test_windows_backend.py", "test_macos_backend.py", "test_linux_backend.py"):
+            assert example.name in (tests / suite).read_text(encoding="utf-8"), (example, suite)

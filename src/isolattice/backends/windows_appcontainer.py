@@ -39,6 +39,7 @@ from ..models import (
     CapabilityState,
     ExecutionRequest,
     NetworkAccess,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -47,11 +48,13 @@ from ..termination import terminate_boundary
 from ._native import export_tree, import_tree
 from .windows import (
     _NO_GRACEFUL_STOP,
+    _USAGE_EVIDENCE,
     _helper_path,
     _JobDriver,
     _JobHandle,
     _JobLimits,
     _windows_path,
+    job_usage,
 )
 
 if TYPE_CHECKING:
@@ -443,6 +446,9 @@ def _report(available: bool, less_privileged: bool, error: str | None = None) ->
         ),
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "Windows backends have no mount namespace"
+        ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            state(CapabilityState.SUPPORTED), _USAGE_EVIDENCE
         ),
     }
     return BackendReport(
@@ -888,6 +894,10 @@ class _AppContainerSession(BackendSession):
             else asyncio.subprocess.DEVNULL,
             timeout=self._startup_timeout,
         )
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        return job_usage(self._jobs.get(boundary.boundary_id))
 
     @override
     async def workload_exited(self, boundary: Boundary) -> None:

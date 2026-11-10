@@ -301,6 +301,79 @@ def test_rootful_checkpoint_restores_into_new_instance(
     asyncio.run(check())
 
 
+_TREE = r"""
+exec 3>>/tmp/tree.log
+nc -l -p 7000 > /tmp/recv.txt & listener=$!
+sleep 0.5
+( i=0; while [ $i -lt 40 ]; do echo s$i; i=$((i+1)); sleep 0.2; done; sleep 1 ) \
+  | nc 127.0.0.1 7000 &
+sender=$!
+( i=0; while [ $i -lt 40 ]; do echo t$i >&3; i=$((i+1)); sleep 0.2; done ) & writer=$!
+i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done
+wait $writer; wait $sender; sleep 0.3; kill $listener 2>/dev/null
+echo recv=$(tr '\n' , < /tmp/recv.txt)
+echo file=$(tr '\n' , < /tmp/tree.log)
+"""
+
+
+def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
+    podman_checkpoint_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_checkpoint_config
+    policy = SandboxPolicy(
+        scratch_bytes=8 * 2**20,
+        required_capabilities=(Capability.CHECKPOINTS,),
+        execution_timeout=120,
+        termination=_TERMINATION,
+    )
+
+    async def check() -> None:
+        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        async with Sandbox(
+            backend=configured, artifact_store=LocalArtifactStore(tmp_path)
+        ) as sandbox:
+            async with await sandbox.create(policy=policy) as source:
+                source_id = source.sandbox_id
+                handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", _TREE)))
+                stream = handle.output()
+                seen = b""
+                async for chunk in stream:
+                    seen += chunk.data
+                    if b"n5\n" in seen:
+                        break
+                await handle.checkpoint("tree.ckpt", leave_running=False)
+                async for _ in stream:
+                    pass
+                # A moved execution ends as cancelled; its stop is still verified.
+                with pytest.raises(asyncio.CancelledError):
+                    await handle.wait()
+                report = await handle.cancel()
+                assert report is not None
+                assert report.resources_released
+            assert _owned_leftovers(connection, source_id) == []
+            async with await sandbox.create(policy=policy) as target:
+                target_id = target.sandbox_id
+                resumed = await target.restore("tree.ckpt")
+                async for _ in resumed.output():
+                    pass
+                restored = await resumed.wait()
+            assert _owned_leftovers(connection, target_id) == []
+        assert restored.exit_code == 0, restored.stderr
+        lines = restored.stdout.decode().split()
+        counted = [line for line in lines if line.startswith("n")]
+        assert int(counted[0][1:]) >= 6
+        assert counted == [f"n{index}" for index in range(int(counted[0][1:]), 40)]
+        values = dict(line.split("=", 1) for line in lines if "=" in line)
+        # The background writer kept its inherited descriptor and tmpfs file: no gap.
+        assert values["file"].rstrip(",").split(",") == [f"t{index}" for index in range(40)]
+        # Established loopback TCP is dumped but closed on restore; nothing after the move.
+        received = values["recv"].rstrip(",").split(",")
+        assert received == [f"s{index}" for index in range(len(received))]
+        assert len(received) < 40
+
+    asyncio.run(check())
+
+
 def test_restore_rejects_foreign_archive(
     podman_checkpoint_config: tuple[str, str], tmp_path: Path
 ) -> None:

@@ -25,6 +25,7 @@ from isolattice import (
 )
 from isolattice.backend import Boundary
 from isolattice.backends import _cli, podman
+from isolattice.termination import BoundaryState, Observation
 
 
 def engine() -> podman._Engine:
@@ -815,5 +816,81 @@ def test_exit_code_waits_a_bounded_time_for_the_recorded_exit(
         else:
             with pytest.raises(SandboxExecutionError, match="without an exited container"):
                 await session.exit_code(boundary(), 3)
+
+    asyncio.run(check())
+
+
+_CHECKPOINTED: dict[str, object] = {
+    "Status": "exited",
+    "Running": False,
+    "Pid": 101767,
+    "ExitCode": 0,
+    "Checkpointed": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (_CHECKPOINTED, BoundaryState.EXITED),
+        ({**_CHECKPOINTED, "Checkpointed": False}, BoundaryState.UNKNOWN),
+        ({**_CHECKPOINTED, "Running": True}, BoundaryState.RUNNING),
+        ({**_CHECKPOINTED, "ExitCode": None}, BoundaryState.UNKNOWN),
+    ],
+)
+def test_container_stopped_by_a_checkpoint_is_observed_as_exited(
+    state: dict[str, object], expected: BoundaryState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        session = podman._PodmanSession(engine())
+        driver = podman._PodmanDriver(engine(), session, boundary())
+
+        async def exists(_: object) -> bool:
+            return True
+
+        async def inspect(_: Boundary) -> dict[str, object]:
+            return {"State": state}
+
+        monkeypatch.setattr(podman._PodmanDriver, "exists", exists)
+        monkeypatch.setattr(session, "_inspect", inspect)
+        # A checkpoint keeps the stale Pid; only Podman's Checkpointed flag proves the stop.
+        assert (await driver.observe()).state is expected
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("leave_running", [True, False])
+def test_checkpoint_and_restore_flags_keep_the_owned_name(
+    leave_running: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        session = podman._PodmanSession(engine())
+        session._checkpoints = True
+        calls: list[tuple[object, ...]] = []
+        archive = tmp_path / "checkpoint.tar"
+
+        async def observe(_: object) -> Observation:
+            return Observation(BoundaryState.RUNNING)
+
+        async def invoke(_: object, operation: str, *args: object, **__: object) -> object:
+            calls.append(args)
+            if operation == "container checkpoint":
+                archive.write_bytes(b"archive")
+                return _cli.CommandResult(b"", b"", 0)
+            raise _cli.CommandError("refused", possibly_accepted=False)
+
+        monkeypatch.setattr(podman._PodmanDriver, "observe", observe)
+        monkeypatch.setattr(podman, "_invoke", invoke)
+        monkeypatch.setattr(podman, "_inspect_checkpoint", lambda _: 0.0)
+        await session.checkpoint(boundary(), archive, leave_running=leave_running)
+        with pytest.raises(_cli.CommandError):
+            await session.restore_boundary(archive, "a" * 32, "b" * 32, lambda _: None)
+        checkpoint, restore = calls
+        assert ("--leave-running" in checkpoint) is leave_running
+        assert "--tcp-established" in checkpoint
+        # Podman refuses --tcp-established together with --name on restore.
+        assert "--tcp-close" in restore
+        assert "--name" in restore
+        assert "--tcp-established" not in restore
 
     asyncio.run(check())

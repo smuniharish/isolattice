@@ -22,7 +22,9 @@ from typing import TYPE_CHECKING, Any, override
 import aiohttp
 
 from isolattice import (
+    Capability,
     ExecutionRequest,
+    LocalArtifactStore,
     PodmanBackend,
     Sandbox,
     SandboxPolicy,
@@ -66,8 +68,8 @@ asyncio.run(main())
 class RecordingPodman(PodmanBackend):
     """Records the server-side sandbox IDs so the test can inspect the engine."""
 
-    def __init__(self, connection: str, image: str) -> None:
-        super().__init__(connection=connection, image=image)
+    def __init__(self, connection: str, image: str, *, allow_rootful: bool = False) -> None:
+        super().__init__(connection=connection, image=image, allow_rootful=allow_rootful)
         self.prepared: list[str] = []
 
     @override
@@ -236,3 +238,79 @@ def _session_states(journal: Path) -> dict[str, str]:
         return dict(connection.execute("SELECT id, state FROM sessions").fetchall())
     finally:
         connection.close()
+
+
+COUNTER = "i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done; exit 7"
+
+
+def test_checkpoint_moves_a_running_workload_between_remote_servers(
+    podman_checkpoint_config: tuple[str, str], tmp_path: Path
+) -> None:
+    """Both servers drive one rootful engine, so this is not cross-host evidence."""
+    connection, image = podman_checkpoint_config
+
+    async def check() -> None:
+        source_backend = RecordingPodman(connection, image, allow_rootful=True)
+        target_backend = RecordingPodman(connection, image, allow_rootful=True)
+        store = LocalArtifactStore(tmp_path)
+        policy = SandboxPolicy(
+            required_capabilities=(Capability.CHECKPOINTS,),
+            execution_timeout=120,
+            termination=TERMINATION,
+        )
+        async with (
+            RemoteServer(
+                source_backend,
+                TokenAuthenticator({TOKEN: "tester"}),
+                journal=tmp_path / "source.sqlite3",
+            ) as source_server,
+            RemoteServer(
+                target_backend,
+                TokenAuthenticator({TOKEN: "tester"}),
+                journal=tmp_path / "target.sqlite3",
+            ) as target_server,
+        ):
+            source = RemoteBackend([RemoteEndpoint(source_server.url, TOKEN)])
+            async with (
+                Sandbox(backend=source, artifact_store=store) as sandbox,
+                await sandbox.create(policy=policy) as instance,
+            ):
+                handle = await instance.start(sh(COUNTER))
+                stream = handle.output()
+                seen = b""
+                async for chunk in stream:
+                    seen += chunk.data
+                    if b"n5\n" in seen:
+                        break
+                manifest = await handle.checkpoint("moved.ckpt", leave_running=False)
+                assert manifest.backend == "remote"
+                async for _ in stream:
+                    pass
+                with pytest.raises(asyncio.CancelledError):
+                    await handle.wait()
+                report = await handle.cancel()
+                assert report is not None
+                assert report.resources_released
+            [source_id] = source_backend.prepared
+            assert await owned_containers(connection, source_id) == []
+            target = RemoteBackend([RemoteEndpoint(target_server.url, TOKEN)])
+            async with (
+                Sandbox(backend=target, artifact_store=store) as sandbox,
+                await sandbox.create(policy=policy) as instance,
+            ):
+                resumed = await instance.restore("moved.ckpt")
+                async for _ in resumed.output():
+                    pass
+                restored = await resumed.wait()
+            [target_id] = target_backend.prepared
+            assert await owned_containers(connection, target_id) == []
+            for server in (source_server, target_server):
+                health = await call(server.url, "GET", "/v1/health")
+                assert (health["sessions"], health["unreconciled"]) == (0, 0)
+        assert restored.exit_code == 7, restored.stderr
+        lines = restored.stdout.decode().split()
+        first = int(lines[0][1:])
+        assert first >= 6
+        assert lines == [f"n{index}" for index in range(first, 40)]
+
+    asyncio.run(check())

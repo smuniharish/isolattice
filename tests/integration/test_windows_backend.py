@@ -436,6 +436,48 @@ def test_cpu_budget_hard_caps_the_job(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
+def test_usage_reads_the_job_accounting_of_the_whole_tree(tmp_path: Path) -> None:
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "block = bytearray(64 * 1024 * 1024)\n"
+        "end = time.monotonic() + 1.0\n"
+        "while time.monotonic() < end:\n"
+        "    pass\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+
+    async def check() -> None:
+        async with (
+            Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            handle = await instance.start(python(code))
+            async for chunk in handle.output():
+                if b"ready" in chunk.data:
+                    break
+            first = await handle.usage()
+            await asyncio.sleep(0.2)
+            second = await handle.usage()
+            report = await handle.cancel()
+        # Job accounting covers the root, its child and any console host Windows adds.
+        assert first.processes is not None
+        assert first.processes >= 2
+        assert first.memory_bytes is None
+        assert first.memory_peak_bytes is not None
+        assert first.memory_peak_bytes >= 64 * 1024 * 1024
+        assert first.cpu_seconds is not None
+        assert first.cpu_seconds >= 0.5
+        assert second.cpu_seconds is not None
+        assert second.cpu_seconds >= first.cpu_seconds
+        assert second.observed_at >= first.observed_at
+        assert report is not None
+        assert report.resources_released
+
+    asyncio.run(check())
+
+
 def test_parent_crash_kills_the_contained_tree(tmp_path: Path) -> None:
     driver = (
         "import asyncio, os, sys\n"
@@ -579,9 +621,49 @@ EXAMPLES = [
 ]
 
 
+SHUTDOWN_EXAMPLE = ROOT / "examples" / "06-async-and-cancellation" / "windows_shutdown_signal.py"
+
+
 def test_every_windows_example_has_a_live_test_case() -> None:
     expected = {ROOT / "examples" / directory / name for directory, name, _ in EXAMPLES}
+    expected.add(SHUTDOWN_EXAMPLE)
     assert set((ROOT / "examples").rglob("windows_*.py")) == expected
+
+
+def test_console_break_shuts_down_and_verifies_the_tree() -> None:
+    import signal
+
+    if sys.platform != "win32":
+        pytest.skip("console control events exist only on Windows")
+    else:
+        process = subprocess.Popen(
+            [PYTHON, str(SHUTDOWN_EXAMPLE)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+            # A separate group so the break reaches only the example, not pytest.
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        try:
+            assert process.stdout is not None
+            lines = []
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                line = process.stdout.readline().decode()
+                lines.append(line)
+                if not line or line.startswith("Press Ctrl+C"):
+                    break
+            assert lines[-1].startswith("Press Ctrl+C"), lines
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+            stdout, stderr = process.communicate(timeout=60)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        assert process.returncode == 0, (lines, stdout, stderr)
+        assert stderr == b"", stderr
+        assert "Shutdown signal: SIGBREAK" in stdout.decode()
+        assert "Workload tree terminated: True" in stdout.decode()
 
 
 @pytest.mark.parametrize(("directory", "filename", "expected"), EXAMPLES)
@@ -605,3 +687,25 @@ def test_windows_examples(directory: str, filename: str, expected: tuple[str, ..
     assert completed.stderr == b"", completed.stderr
     for text in expected:
         assert text in completed.stdout.decode()
+
+
+PLATFORM_REPORT = ROOT / "examples" / "19-platform-specific" / "platform_report.py"
+
+
+@pytest.mark.parametrize(("required", "status"), [("windows-job", 0), ("macos-seatbelt", 1)])
+def test_platform_report_gates_on_discovered_evidence(required: str, status: int) -> None:
+    completed = subprocess.run(
+        [PYTHON, str(PLATFORM_REPORT), "--require", required],
+        capture_output=True,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        check=False,
+    )
+    assert completed.returncode == status, completed
+    stdout = completed.stdout.decode()
+    assert "windows-job: available=True (" in stdout
+    if status == 0:
+        assert completed.stderr == b"", completed.stderr
+        assert f"Required backends available: {required}" in stdout
+    else:
+        assert completed.stderr.decode().strip() == f"required backend unavailable: {required}"

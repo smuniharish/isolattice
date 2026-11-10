@@ -276,6 +276,9 @@ def _report(
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "host bind mounts are not implemented for Docker"
         ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "resource usage is not read from the Docker API"
+        ),
     }
     for capability, detail in (
         (Capability.MEMORY_LIMIT, "cgroup memory.max with swap disabled"),

@@ -23,11 +23,13 @@ from isolattice import (
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
+    TerminationVerificationError,
     TransportProtocol,
 )
 from isolattice.backend import Boundary
 from isolattice.backends import _bootstrap, kubernetes
 from isolattice.backends import _kubernetes_network as network
+from isolattice.backends._cli import CommandError
 from isolattice.termination import BoundaryState, Observation
 
 SANDBOX = "b" * 32
@@ -1440,3 +1442,367 @@ def test_reconcile_releases_jobs_first_and_skips_their_pods(
         (True, Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)),
         (False, Boundary(standalone, f"isolattice-{other}", SANDBOX, other, start_requested=True)),
     ]
+
+
+CLAIM = f"isolattice-{SANDBOX}-workspace"
+CLAIM_UID = "3f0e0d0c-0b0a-4908-8706-050403020100"
+GIB = 2**30
+
+
+def workspace_backend(**kwargs: Any) -> KubernetesBackend:
+    return KubernetesBackend(
+        kubeconfig="kubeconfig",
+        context="kind-test",
+        namespace="isolattice-test",
+        image="alpine",
+        workspace_bytes=GIB,
+        **kwargs,
+    )
+
+
+def test_workspace_evidence_follows_configuration() -> None:
+    plain = kubernetes._report(True, cluster=cluster())
+    assert plain.capabilities[Capability.WORKSPACE].state is CapabilityState.UNSUPPORTED
+    assert any("nothing persists" in line for line in plain.limitations)
+    report = kubernetes._report(True, cluster=cluster(), workspace=True)
+    evidence = report.capabilities[Capability.WORKSPACE]
+    assert evidence.state is CapabilityState.SUPPORTED
+    assert "PersistentVolumeClaim" in evidence.detail
+    assert "CSI driver are trusted" in evidence.detail
+    assert report.capabilities[Capability.SNAPSHOTS].state is CapabilityState.UNSUPPORTED
+    assert any("workspace claim persists" in line for line in report.limitations)
+    assert report.limitations[-1] == "Kubernetes API v1.37.0; namespace isolattice-test."
+    unavailable = kubernetes._report(False, "down", workspace=True)
+    assert unavailable.capabilities[Capability.WORKSPACE].state is CapabilityState.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"workspace_bytes": 0},
+        {"workspace_bytes": -1},
+        {"workspace_bytes": True},
+        {"workspace_bytes": 1.5},
+        {"workspace_bytes": 2**63},
+        {"workspace_storage_class": "standard"},
+        {"workspace_bytes": GIB, "workspace_storage_class": "Bad_Class"},
+        {"workspace_bytes": GIB, "workspace_storage_class": ""},
+    ],
+)
+def test_invalid_workspace_configuration_is_rejected(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="workspace_"):
+        KubernetesBackend(kubeconfig="k", context="c", namespace="ns", image="alpine", **kwargs)
+
+
+def test_workspace_cannot_require_a_disk_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def forbidden(self: KubernetesBackend) -> kubernetes._Cluster:
+        raise AssertionError("the cluster must not be contacted")
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", forbidden)
+    policy = enabled(
+        workspace=True, scratch_bytes=4096, required_capabilities=(Capability.DISK_LIMIT,)
+    )
+    with pytest.raises(SandboxCapabilityError, match="StorageClass"):
+        asyncio.run(workspace_backend().prepare(policy, SANDBOX))
+
+
+def admitted_claim(manifest: dict[str, Any], uid: str = CLAIM_UID) -> dict[str, Any]:
+    """Simulate API-server defaulting on a requested claim."""
+    claim = copy.deepcopy(manifest)
+    claim["metadata"]["uid"] = uid
+    claim["spec"].setdefault("storageClassName", "standard")
+    claim["spec"]["resources"]["requests"]["storage"] = "1Gi"
+    claim["status"] = {"phase": "Pending"}
+    return claim
+
+
+class ClaimAPI:
+    """Fake kubectl for one workspace claim; ``mutate`` alters what admission returns."""
+
+    def __init__(self, mutate: Callable[[dict[str, Any]], None] | None = None) -> None:
+        self.mutate = mutate
+        self.calls: list[str] = []
+        self.manifest: dict[str, Any] | None = None
+        self.claim: dict[str, Any] | None = None
+        self.deletions: list[dict[str, Any]] = []
+
+    async def __call__(
+        self,
+        config: kubernetes._Cluster,
+        operation: str,
+        *args: str,
+        stdin: bytes | None = None,
+        **kwargs: object,
+    ) -> tuple[bytes, bytes, int]:
+        self.calls.append(operation)
+        if operation == "PersistentVolumeClaim creation":
+            assert stdin is not None
+            self.manifest = json.loads(stdin)
+            self.claim = admitted_claim(self.manifest)
+            if self.mutate is not None:
+                self.mutate(self.claim)
+            return json.dumps(self.claim).encode(), b"", 0
+        if operation == "PersistentVolumeClaim reconciliation":
+            assert args[:2] == ("get", "persistentvolumeclaim")
+            assert args[2] == CLAIM
+            return (json.dumps(self.claim).encode() if self.claim else b""), b"", 0
+        assert operation == "PersistentVolumeClaim deletion"
+        assert stdin is not None
+        assert f"--raw=/api/v1/namespaces/{config.namespace}/persistentvolumeclaims/{CLAIM}" in args
+        self.deletions.append(json.loads(stdin))
+        self.claim = None
+        return b"{}", b"", 0
+
+
+def workspace_session(api: ClaimAPI, storage_class: str | None = None) -> Any:
+    current = limited_session()
+    asyncio.run(current._allocate_workspace(SANDBOX, GIB, storage_class))
+    return current
+
+
+@pytest.mark.parametrize("storage_class", [None, "fast-ssd"])
+def test_workspace_claim_is_requested_verified_and_released_by_uid(
+    storage_class: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = ClaimAPI()
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    current = workspace_session(api, storage_class)
+    assert api.manifest is not None
+    assert api.manifest["metadata"] == {
+        "name": CLAIM,
+        "namespace": "isolattice-test",
+        "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+    }
+    spec = api.manifest["spec"]
+    assert spec["accessModes"] == ["ReadWriteOnce"]
+    assert spec["volumeMode"] == "Filesystem"
+    assert spec["resources"] == {"requests": {"storage": str(GIB)}}
+    assert spec.get("storageClassName") == storage_class
+    assert current.workspace_path == "/workspace"
+    asyncio.run(current.close())
+    assert current.workspace_path is None
+    assert api.deletions == [
+        {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
+    ]
+    assert api.calls[-1] == "PersistentVolumeClaim reconciliation"
+    asyncio.run(current.close())
+    assert len(api.deletions) == 1
+
+
+CLAIM_TAMPERING = {
+    "name": _set(("metadata", "name"), "other"),
+    "namespace": _set(("metadata", "namespace"), "default"),
+    "owner": _set(("metadata", "labels", kubernetes._OWNER_LABEL), "x"),
+    "shared": _set(("spec", "accessModes"), ["ReadWriteMany"]),
+    "block": _set(("spec", "volumeMode"), "Block"),
+    "size": _set(("spec", "resources", "requests", "storage"), "2Gi"),
+    "class": _set(("spec", "storageClassName"), "slow"),
+    "data source": _set(("spec", "dataSource"), {"kind": "PersistentVolumeClaim", "name": "x"}),
+    "pre-bound": _set(("spec", "volumeName"), "pv-foreign"),
+    "selector": _set(("spec", "selector"), {"matchLabels": {"a": "b"}}),
+}
+
+
+@pytest.mark.parametrize("mutation", CLAIM_TAMPERING.values(), ids=CLAIM_TAMPERING.keys())
+def test_weakened_claim_admission_is_rejected(
+    mutation: Callable[[dict[str, Any]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = ClaimAPI(mutation)
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    with pytest.raises(SandboxCapabilityError, match="workspace claim"):
+        workspace_session(api, "fast-ssd")
+
+
+def test_failed_allocation_releases_the_claim_through_prepare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    api = ClaimAPI(_set(("spec", "accessModes"), ["ReadWriteMany"]))
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    with pytest.raises(SandboxCapabilityError, match="workspace claim"):
+        asyncio.run(workspace_backend().prepare(enabled(workspace=True), SANDBOX))
+    assert api.deletions == [
+        {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
+    ]
+    assert api.claim is None
+
+
+@pytest.mark.parametrize("possibly_accepted", [True, False])
+def test_uncertain_claim_creation_is_reconciled_by_name_and_owner(
+    possibly_accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = ClaimAPI()
+    api.claim = admitted_claim(
+        {
+            "metadata": {
+                "name": CLAIM,
+                "namespace": "isolattice-test",
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            },
+            "spec": {"resources": {"requests": {}}},
+        }
+    )
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "PersistentVolumeClaim creation":
+            raise CommandError("timed out", possibly_accepted=possibly_accepted)
+        return await api(config, operation, *args, **kwargs)
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    current = limited_session()
+    with pytest.raises(CommandError):
+        asyncio.run(current._allocate_workspace(SANDBOX, GIB, None))
+    assert current.workspace_path is None
+    asyncio.run(current.close())
+    if possibly_accepted:
+        assert api.deletions == [
+            {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
+        ]
+    else:
+        # A rejected create allocated nothing; a same-named claim is never touched.
+        assert api.deletions == []
+        assert api.calls == []
+
+
+def test_claim_release_never_deletes_a_replacement_or_unlabelled_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = ClaimAPI()
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    current = workspace_session(api)
+    assert api.claim is not None
+    api.claim["metadata"]["uid"] = "4f0e0d0c-0b0a-4908-8706-050403020100"
+    asyncio.run(current.close())
+    assert api.deletions == []
+
+    unverified = limited_session()
+    unverified._claim, unverified._claim_owner = CLAIM, SANDBOX
+    api.claim["metadata"]["labels"] = {}
+    with pytest.raises(TerminationVerificationError, match="could not be verified"):
+        asyncio.run(unverified.close())
+    assert api.deletions == []
+
+
+def test_claim_that_never_disappears_fails_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = ClaimAPI()
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    current = workspace_session(api)
+    current._cluster = dataclasses.replace(current._cluster, startup_timeout=0.05)
+    stuck = api.claim
+
+    async def protected(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        result = await api(config, operation, *args, **kwargs)
+        api.claim = stuck  # pvc-protection keeps a claim that a Pod still mounts.
+        return result
+
+    monkeypatch.setattr(kubernetes, "_invoke", protected)
+    with pytest.raises(TerminationVerificationError, match=CLAIM):
+        asyncio.run(current.close())
+
+
+def test_workspace_pods_mount_exactly_the_owned_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = ClaimAPI()
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    current = workspace_session(api)
+    pod = current._manifest(REQUEST, NAME, SANDBOX, EXECUTION)
+    spec: Any = pod["spec"]
+    assert spec["volumes"][1] == {
+        "name": "workspace",
+        "persistentVolumeClaim": {"claimName": CLAIM},
+    }
+    assert spec["containers"][0]["volumeMounts"] == [
+        {"name": "scratch", "mountPath": "/tmp"},
+        {"name": "workspace", "mountPath": "/workspace"},
+    ]
+    assert spec["securityContext"]["fsGroup"] == 65534
+    current._validate(BOUNDARY, admitted(current, REQUEST), REQUEST)
+
+
+WORKSPACE_TAMPERING = {
+    "claim": _set(("spec", "volumes", 1, "persistentVolumeClaim", "claimName"), "foreign"),
+    "read only": _set(("spec", "volumes", 1, "persistentVolumeClaim", "readOnly"), True),
+    "dropped": lambda pod: pod["spec"]["volumes"].pop(),
+    "extra": lambda pod: pod["spec"]["volumes"].append({"name": "x", "emptyDir": {}}),
+    "mount path": _set((*C, "volumeMounts", 1, "mountPath"), "/"),
+    "sub path": _set((*C, "volumeMounts", 1, "subPath"), "x"),
+    "group": _set(("spec", "securityContext", "fsGroup"), 0),
+    "group policy": _set(("spec", "securityContext", "fsGroupChangePolicy"), "Always"),
+}
+
+
+@pytest.mark.parametrize("mutation", WORKSPACE_TAMPERING.values(), ids=WORKSPACE_TAMPERING.keys())
+def test_weakened_workspace_admission_is_rejected(
+    mutation: Callable[[dict[str, Any]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = ClaimAPI()
+    monkeypatch.setattr(kubernetes, "_invoke", api)
+    current = workspace_session(api)
+    pod = copy.deepcopy(admitted(current, REQUEST))
+    mutation(pod)
+    with pytest.raises(SandboxCapabilityError):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+def test_reconcile_releases_owned_claims_after_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = ClaimAPI()
+    api.claim = admitted_claim(
+        {
+            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "spec": {"resources": {"requests": {}}},
+        }
+    )
+    order: list[str] = []
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        order.append(operation)
+        if operation == "owned Pod listing":
+            return owned_listing(), b"", 0
+        if operation == "owned PersistentVolumeClaim listing":
+            assert f"--selector={kubernetes._OWNER_LABEL}={SANDBOX}" in args
+            return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        return await api(config, operation, *args, **kwargs)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    assert asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination)) == ()
+    assert order[:2] == ["owned Pod listing", "owned PersistentVolumeClaim listing"]
+    assert api.deletions == [
+        {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
+    ]
+    # A second pass finds nothing left to release.
+    order.clear()
+    asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    assert order == ["owned Pod listing", "owned PersistentVolumeClaim listing"]
+
+
+def test_reconcile_refuses_a_misnamed_owner_labelled_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod listing":
+            return owned_listing(), b"", 0
+        assert operation == "owned PersistentVolumeClaim listing"
+        foreign = {"metadata": {"name": "data", "labels": {kubernetes._OWNER_LABEL: SANDBOX}}}
+        return json.dumps({"items": [foreign]}).encode(), b"", 0
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
+        asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination))

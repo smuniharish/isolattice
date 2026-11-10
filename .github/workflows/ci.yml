@@ -298,6 +298,7 @@ jobs:
       COVERAGE_FILE: .coverage.live-podman-${{ matrix.python-version }}
       ISOLATTICE_TEST_PODMAN_CONNECTION: isolattice-ci-rootless
       ISOLATTICE_TEST_PODMAN_IMAGE: docker.io/library/alpine:3.22
+      ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE: docker.io/library/python:3.13-alpine
       ISOLATTICE_TEST_PODMAN_RESOURCE_CONNECTION: isolattice-ci-resources
       ISOLATTICE_TEST_PODMAN_RESOURCE_IMAGE: docker.io/library/alpine:3.22
       ISOLATTICE_TEST_PODMAN_RESOURCE_ROOTFUL: "1"
@@ -358,7 +359,7 @@ jobs:
             exit "$status"
           }
           trap cleanup EXIT
-          podman pull "$ISOLATTICE_TEST_PODMAN_IMAGE"
+          podman pull "$ISOLATTICE_TEST_PODMAN_IMAGE" "$ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE"
           sudo podman pull "$ISOLATTICE_TEST_PODMAN_RESOURCE_IMAGE"
           podman run --detach --name isolattice-s3-test --label io.isolattice.test=s3 \
             --publish 127.0.0.1:19000:9000 \
@@ -437,6 +438,7 @@ jobs:
       COVERAGE_FILE: .coverage.live-podman-ssh
       ISOLATTICE_TEST_PODMAN_CONNECTION: isolattice-ci-ssh
       ISOLATTICE_TEST_PODMAN_IMAGE: docker.io/library/alpine:3.22
+      ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE: docker.io/library/python:3.13-alpine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -482,7 +484,7 @@ jobs:
             sleep 1
           done
           test -S "$socket"
-          podman pull "$ISOLATTICE_TEST_PODMAN_IMAGE"
+          podman pull "$ISOLATTICE_TEST_PODMAN_IMAGE" "$ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE"
           podman system connection add --identity ~/.ssh/isolattice \
             "$ISOLATTICE_TEST_PODMAN_CONNECTION" "ssh://$USER@127.0.0.1:22$socket"
           podman --connection "$ISOLATTICE_TEST_PODMAN_CONNECTION" info --format '{{.Host.RemoteSocket.Path}}'
@@ -631,9 +633,9 @@ jobs:
           uv run --no-sync pytest -m kubernetes $COVERAGE_ARGS --junitxml="$report"
           uv run --no-sync python scripts/check_live_skips.py "$report"
           remaining="$(kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" \
-            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" get jobs,pods --selector io.isolattice.sandbox --output name)"
+            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" get jobs,pods,persistentvolumeclaims --selector io.isolattice.sandbox --output name)"
           if [ -n "$remaining" ]; then
-            printf 'Owned Jobs or Pods remain:\n%s\n' "$remaining"
+            printf 'Owned Jobs, Pods or workspace claims remain:\n%s\n' "$remaining"
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

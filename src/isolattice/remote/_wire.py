@@ -21,6 +21,7 @@ from ..models import (
     ExecutionRequest,
     NetworkAccess,
     ResourceBudget,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -29,6 +30,7 @@ from ..models import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from pathlib import Path
 
 PROTOCOL_VERSION = 1
 ID = re.compile(r"[0-9a-f]{32}")
@@ -54,12 +56,24 @@ ATTACH_KEY = "ISOLATTICE_REMOTE_ATTACH_KEY"
 ATTACH_EXITED = 0
 ATTACH_LOST = 3
 ATTACH_FAILED = 4
+# Checkpoint archives move outside the JSON API, bounded like local artifacts.
+DIGEST_HEADER = "X-Isolattice-Sha256"
+MAX_ARTIFACT_BYTES = 16 * 1024**3
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MAX_ENVIRONMENT_ENTRIES = 32
+RESTORED_ARGV = "isolattice-restored-checkpoint"
 
 type JSON = dict[str, object]
 
 
 class WireError(ValueError):
     """A peer sent a value that does not match the protocol schema."""
+
+
+def file_digest(path: Path) -> tuple[int, str]:
+    """Return the size and SHA-256 of a file; blocking, run it in a thread."""
+    with path.open("rb") as handle:
+        return path.stat().st_size, hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def digest(value: object) -> str:
@@ -373,3 +387,40 @@ def decode_backend_report(value: object) -> BackendReport:
         limitations=tuple(string(item, "limitation") for item in limitations),
         error=None if error is None else string(error, "error"),
     )
+
+
+def encode_usage(usage: ResourceUsage) -> JSON:
+    return {
+        "memory_bytes": usage.memory_bytes,
+        "memory_peak_bytes": usage.memory_peak_bytes,
+        "cpu_seconds": usage.cpu_seconds,
+        "processes": usage.processes,
+        "observed_at": usage.observed_at,
+    }
+
+
+def decode_usage(value: object) -> ResourceUsage:
+    data = fields(value, "resource usage", *encode_usage(ResourceUsage()))
+    return _build(
+        lambda: ResourceUsage(
+            memory_bytes=_optional_integer(data["memory_bytes"], "memory_bytes"),
+            memory_peak_bytes=_optional_integer(data["memory_peak_bytes"], "memory_peak_bytes"),
+            cpu_seconds=_optional_number(data["cpu_seconds"], "cpu_seconds"),
+            processes=_optional_integer(data["processes"], "processes"),
+            observed_at=_number(data["observed_at"], "observed_at"),
+        ),
+        "resource usage",
+    )
+
+
+def decode_environment(value: object) -> dict[str, str]:
+    """Decode a checkpoint environment record; the manifest validates it again."""
+    if not isinstance(value, dict):
+        raise WireError("environment must be a JSON object")
+    items = cast("Mapping[object, object]", value)
+    if len(items) > MAX_ENVIRONMENT_ENTRIES:
+        raise WireError("an environment record has too many entries")
+    return {
+        string(name, "environment key", 64): string(item, "environment value", 256)
+        for name, item in items.items()
+    }

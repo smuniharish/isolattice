@@ -50,3 +50,7 @@ class TerminationVerificationError(SandboxTerminationError):
 
 class SandboxArtifactError(SandboxError):
     """A snapshot or checkpoint artifact is missing, unsafe or fails integrity checks."""
+
+
+class SandboxQuotaError(SandboxError):
+    """A resource controller refused admission because a quota would be exceeded."""

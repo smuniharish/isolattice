@@ -580,3 +580,46 @@ def test_parent_crash_kills_the_tree(interpreter: str, tmp_path: Path) -> None:
         _delete_profile(name)
     for directory in state.iterdir():
         _scratch_tree(directory)
+
+
+def test_usage_reads_the_job_accounting_of_the_contained_tree(interpreter: str) -> None:
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)'])\n"
+        "block = bytearray(64 * 1024 * 1024)\n"
+        "end = time.monotonic() + 1.0\n"
+        "while time.monotonic() < end:\n"
+        "    pass\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+
+    async def check() -> None:
+        async with (
+            Sandbox(backend=WindowsAppContainerBackend()) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            handle = await instance.start(python(code))
+            seen = b""
+            async for chunk in handle.output():
+                seen += chunk.data
+                if b"ready" in seen:
+                    break
+            first = await handle.usage()
+            await asyncio.sleep(0.2)
+            second = await handle.usage()
+            report = await handle.cancel()
+        # The Job counts the root, its child and any console host Windows adds.
+        assert first.processes is not None
+        assert first.processes >= 2
+        assert first.memory_bytes is None
+        assert first.memory_peak_bytes is not None
+        assert first.memory_peak_bytes >= 64 * 1024 * 1024
+        assert first.cpu_seconds is not None
+        assert first.cpu_seconds >= 0.5
+        assert second.cpu_seconds is not None
+        assert second.cpu_seconds >= first.cpu_seconds
+        assert report is not None
+        assert report.resources_released
+
+    asyncio.run(check())

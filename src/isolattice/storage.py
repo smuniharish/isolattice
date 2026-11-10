@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, override
 
 from ._async import raise_combined, raise_with_cleanup, wait_until
 from .contracts import ExtensionPoint
-from .errors import SandboxArtifactError
+from .errors import SandboxArtifactError, SandboxCapabilityError
 from .models import (
     MANIFEST_SUFFIX,
     MAX_MANIFEST_BYTES,
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 __all__ = ["ArtifactSigner", "ArtifactStore", "ArtifactVerifier", "LocalArtifactStore"]
 
 _COPY_SIZE = 1024 * 1024
+MAX_LISTED_ARTIFACTS = 100_000
+"""The most keys :meth:`ArtifactStore.list` returns before refusing the listing."""
 _BINARY = getattr(os, "O_BINARY", 0)
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +87,18 @@ class ArtifactStore(ExtensionPoint):
         Returns:
             ``True`` when an artifact was deleted and ``False`` when none existed.
         """
+
+    async def list(self, prefix: str = "") -> tuple[str, ...]:  # noqa: ARG002 - subclasses use it
+        """Return the keys of complete artifacts that start with ``prefix``.
+
+        Only keys whose manifest is published are listed. Implementations must
+        refuse listings longer than :data:`MAX_LISTED_ARTIFACTS`.
+
+        Raises:
+            SandboxCapabilityError: The store cannot list its artifacts.
+            SandboxArtifactError: The listing failed or is too long.
+        """
+        raise SandboxCapabilityError(f"{type(self).__name__} cannot list artifacts")
 
 
 class ArtifactSigner(ExtensionPoint):
@@ -325,6 +339,30 @@ class LocalArtifactStore(ArtifactStore):
             ) from error
         return True
 
+    def _list(self, prefix: str) -> tuple[str, ...]:
+        self._require_root()
+        keys: list[str] = []
+        try:
+            for directory, _, files in os.walk(self._root):
+                base = Path(directory).relative_to(self._root)
+                for name in files:
+                    if not name.endswith(MANIFEST_SUFFIX) or name.startswith("."):
+                        continue
+                    key = (base / name.removesuffix(MANIFEST_SUFFIX)).as_posix()
+                    try:
+                        validate_artifact_key(key)
+                    except ValueError:
+                        continue
+                    if key.startswith(prefix):
+                        keys.append(key)
+                        if len(keys) > MAX_LISTED_ARTIFACTS:
+                            raise SandboxArtifactError(
+                                f"more than {MAX_LISTED_ARTIFACTS} artifacts match the prefix"
+                            )
+        except OSError as error:
+            raise SandboxArtifactError("could not list the artifact store") from error
+        return tuple(sorted(keys))
+
     def _exists(self, key: str) -> bool:
         _, record = self._paths(key)
         self._contained(record)
@@ -389,3 +427,10 @@ class LocalArtifactStore(ArtifactStore):
     async def delete(self, key: str) -> bool:
         """Remove the manifest first so a concurrent fetch never sees a lone archive."""
         return await self._run("deletion", lambda: self._delete(key))
+
+    @override
+    async def list(self, prefix: str = "") -> tuple[str, ...]:
+        """List published manifests below the root; links are not followed."""
+        if not isinstance(prefix, str):
+            raise TypeError("prefix must be a string")
+        return await self._run("listing", lambda: self._list(prefix))

@@ -54,6 +54,7 @@ class WorkspaceSession(FakeSession):
         self.fail_close = False
         self.fail_import = False
         self.checkpoints: list[Path] = []
+        self.leave_running: list[bool] = []
         self.restored: list[bytes] = []
         self.restored_event = asyncio.Event()
 
@@ -84,11 +85,14 @@ class WorkspaceSession(FakeSession):
 
         await asyncio.to_thread(extract)
 
-    async def checkpoint(self, boundary: Boundary, destination: Path) -> None:
+    async def checkpoint(
+        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+    ) -> None:
         await asyncio.to_thread(
             destination.write_bytes, b"checkpoint:" + boundary.boundary_id.encode()
         )
         self.checkpoints.append(destination)
+        self.leave_running.append(leave_running)
 
     @override
     async def start_boundary(
@@ -670,6 +674,43 @@ def test_checkpoint_and_restore_wiring(tmp_path: Path) -> None:
             await session.restored_event.wait()
             assert session.restored == [b"checkpoint:" + handle.execution_id.encode()]
             await restored.cancel(force=True)
+        assert list((tmp_path / "staging").iterdir()) == []
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("corruption", ["flipped", "truncated", "extended", "kind", "manifest"])
+def test_corrupted_checkpoint_is_never_restored(tmp_path: Path, corruption: str) -> None:
+    artifacts = store(tmp_path)
+    archive = artifacts.root / "run"
+    manifest_file = artifacts.root / "run.manifest.json"
+
+    async def check() -> None:
+        session = WorkspaceSession(tmp_path)
+        async with (
+            owner(FakeBackend(session), artifacts, tmp_path) as sandbox,
+            await sandbox.create() as instance,
+        ):
+            handle = await instance.start(make_request("import time; time.sleep(30)"))
+            await session.started.wait()
+            await handle.checkpoint("run")
+            await handle.cancel(force=True)
+            data = archive.read_bytes()
+            if corruption == "flipped":
+                archive.write_bytes(bytes([data[0] ^ 0xFF]) + data[1:])
+            elif corruption == "truncated":
+                archive.write_bytes(data[:-1])
+            elif corruption == "extended":
+                archive.write_bytes(data + bytes(1))
+            elif corruption == "kind":
+                record = json.loads(manifest_file.read_text())
+                record["kind"] = ArtifactKind.WORKSPACE_SNAPSHOT.value
+                manifest_file.write_text(json.dumps(record))
+            else:
+                manifest_file.write_text("{not json")
+            with pytest.raises(SandboxArtifactError):
+                await instance.restore("run")
+            assert session.restored == []
         assert list((tmp_path / "staging").iterdir()) == []
 
     asyncio.run(check())

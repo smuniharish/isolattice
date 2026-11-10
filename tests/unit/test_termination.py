@@ -298,3 +298,33 @@ def test_boundary_present_after_acknowledged_removal_is_not_released() -> None:
         assert driver.removals == 1
 
     asyncio.run(check())
+
+
+def test_survivor_of_graceful_stop_is_forced_and_verified() -> None:
+    async def check() -> None:
+        # The workload ignores the graceful signal and only exits once forced.
+        driver = Driver([BoundaryState.RUNNING] * 3 + [BoundaryState.EXITED, BoundaryState.EXITED])
+        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        assert report.state == "terminated"
+        assert report.resources_released
+        assert driver.signals[0] is False
+        assert True in driver.signals
+        assert driver.removals == 1
+
+    asyncio.run(check())
+
+
+def test_survivor_of_every_attempt_is_reported_non_empty() -> None:
+    async def check() -> None:
+        driver = Driver([BoundaryState.RUNNING])
+        with pytest.raises(TerminationVerificationError) as raised:
+            await terminate_boundary(driver, policy(), asyncio.Event())
+        report = raised.value.report
+        assert report is not None
+        assert report.state == "non_empty"
+        assert not report.resources_released
+        assert report.attempts == 3
+        assert driver.signals.count(True) >= 1
+        assert driver.removals == 0
+
+    asyncio.run(check())

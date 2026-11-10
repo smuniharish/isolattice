@@ -8,6 +8,7 @@ import ipaddress
 import json
 import math
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -27,6 +28,9 @@ _MANIFEST_FIELDS = frozenset(
     {"kind", "backend", "format", "archive", "sha256", "size", "created_at"}
 )
 _SIGNATURE_FIELDS = frozenset({"algorithm", "key_id", "value"})
+_METADATA_KEY = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
+MAX_MANIFEST_METADATA = 32
+_MAX_METADATA_VALUE = 256
 _MAX_SIGNATURE_BYTES = 16 * 1024
 _SIGNATURE_ALGORITHM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 
@@ -108,6 +112,13 @@ class Capability(StrEnum):
     WORKSPACE = "workspace"
     PAUSE = "pause"
     BIND_MOUNTS = "bind_mounts"
+    RESOURCE_MONITORING = "resource_monitoring"
+
+
+DISABLEABLE_CAPABILITIES = frozenset(
+    {Capability.SNAPSHOTS, Capability.CHECKPOINTS, Capability.PAUSE}
+)
+"""Optional facilities a policy may disable; disabling never widens access."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,9 +138,29 @@ class BackendReport:
     capabilities: Mapping[Capability, CapabilityEvidence]
     limitations: tuple[str, ...] = ()
     error: str | None = None
+    observed_at: float = field(default_factory=time.time)
+    """Wall-clock time (``time.time()``) at which the evidence was gathered."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "capabilities", MappingProxyType(dict(self.capabilities)))
+        if isinstance(self.observed_at, bool) or not isinstance(self.observed_at, (int, float)):
+            raise TypeError("observed_at must be a number")
+        if not math.isfinite(self.observed_at) or self.observed_at < 0:
+            raise ValueError("observed_at must be a finite, nonnegative timestamp")
+
+    def age(self, *, now: float | None = None) -> float:
+        """Return the evidence age in seconds; negative when observed in the future."""
+        return (time.time() if now is None else now) - self.observed_at
+
+    def is_fresh(self, max_age: float, *, now: float | None = None) -> bool:
+        """Whether the evidence is at most ``max_age`` seconds old and not from the future.
+
+        A report stamped more than one second in the future is never fresh, because
+        a skewed or forged clock must not extend the validity of evidence.
+        """
+        _positive_number(max_age, "max_age")
+        age = self.age(now=now)
+        return -1.0 <= age <= max_age
 
 
 class NetworkAccess(StrEnum):
@@ -315,6 +346,9 @@ class SandboxPolicy:
     termination: TerminationPolicy = field(default_factory=TerminationPolicy)
     mounts: tuple[BindMount, ...] = ()
     egress_proxy: str | None = None
+    preferred_capabilities: tuple[Capability, ...] = ()
+    accept_unmet_preferences: bool = False
+    disabled_capabilities: tuple[Capability, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.network, NetworkAccess):
@@ -379,6 +413,36 @@ class SandboxPolicy:
         self._check_mounts()
         if self.egress_proxy is not None:
             _check_egress_proxy(self.egress_proxy, self.network, rules)
+        self._check_preferences()
+
+    def _check_preferences(self) -> None:
+        sets: dict[str, tuple[Capability, ...]] = {}
+        for name in ("preferred_capabilities", "disabled_capabilities"):
+            value = getattr(self, name)
+            if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
+                raise TypeError(f"{name} must be a sequence of Capability values")
+            items = tuple(value)
+            if not all(isinstance(item, Capability) for item in items):
+                raise TypeError(f"{name} must contain Capability values")
+            if len(set(items)) != len(items):
+                raise ValueError(f"{name} must not repeat a capability")
+            object.__setattr__(self, name, items)
+            sets[name] = items
+        if type(self.accept_unmet_preferences) is not bool:
+            raise TypeError("accept_unmet_preferences must be a bool")
+        preferred = set(sets["preferred_capabilities"])
+        disabled = set(sets["disabled_capabilities"])
+        required = set(self.required_capabilities)
+        if preferred & required:
+            raise ValueError("a capability cannot be both required and preferred")
+        if not disabled <= DISABLEABLE_CAPABILITIES:
+            names = ", ".join(sorted(item.value for item in disabled - DISABLEABLE_CAPABILITIES))
+            raise ValueError(
+                f"only snapshots, checkpoints and pause can be disabled, not {names}; "
+                "disabling an isolation guarantee would be ambiguous"
+            )
+        if disabled & (required | preferred):
+            raise ValueError("a disabled capability cannot also be required or preferred")
 
     def _check_mounts(self) -> None:
         if isinstance(self.mounts, (str, bytes)) or not isinstance(self.mounts, (tuple, list)):
@@ -647,6 +711,29 @@ class TerminationReport:
     notes: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class ResourceUsage:
+    """A point-in-time resource reading of one running execution boundary.
+
+    Fields a backend cannot read are ``None``; values are never estimated.
+    """
+
+    memory_bytes: int | None = None
+    memory_peak_bytes: int | None = None
+    cpu_seconds: float | None = None
+    processes: int | None = None
+    observed_at: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        for name in ("memory_bytes", "memory_peak_bytes", "processes"):
+            value = getattr(self, name)
+            if value is not None:
+                _positive_integer(value, name, zero=True)
+        if self.cpu_seconds is not None:
+            _positive_number(self.cpu_seconds, "cpu_seconds", zero=True)
+        _positive_number(self.observed_at, "observed_at", zero=True)
+
+
 class ArtifactKind(StrEnum):
     """The kind of artifact recorded in a manifest."""
 
@@ -702,6 +789,11 @@ class ArtifactManifest:
     size: int
     created_at: str
     signature: ArtifactSignature | None = None
+    metadata: Mapping[str, str] = field(default_factory=dict)
+    """Backend state recorded at capture, such as engine and kernel versions.
+
+    Covered by the signature. Restores compare it with the target environment.
+    """
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, ArtifactKind):
@@ -716,6 +808,16 @@ class ArtifactManifest:
         _positive_integer(self.size, "size", zero=True)
         if self.signature is not None and not isinstance(self.signature, ArtifactSignature):
             raise TypeError("signature must be an ArtifactSignature or None")
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("metadata must be a mapping of strings")
+        if len(self.metadata) > MAX_MANIFEST_METADATA:
+            raise ValueError(f"metadata has more than {MAX_MANIFEST_METADATA} entries")
+        for name, value in self.metadata.items():
+            if not isinstance(name, str) or _METADATA_KEY.match(name) is None:
+                raise ValueError(f"metadata key {name!r} is invalid")
+            if not isinstance(value, str) or len(value) > _MAX_METADATA_VALUE or "\0" in value:
+                raise ValueError(f"metadata value for {name!r} is invalid")
+        object.__setattr__(self, "metadata", MappingProxyType(dict(sorted(self.metadata.items()))))
 
     def _record(self, *, include_signature: bool) -> dict[str, object]:
         record: dict[str, object] = {
@@ -727,6 +829,9 @@ class ArtifactManifest:
             "size": self.size,
             "created_at": self.created_at,
         }
+        # Omitted when empty so manifests signed before metadata existed still verify.
+        if self.metadata:
+            record["metadata"] = dict(self.metadata)
         if include_signature and self.signature is not None:
             record["signature"] = {
                 "algorithm": self.signature.algorithm,
@@ -773,11 +878,13 @@ class ArtifactManifest:
             record = json.loads(data)
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("artifact manifest is not valid JSON") from error
-        if not isinstance(record, dict) or set(record) not in (
-            _MANIFEST_FIELDS,
-            _MANIFEST_FIELDS | {"signature"},
+        if not isinstance(record, dict) or set(record) - {"signature", "metadata"} != (
+            _MANIFEST_FIELDS
         ):
             raise ValueError("artifact manifest has unexpected fields")
+        metadata = record.get("metadata", {})
+        if not isinstance(metadata, dict) or ("metadata" in record and not metadata):
+            raise ValueError("artifact manifest metadata is malformed")
         try:
             raw_signature = record.get("signature")
             signature: ArtifactSignature | None = None
@@ -805,6 +912,7 @@ class ArtifactManifest:
                 size=record["size"],
                 created_at=record["created_at"],
                 signature=signature,
+                metadata=metadata,
             )
         except (KeyError, TypeError) as error:
             raise ValueError(f"artifact manifest is malformed: {error}") from error

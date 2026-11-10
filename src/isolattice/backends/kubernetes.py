@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Literal, NoReturn, override
 
-from .._async import raise_combined, settle
+from .._async import raise_combined, raise_with_cleanup, settle
 from ..backend import Backend, BackendSession, Boundary
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
@@ -67,6 +67,8 @@ _LEGACY_JOB_NAME_LABEL = "job-name"
 _MIN_JOB_MINOR = 27
 _CONTAINER = "workload"
 _SCRATCH_VOLUME = "scratch"
+_WORKSPACE = "/workspace"
+_WORKSPACE_VOLUME = "workspace"
 _USER = 65534
 _PAGE = 4096
 _ATTACH_ATTEMPTS = 5
@@ -217,6 +219,7 @@ def _report(
     cluster: _Cluster | None = None,
     network_probe: bool = False,
     jobs: bool = False,
+    workspace: bool = False,
 ) -> BackendReport:
     limited = CapabilityState.LIMITED if available else CapabilityState.UNSUPPORTED
     supported = CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED
@@ -296,10 +299,24 @@ def _report(
             "memory-backed emptyDir at /tmp whose tmpfs size is read from /proc/self/mounts; "
             "the kubelet's /dev/termination-log file is writable and not size-capped",
         ),
-        Capability.WORKSPACE: CapabilityEvidence(unsupported, "not implemented for Kubernetes"),
+        Capability.WORKSPACE: CapabilityEvidence(
+            supported,
+            f"an owned ReadWriteOnce PersistentVolumeClaim per instance, checked after "
+            f"admission and mounted at {_WORKSPACE} in every Pod, whose admitted volume and "
+            "mount are verified; it is deleted with a UID precondition and confirmed absent "
+            "on close. The StorageClass and CSI driver are trusted for capacity, durability "
+            "and reclaiming the bound volume",
+        )
+        if workspace
+        else CapabilityEvidence(
+            unsupported, "configure workspace_bytes to give each instance an owned claim"
+        ),
         Capability.PAUSE: CapabilityEvidence(unsupported, "Kubernetes has no Pod pause operation"),
         Capability.BIND_MOUNTS: CapabilityEvidence(
             unsupported, "host paths are refused; node files are not caller files"
+        ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            unsupported, "the metrics API is optional and not read by this backend"
         ),
     }
     return BackendReport(
@@ -312,10 +329,17 @@ def _report(
             "NetworkPolicy; cluster-scoped and CNI-specific policies are trusted."
             if network_probe
             else "Networking is always enabled; policies must request network=ENABLED.",
-            "Each execution is a separate single-attempt Job with one Pod; nothing "
-            "persists between executions."
-            if jobs
-            else "Each execution is a separate Pod; nothing persists between executions.",
+            (
+                "Each execution is a separate single-attempt Job with one Pod; "
+                if jobs
+                else "Each execution is a separate Pod; "
+            )
+            + (
+                "only the owned workspace claim persists between executions; ReadWriteOnce "
+                "keeps an instance's Pods on the node that mounts it."
+                if workspace
+                else "nothing persists between executions."
+            ),
             "The cluster control plane, node, image and admission chain are trusted.",
             "The image must already be on the node and provide a POSIX /bin/sh.",
             "Workload output is also kept in node container logs until the Pod is deleted.",
@@ -329,6 +353,10 @@ def _report(
         ),
         error=error,
     )
+
+
+def _claim_name(sandbox_id: str) -> str:
+    return f"isolattice-{sandbox_id}-workspace"
 
 
 def _status_error(stderr: bytes) -> str | None:
@@ -365,6 +393,15 @@ class KubernetesBackend(Backend):
     is the containment identity: termination deletes the Job in the foreground
     and its Pod, and succeeds only when neither is reported. It needs Kubernetes
     1.27 or newer.
+
+    ``workspace_bytes`` enables ``workspace=True``: each instance gets an owned
+    ``ReadWriteOnce`` PersistentVolumeClaim of that size, of
+    ``workspace_storage_class`` or the namespace default, mounted at
+    ``/workspace`` in every Pod. Pods also get ``fsGroup`` 65534 so drivers
+    that honour it make the volume writable. Closing the instance deletes the
+    claim with a UID precondition and waits until the API server no longer
+    reports it. The StorageClass decides whether the size is enforced and
+    whether the bound volume is deleted (use ``reclaimPolicy: Delete``).
     """
 
     def __init__(
@@ -382,9 +419,26 @@ class KubernetesBackend(Backend):
         node_selector: Mapping[str, str] | None = None,
         runner: CommandRunner | None = None,
         workload: Literal["pod", "job"] = "pod",
+        workspace_bytes: int | None = None,
+        workspace_storage_class: str | None = None,
     ) -> None:
         if workload not in ("pod", "job"):
             raise ValueError("workload must be 'pod' or 'job'")
+        if workspace_bytes is not None and (
+            type(workspace_bytes) is not int or not 0 < workspace_bytes < 2**63
+        ):
+            raise ValueError("workspace_bytes must be a positive integer below 2^63")
+        if workspace_storage_class is not None and (
+            workspace_bytes is None
+            or not isinstance(workspace_storage_class, str)
+            or len(workspace_storage_class) > 253
+            or _DNS_SUBDOMAIN.fullmatch(workspace_storage_class) is None
+        ):
+            raise ValueError(
+                "workspace_storage_class must be a DNS-1123 subdomain and needs workspace_bytes"
+            )
+        self._workspace_bytes = workspace_bytes
+        self._workspace_storage_class = workspace_storage_class
         self._jobs = workload == "job"
         for name, value in (
             ("kubeconfig", kubeconfig),
@@ -504,11 +558,16 @@ class KubernetesBackend(Backend):
     @override
     async def discover(self) -> BackendReport:
         probe = self._network_probe_image is not None
+        workspace = self._workspace_bytes is not None
         try:
             cluster = await self._probe()
         except (SandboxBackendError, SandboxCapabilityError) as error:
-            return _report(False, str(error), network_probe=probe, jobs=self._jobs)
-        return _report(True, cluster=cluster, network_probe=probe, jobs=self._jobs)
+            return _report(
+                False, str(error), network_probe=probe, jobs=self._jobs, workspace=workspace
+            )
+        return _report(
+            True, cluster=cluster, network_probe=probe, jobs=self._jobs, workspace=workspace
+        )
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
@@ -529,7 +588,16 @@ class KubernetesBackend(Backend):
         if not policy.read_only_root:
             raise SandboxCapabilityError("a writable container root is not implemented")
         if policy.workspace:
-            raise SandboxCapabilityError("Kubernetes workspaces are not implemented")
+            if self._workspace_bytes is None:
+                raise SandboxCapabilityError(
+                    "Kubernetes workspaces need workspace_bytes, which gives each instance "
+                    "an owned PersistentVolumeClaim"
+                )
+            if Capability.DISK_LIMIT in policy.required_capabilities:
+                raise SandboxCapabilityError(
+                    "DISK_LIMIT cannot be required with a workspace: the StorageClass, not "
+                    "Isolattice, decides whether the claim size is enforced"
+                )
         if policy.instance_budget is not None:
             raise SandboxCapabilityError("Kubernetes instance budgets are not implemented")
         if policy.process_limit is not None:
@@ -547,7 +615,13 @@ class KubernetesBackend(Backend):
                     f"required capability {capability.value} needs an explicit budget"
                 )
         cluster = await self._probe()
-        report = _report(True, cluster=cluster, network_probe=network is not None, jobs=self._jobs)
+        report = _report(
+            True,
+            cluster=cluster,
+            network_probe=network is not None,
+            jobs=self._jobs,
+            workspace=policy.workspace,
+        )
         for capability in policy.required_capabilities:
             evidence = report.capabilities[capability]
             if evidence.state is not CapabilityState.SUPPORTED:
@@ -556,7 +630,23 @@ class KubernetesBackend(Backend):
                     f"{evidence.detail}"
                 )
         grace = max(1, math.ceil(policy.termination.graceful_timeout))
-        return _KubernetesSession(cluster, limits, grace, network)
+        session = _KubernetesSession(cluster, limits, grace, network)
+        if policy.workspace:
+            assert self._workspace_bytes is not None
+            owner = reconcilable_id(sandbox_id)
+            try:
+                await session._allocate_workspace(
+                    owner, self._workspace_bytes, self._workspace_storage_class
+                )
+            except BaseException as error:
+                cleanup = await settle(asyncio.create_task(session.close()))
+                raise_with_cleanup(
+                    "Kubernetes workspace allocation and cleanup failed",
+                    error,
+                    cleanup.interrupted,
+                    cleanup.error,
+                )
+        return session
 
     @override
     async def reconcile(
@@ -617,8 +707,42 @@ class KubernetesBackend(Backend):
                     )
                 except BaseException as error:
                     failures.append(error)
+        if self._workspace_bytes is not None:
+            # Claims are released last, after every Pod that could mount them.
+            try:
+                await self._reconcile_claims(sessions["Pod"], sandbox_id)
+            except BaseException as error:
+                failures.append(error)
         raise_combined("Kubernetes reconciliation failed", *failures)
         return tuple(reports)
+
+    async def _reconcile_claims(self, session: _KubernetesSession, sandbox_id: str) -> None:
+        stdout, _, _ = await _invoke(
+            session._cluster,
+            "owned PersistentVolumeClaim listing",
+            "get",
+            "persistentvolumeclaims",
+            f"--selector={_OWNER_LABEL}={sandbox_id}",
+            "--output=json",
+        )
+        items = json_object(stdout, _PRODUCT, "owned PersistentVolumeClaim listing").get("items")
+        if not isinstance(items, list):
+            raise SandboxBackendError("Kubernetes returned an invalid PersistentVolumeClaim list")
+        expected = _claim_name(sandbox_id)
+        for item in items:
+            metadata = mapping(
+                mapping(item, _PRODUCT, "PersistentVolumeClaim").get("metadata"),
+                _PRODUCT,
+                "PersistentVolumeClaim metadata",
+            )
+            if metadata.get("name") != expected:
+                raise SandboxBackendError(
+                    "cannot prove ownership of an owner-labelled PersistentVolumeClaim"
+                )
+        if items:
+            session._claim = expected
+            session._claim_owner = sandbox_id
+            await session.close()
 
 
 class _KubernetesSession(BackendSession):
@@ -640,6 +764,150 @@ class _KubernetesSession(BackendSession):
         # Job mode: the controller-created Pod (name, UID) and labels of each Job UID.
         self._pods: dict[str, tuple[str, str]] = {}
         self._labels: dict[str, dict[str, str]] = {}
+        # Workspace claim: name and owner once creation was attempted, UID once verified.
+        self._claim: str | None = None
+        self._claim_owner: str | None = None
+        self._claim_uid: str | None = None
+        self._claim_ready = False
+        self._closed = False
+
+    @property
+    @override
+    def workspace_path(self) -> str | None:
+        return _WORKSPACE if self._claim_ready else None
+
+    async def _allocate_workspace(
+        self, sandbox_id: str, size: int, storage_class: str | None
+    ) -> None:
+        name = _claim_name(sandbox_id)
+        spec: dict[str, object] = {
+            "accessModes": ["ReadWriteOnce"],
+            "volumeMode": "Filesystem",
+            "resources": {"requests": {"storage": str(size)}},
+        }
+        if storage_class is not None:
+            spec["storageClassName"] = storage_class
+        manifest = {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {
+                "name": name,
+                "namespace": self._cluster.namespace,
+                "labels": {_OWNER_LABEL: sandbox_id},
+            },
+            "spec": spec,
+        }
+        self._claim = name
+        self._claim_owner = sandbox_id
+        try:
+            stdout, _, _ = await _invoke(
+                self._cluster,
+                "PersistentVolumeClaim creation",
+                "create",
+                "--filename=-",
+                "--output=json",
+                stdin=json.dumps(manifest).encode(),
+            )
+        except CommandError as error:
+            if not error.possibly_accepted:
+                # Nothing was created, so cleanup must not touch a same-named claim.
+                self._claim = self._claim_owner = None
+            raise
+        claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim creation")
+        metadata = mapping(claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata")
+        labels = mapping(metadata.get("labels"), _PRODUCT, "PersistentVolumeClaim labels")
+        uid = metadata.get("uid")
+        if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
+            raise SandboxBackendError("Kubernetes did not return a PersistentVolumeClaim UID")
+        self._claim_uid = uid
+        applied = mapping(claim.get("spec"), _PRODUCT, "PersistentVolumeClaim spec")
+        resources = mapping(applied.get("resources"), _PRODUCT, "claim resources")
+        requests = mapping(resources.get("requests"), _PRODUCT, "claim requests")
+        if (
+            metadata.get("name") != name
+            or metadata.get("namespace") != self._cluster.namespace
+            or labels.get(_OWNER_LABEL) != sandbox_id
+            or applied.get("accessModes") != ["ReadWriteOnce"]
+            or applied.get("volumeMode") != "Filesystem"
+            or _quantity(requests.get("storage")) != size
+            or (storage_class is not None and applied.get("storageClassName") != storage_class)
+            or any(
+                applied.get(key) is not None
+                for key in ("dataSource", "dataSourceRef", "selector", "volumeName")
+            )
+        ):
+            raise SandboxCapabilityError(
+                "Kubernetes did not admit the requested owned workspace claim"
+            )
+        self._claim_ready = True
+
+    @override
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._claim_ready = False
+        if self._claim is None or self._claim_owner is None:
+            return
+        try:
+            await self._release_claim(self._claim, self._claim_owner)
+        except (SandboxBackendError, TimeoutError) as error:
+            raise TerminationVerificationError(
+                f"Kubernetes workspace claim {self._claim} could not be verified as deleted"
+            ) from error
+
+    async def _release_claim(self, name: str, owner: str) -> None:
+        """Delete the owned claim by UID; protection keeps it while any Pod mounts it."""
+        path = f"/api/v1/namespaces/{self._cluster.namespace}/persistentvolumeclaims/{name}"
+        async with asyncio.timeout(self._cluster.startup_timeout):
+            while True:
+                stdout, _, _ = await _invoke(
+                    self._cluster,
+                    "PersistentVolumeClaim reconciliation",
+                    "get",
+                    "persistentvolumeclaim",
+                    name,
+                    "--ignore-not-found",
+                    "--output=json",
+                )
+                if not stdout.strip():
+                    return
+                claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim reconciliation")
+                metadata = mapping(
+                    claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata"
+                )
+                uid = metadata.get("uid")
+                if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
+                    raise SandboxBackendError(
+                        "Kubernetes returned a PersistentVolumeClaim without a UID"
+                    )
+                if self._claim_uid is not None and uid != self._claim_uid:
+                    return  # The owned claim is gone; never delete a replacement.
+                labels = mapping(metadata.get("labels"), _PRODUCT, "claim labels")
+                if labels.get(_OWNER_LABEL) != owner:
+                    raise SandboxBackendError(
+                        "refusing to delete a PersistentVolumeClaim without its owner label"
+                    )
+                self._claim_uid = uid
+                options = {
+                    "apiVersion": "v1",
+                    "kind": "DeleteOptions",
+                    "preconditions": {"uid": uid},
+                }
+                _, stderr, returncode = await _invoke(
+                    self._cluster,
+                    "PersistentVolumeClaim deletion",
+                    "delete",
+                    f"--raw={path}",
+                    "--filename=-",
+                    stdin=json.dumps(options).encode(),
+                    accepted=(0, 1),
+                )
+                if returncode != 0 and _status_error(stderr) is None:
+                    raise SandboxBackendError(
+                        "Kubernetes rejected the UID-preconditioned claim deletion"
+                    )
+                await asyncio.sleep(0.25)
 
     def _pod_ref(self, boundary: Boundary) -> tuple[str, str] | None:
         """Return the Pod name and UID of ``boundary``, once known."""
@@ -652,6 +920,9 @@ class _KubernetesSession(BackendSession):
         if reference is None:
             raise SandboxBackendError("the Kubernetes Job has no verified Pod")
         return reference[0]
+
+    def _workspace_volume(self) -> dict[str, object]:
+        return {"name": _WORKSPACE_VOLUME, "persistentVolumeClaim": {"claimName": self._claim}}
 
     def _deadline(self, request: ExecutionRequest) -> int | None:
         if request.timeout is None:
@@ -685,17 +956,18 @@ class _KubernetesSession(BackendSession):
                 "capabilities": {"drop": ["ALL"]},
             },
         }
+        pod_context: dict[str, object] = {
+            "runAsNonRoot": True,
+            "runAsUser": _USER,
+            "runAsGroup": _USER,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        }
         spec: dict[str, object] = {
             "restartPolicy": "Never",
             "automountServiceAccountToken": False,
             "enableServiceLinks": False,
             "terminationGracePeriodSeconds": self._grace_seconds,
-            "securityContext": {
-                "runAsNonRoot": True,
-                "runAsUser": _USER,
-                "runAsGroup": _USER,
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
+            "securityContext": pod_context,
             "containers": [container],
         }
         if self._cluster.service_account is not None:
@@ -707,14 +979,24 @@ class _KubernetesSession(BackendSession):
         deadline = self._deadline(request)
         if deadline is not None:
             spec["activeDeadlineSeconds"] = deadline
+        volumes: list[object] = []
+        mounts: list[object] = []
         if self._limits.scratch_bytes is not None:
-            spec["volumes"] = [
+            volumes.append(
                 {
                     "name": _SCRATCH_VOLUME,
                     "emptyDir": {"medium": "Memory", "sizeLimit": str(self._limits.scratch_bytes)},
                 }
-            ]
-            container["volumeMounts"] = [{"name": _SCRATCH_VOLUME, "mountPath": "/tmp"}]
+            )
+            mounts.append({"name": _SCRATCH_VOLUME, "mountPath": "/tmp"})
+        if self._claim_ready:
+            volumes.append(self._workspace_volume())
+            mounts.append({"name": _WORKSPACE_VOLUME, "mountPath": _WORKSPACE})
+            pod_context["fsGroup"] = _USER
+            pod_context["fsGroupChangePolicy"] = "OnRootMismatch"
+        if volumes:
+            spec["volumes"] = volumes
+            container["volumeMounts"] = mounts
         labels = {_OWNER_LABEL: sandbox_id, _EXECUTION_LABEL: execution_id}
         metadata = {"name": name, "namespace": self._cluster.namespace, "labels": labels}
         if not self._cluster.jobs:
@@ -1077,14 +1359,12 @@ class _KubernetesSession(BackendSession):
             )
         expected_volumes: list[object] = []
         expected_mounts: list[object] = []
+        volumes = spec.get("volumes") or []
+        if not isinstance(volumes, list):
+            raise SandboxCapabilityError("Kubernetes returned invalid Pod volumes")
         if self._limits.scratch_bytes is not None:
-            expected_mounts = [{"name": _SCRATCH_VOLUME, "mountPath": "/tmp"}]
-            volumes = spec.get("volumes")
-            volume = mapping(
-                volumes[0] if isinstance(volumes, list) and len(volumes) == 1 else None,
-                _PRODUCT,
-                "scratch volume",
-            )
+            expected_mounts.append({"name": _SCRATCH_VOLUME, "mountPath": "/tmp"})
+            volume = mapping(volumes[0] if volumes else None, _PRODUCT, "scratch volume")
             empty_dir = mapping(volume.get("emptyDir"), _PRODUCT, "scratch emptyDir")
             if (
                 set(volume) != {"name", "emptyDir"}
@@ -1093,8 +1373,16 @@ class _KubernetesSession(BackendSession):
                 or _quantity(empty_dir.get("sizeLimit")) != self._limits.scratch_bytes
             ):
                 raise SandboxCapabilityError("Kubernetes changed the size-capped scratch volume")
-            expected_volumes = [volume]
-        if (spec.get("volumes") or []) != expected_volumes:
+            expected_volumes.append(volume)
+        if self._claim_ready:
+            expected_mounts.append({"name": _WORKSPACE_VOLUME, "mountPath": _WORKSPACE})
+            expected_volumes.append(self._workspace_volume())
+            if (
+                context.get("fsGroup") != _USER
+                or context.get("fsGroupChangePolicy") != "OnRootMismatch"
+            ):
+                raise SandboxCapabilityError("Kubernetes changed the workspace volume group")
+        if volumes != expected_volumes:
             raise SandboxCapabilityError("Kubernetes added an unexpected Pod volume")
         containers = spec.get("containers")
         if not isinstance(containers, list) or len(containers) != 1:

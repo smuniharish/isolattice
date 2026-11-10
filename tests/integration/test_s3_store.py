@@ -244,6 +244,37 @@ def test_existing_manifest_and_archive_remain_readable_and_deletable(
     asyncio.run(check())
 
 
+def test_listing_returns_only_published_keys_under_the_prefix(
+    s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
+) -> None:
+    store = _store(s3_config, s3_prefix)
+
+    async def check() -> None:
+        archive = tmp_path / "archive"
+        archive.write_bytes(b"listed")
+        for key in ("jobs/a", "jobs/b", "other"):
+            manifest = await seal(
+                ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, key
+            )
+            await store.publish(key, archive, manifest)
+        # An archive object without a manifest is incomplete and never listed.
+        await _client_call(
+            s3_config, "put_object", Bucket=s3_config[1], Key=f"{s3_prefix}/jobs/c", Body=b"x"
+        )
+        assert await store.list("jobs/") == ("jobs/a", "jobs/b")
+        assert await store.list() == ("jobs/a", "jobs/b", "other")
+        assert await store.list("missing/") == ()
+        for key in ("jobs/a", "jobs/b", "other"):
+            assert await store.delete(key)
+        assert await store.list() == ()
+        await _client_call(
+            s3_config, "delete_object", Bucket=s3_config[1], Key=f"{s3_prefix}/jobs/c"
+        )
+        assert await _objects(s3_config, s3_prefix + "/") == []
+
+    asyncio.run(check())
+
+
 def test_wrong_credentials_fail_closed_without_leaking_the_secret(
     s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
 ) -> None:

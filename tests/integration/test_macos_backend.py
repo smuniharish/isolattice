@@ -341,6 +341,58 @@ def test_caller_crash_kills_the_workload(state: Path) -> None:
                 process.wait()
 
 
+def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
+    driver = textwrap.dedent(
+        f"""
+        import asyncio, signal
+        from isolattice import (
+            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxPolicy, shutdown_on_signals,
+        )
+        from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
+        async def main():
+            backend = MacOSSeatbeltBackend(
+                read_only_paths=(*DEFAULT_READ_ONLY_PATHS, {PREFIX!r}),
+                state_directory={str(state)!r},
+            )
+            async with (
+                shutdown_on_signals() as shutdown,
+                Sandbox(backend=backend) as sandbox,
+                await sandbox.create(policy=SandboxPolicy()) as instance,
+            ):
+                handle = await instance.start(ExecutionRequest(argv=(
+                    {PYTHON!r}, "-I", "-S", "-c",
+                    "import os, time; print(os.getpid(), flush=True); time.sleep(300)")))
+                output = handle.output()
+                chunk = await anext(output)
+                await output.aclose()
+                print(chunk.data.decode().strip(), flush=True)
+                await handle.wait()
+            print(shutdown.received.name, flush=True)
+        asyncio.run(main())
+        """
+    )
+    environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    with subprocess.Popen(
+        [sys.executable, "-c", driver],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            workload = int(process.stdout.readline())
+            assert alive(workload)
+            process.send_signal(15)  # SIGTERM
+            stdout, stderr = process.communicate(timeout=60)
+            assert process.returncode == 0, stderr
+            assert stdout.decode().strip() == "SIGTERM"
+            assert not alive(workload), "cleanup must finish before the driver exits"
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
 def test_workspace_persists_and_snapshots_restore(
     backend: MacOSSeatbeltBackend, state: Path, tmp_path: Path
 ) -> None:
@@ -431,3 +483,25 @@ def test_macos_examples(directory: str, filename: str, expected: tuple[str, ...]
     assert completed.stderr == b"", completed.stderr
     for text in expected:
         assert text in completed.stdout.decode()
+
+
+PLATFORM_REPORT = ROOT / "examples" / "19-platform-specific" / "platform_report.py"
+
+
+@pytest.mark.parametrize(("required", "status"), [("macos-seatbelt", 0), ("windows-job", 1)])
+def test_platform_report_gates_on_discovered_evidence(required: str, status: int) -> None:
+    completed = subprocess.run(
+        [sys.executable, str(PLATFORM_REPORT), "--require", required],
+        capture_output=True,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        check=False,
+    )
+    assert completed.returncode == status, completed
+    stdout = completed.stdout.decode()
+    assert "macos-seatbelt: available=True (" in stdout
+    if status == 0:
+        assert completed.stderr == b"", completed.stderr
+        assert f"Required backends available: {required}" in stdout
+    else:
+        assert completed.stderr.decode().strip() == f"required backend unavailable: {required}"
