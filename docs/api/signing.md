@@ -4,6 +4,10 @@ The optional `isolattice[signing]` extra provides Ed25519 implementations. Isola
 never generates or persists keys; the caller owns private-key storage and explicitly
 configures trusted public keys.
 
+The extra depends on `cryptography`, which publishes no Windows ARM64 wheel; there it
+builds from source and needs Rust and an OpenSSL installation. CI tests Windows ARM64
+without this extra, and its signing tests are skipped.
+
 ```python
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
