@@ -156,12 +156,16 @@ class NoNetwork(RemoteAdmission):
 
 ## Limitations
 
-- Snapshots, checkpoints, pause and bind mounts are not carried by the protocol.
-  Run them on the server host; a policy that requires them, or has any `mounts`, is
-  rejected, so a client can never mount the server's host paths.
+- Snapshots, pause and bind mounts are not carried by the protocol. Run them on
+  the server host; a policy that requires them, or has any `mounts`, is rejected,
+  so a client can never mount the server's host paths.
+- Checkpoints are carried, bounded at 16 GiB. To move a running workload, call
+  `checkpoint(key, leave_running=False)` in a session on one server and
+  `restore(key)` in a session on another; the receiving server refuses an
+  incompatible recorded environment. Established TCP connections are closed.
 - Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
   Kubernetes. Other server backends report such sessions as unreconciled.
-- Running workloads never move between endpoints.
+- Running workloads never move implicitly: failover applies only to new sessions.
 - The server is trusted to enforce what it reports. Its backend's threat model still
   applies: container, Pod and namespace backends share the server's kernel.
 

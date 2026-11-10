@@ -133,8 +133,57 @@
   are verified, releases the Job (foreground, by UID) before its Pods, owns the
   NetworkPolicy by the Job, and reconciles orphaned Jobs first. The operator RBAC
   manifest grants Job access. Verified live on kind under the operator identity.
-- Kubernetes volumes, migration of running workloads, workspace disk
-  quotas and rootless instance budgets or checkpoints are not implemented.
+- Kubernetes workspaces: `KubernetesBackend(workspace_bytes=...)` gives each
+  instance one owned `ReadWriteOnce` PersistentVolumeClaim, validated after
+  admission and mounted at `/workspace` in every Pod with `fsGroup: 65534`. Close
+  deletes it by UID after the Pods and waits for its absence; `reconcile` releases
+  orphaned claims. Capacity, durability and volume reclamation are trusted to the
+  StorageClass and CSI driver. Verified live on kind with local-path.
+- Capability preferences: `SandboxPolicy.preferred_capabilities` scores backend
+  selection and refuses unmet preferences unless `accept_unmet_preferences` is
+  set; `disabled_capabilities` turns off snapshots, checkpoints and pause. Reports record
+  `observed_at`, resolvers refuse evidence older than `max_evidence_age`, and
+  `policy_compatibility` explains every mismatch.
+- `Sandbox.health()` reports discovery failures instead of raising, and
+  `Sandbox(max_instances=...)` bounds concurrent instances per owner.
+- `ResourceController` is an injectable admission extension point;
+  `QuotaResourceController` enforces per-tenant instance, memory, CPU and process
+  quotas from what policies permit and releases a claim only after verified
+  cleanup (`SandboxQuotaError`).
+- `ExecutionHandle.usage()` reads current `ResourceUsage` from the boundary:
+  Podman engine statistics, the Linux cgroup and Windows Job accounting
+  (Job Objects and AppContainer), proxied by the remote client. Verified live on
+  each. Backends report it as the new `Capability.RESOURCE_MONITORING`; Docker,
+  Kubernetes and macOS report it unsupported.
+- `shutdown_on_signals()` turns SIGINT, SIGTERM and SIGHUP (SIGINT and SIGBREAK
+  on Windows) into cancellation of an owned block, so sandboxes clean up and cleanup
+  failures still surface. A SIGKILL or `TerminateProcess` cannot be handled;
+  boundary teardown on parent death remains each backend's guarantee.
+- Checkpoints: `checkpoint(key, leave_running=False)` stops the workload as part
+  of the dump so a restore moves it rather than copying it. Manifests record the
+  engine, kernel, architecture, OCI runtime and image, and Podman refuses a
+  restore into an incompatible environment. Whole process trees, inherited
+  descriptors and tmpfs files are restored; established TCP connections are
+  dumped and closed on restore. Verified live on rootful Podman.
+- Remote checkpoints: `RemoteBackend` proxies checkpoint and restore (bounded at
+  16 GiB), so a running workload can move between servers. The live test uses two
+  servers over one engine, so it is not cross-host evidence.
+- Artifact stores list and delete keys (`Sandbox.list_artifacts`,
+  `delete_artifact`), and `Sandbox(artifact_secrets=...)` refuses to publish a
+  snapshot or checkpoint containing a configured secret. Encoded or compressed
+  secrets are not detected.
+- Fixed: a Podman container stopped by a checkpoint is observed as exited rather
+  than unknown, and restores no longer pass `--tcp-established` with `--name`,
+  which Podman refuses.
+- Examples for Starlette, plain asyncio services, Jupyter, ML training, data
+  processing, LLM-generated code, background workers, multi-tenant quotas, a code
+  runner service, failover and a complete production service, all run against a
+  real engine.
+- `scripts/compatibility_matrix.py` generates the tested-platform matrix from the
+  CI workflow, and live jobs publish a skipped-evidence step summary.
+- Workspace disk quotas, rootless instance budgets or checkpoints, socket
+  restoration, restoring into a live process and an independent security review
+  are not implemented.
 - Bind mounts: `SandboxPolicy(mounts=(BindMount(...),))` on Podman binds
   symlink-resolved host directories or files `nosuid,nodev`, read-only and
   `noexec` by default, verified by container inspection. Other backends and the

@@ -20,3 +20,5 @@ chain, and cleanup failures are reported rather than swallowed.
 ::: isolattice.TerminationVerificationError
 
 ::: isolattice.SandboxArtifactError
+
+::: isolattice.SandboxQuotaError

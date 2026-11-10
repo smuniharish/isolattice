@@ -93,6 +93,12 @@ restore the workspace; see [snapshots](../guides/snapshots.md).
 budget without a value, `DISK_LIMIT` with a workspace and any controller that is not
 delegated. Discovery and preparation run the whole hardening chain once as a probe.
 
+## Resource usage
+
+`ExecutionHandle.usage()` reads the execution's delegated cgroup leaf: current and
+peak memory (`memory.current`, `memory.peak` where the kernel has it), CPU seconds
+from `cpu.stat` and `pids.current` for the whole tree.
+
 ## Capabilities
 
 | Capability | Reported state | Reason |
@@ -108,6 +114,7 @@ delegated. Discovery and preparation run the whole hardening chain once as a pro
 | `DISK_LIMIT` | SUPPORTED | Size-capped `/tmp` only; workspaces have no quota |
 | `CHECKPOINTS` | UNSUPPORTED | CRIU needs privileges this backend does not have |
 | `PAUSE` | SUPPORTED | `cgroup.freeze` on the execution's leaf cgroup, confirmed through `cgroup.events` |
+| `RESOURCE_MONITORING` | SUPPORTED | `memory.current`, `memory.peak`, `cpu.stat` and `pids.current` of the execution's leaf |
 
 SUPPORTED here is evidence from the probe on this host, not a qualification for hostile
 code.

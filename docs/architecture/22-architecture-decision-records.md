@@ -58,7 +58,7 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-020 | Implemented | Artifacts are sealed with SHA-256 manifests, never overwritten and verified after every fetch; S3 support is the optional `s3` extra using aiobotocore |
 | ADR-021 | Implemented | Lifecycle events go to one synchronous, non-blocking `EventSink`; sink failures never change outcomes |
 | ADR-022 | Implemented | Native macOS backend: a trusted launcher applies a deny-default Seatbelt profile with `sandbox_init`; process creation is denied, so the boundary is one process identified by PID and start time, supervised with kqueue and killed through a caller lifeline |
-| ADR-023 | Proposed | Framework integrations |
+| ADR-023 | Implemented | Framework integrations are runnable examples composed from the public API (Starlette, asyncio, Jupyter, ML, data processing, LLM code, workers); the core has no framework adapters |
 | ADR-024 | Implemented | Optional OpenTelemetry lifecycle event counter through an injected meter; finite event-kind attribute only |
 | ADR-025 | Implemented | FastAPI integration uses its async lifespan and an injected backend; no FastAPI dependency in the core |
 | ADR-026 | Implemented | Optional Ed25519 artifact signatures use injected async signer/verifier ABCs and caller-owned trust configuration |
@@ -66,6 +66,10 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-028 | Implemented | Boundary allocation and verified startup have a separate policy deadline; execution time begins after backend launch |
 | ADR-029 | Implemented | Pools and restart supervision are composed from instances in the core; an instance is reused and a workload restarted only after verified termination |
 | ADR-030 | Implemented | Extension points carry an integer contract version checked at class definition; implementations load by reference only from an explicit caller allowlist, refining ADR-009 without a registry |
+| ADR-031 | Implemented | Preferred capabilities score selection and are refused when unmet unless explicitly accepted; evidence carries `observed_at` and resolvers can refuse stale evidence |
+| ADR-032 | Implemented | Admission control is an injectable `ResourceController`; quotas reserve the worst case a policy permits and release only after verified cleanup |
+| ADR-033 | Implemented | Signal-driven shutdown cancels an owned block so normal async cleanup runs; it never replaces backend parent-death guarantees |
+| ADR-034 | Implemented | Checkpoints record their capture environment and backends refuse incompatible restores; a stopping checkpoint moves a workload, and the remote protocol carries checkpoints explicitly, never as transparent failover |
 
 ADR-024 uses the OpenTelemetry Metrics API rather than coupling Isolattice to an
 exporter or collector. The application owns provider, reader and exporter

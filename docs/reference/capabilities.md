@@ -44,6 +44,7 @@ required `CHECKPOINTS` at LIMITED because it then runs a live CRIU probe.
 | `WORKSPACE` | `workspace` | Persistent per-instance workspace | `workspace=True` |
 | `PAUSE` | `pause` | A running execution can be frozen and resumed | - |
 | `BIND_MOUNTS` | `bind_mounts` | Host paths are mounted with verified options | `mounts` (added automatically) |
+| `RESOURCE_MONITORING` | `resource_monitoring` | `ExecutionHandle.usage()` reads the boundary's resource usage | - |
 
 Requiring `SNAPSHOTS`, `INSTANCE_LIMITS`, `DISK_LIMIT`, `WORKSPACE` or `BIND_MOUNTS`
 without its setting raises `ValueError` when the `SandboxPolicy` is constructed. Requiring
@@ -71,9 +72,10 @@ engine features listed in the notes.
 | `CHECKPOINTS` | U | U | U | L (rootful) | U | U |
 | `INSTANCE_LIMITS` | S | U | S | S (rootful) | U | U |
 | `DISK_LIMIT` | S | U | U | S | L | L |
-| `WORKSPACE` | S | U | S | S | S | U |
+| `WORKSPACE` | S | U | S | S | S | S with `workspace_bytes` |
 | `PAUSE` | S | U | U | S | S | U |
 | `BIND_MOUNTS` | U | U | U | S | U | U |
+| `RESOURCE_MONITORING` | S | S | S | S (cgroup v2) | U | U |
 
 Notes:
 
@@ -95,8 +97,8 @@ Per-backend evidence details are on the [Linux](../backends/linux.md),
 [Windows](../backends/windows.md), [Podman](../backends/podman.md),
 [Docker](../backends/docker.md), [Kubernetes](../backends/kubernetes.md) and
 [macOS](../backends/macos.md) pages. A [remote service](../backends/remote.md) reports the
-server backend's capabilities with snapshots, checkpoints, pause and bind mounts
-unsupported, and
+server backend's capabilities with snapshots, pause and bind mounts unsupported,
+and
 `RemoteBackend` reports the weakest state across its endpoints.
 
 ## Example

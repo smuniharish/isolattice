@@ -68,7 +68,8 @@ remote protocol does not carry it. Termination resumes a paused boundary first.
 
 **Extension points.** `Backend`, `BackendSession`, `TerminationDriver`,
 `CommandRunner`, `ArtifactStore`, `ArtifactSigner`, `ArtifactVerifier`,
-`EventSink`, `Redactor`, `Authenticator`, `RemoteAdmission` and `PlacementStrategy` are
+`EventSink`, `Redactor`, `Authenticator`, `RemoteAdmission`, `PlacementStrategy` and
+`ResourceController` are
 abstract base classes.
 Instances are passed explicitly; nothing is discovered automatically.
 Lifecycle events never carry workload output, environment values or secrets.
@@ -80,26 +81,37 @@ status and evidence. Important remaining limits include:
 
 - Remote placement supports least-loaded, priority, round-robin, lowest-latency
   and caller-supplied strategies over capability-aware endpoints, and fails over
-  only when a request is definitively rejected. Moving accepted workloads and
-  remote snapshot or checkpoint transfer are not implemented.
-- Framework coverage is the FastAPI lifespan example; Starlette, Jupyter,
-  worker, ML, data-processing and LLM integrations are not implemented.
+  only when a request is definitively rejected. Accepted sessions never fail
+  over; a caller moves a running workload explicitly with a stopping checkpoint
+  restored on another server. Remote snapshot transfer is not implemented.
+- Framework integrations are runnable examples composed from the public API
+  (FastAPI, Starlette, asyncio services, Jupyter, ML, data processing, LLM code
+  and background workers); the core has no framework adapters.
 - Observability includes lifecycle events, structured logs, an optional
   OpenTelemetry event counter, a hash-chained audit log, bounded in-memory event
-  retention, caller-configured output redaction and runtime diagnostics. A
-  built-in tracing exporter is not implemented. The audit log is single-writer,
+  retention, caller-configured output redaction, runtime diagnostics and
+  OpenTelemetry metrics and tracing sinks. The audit log is single-writer,
   and removal of trailing records is detectable only against an externally
   stored digest.
-- Kubernetes Jobs are single-attempt (one Pod, no retries); persistent volumes
-  are not implemented. ServiceAccount
+- Kubernetes Jobs are single-attempt (one Pod, no retries). Workspaces are owned
+  ReadWriteOnce PersistentVolumeClaims whose capacity, durability and reclamation
+  are trusted to the StorageClass and CSI driver. ServiceAccount
   tokens are never mounted; RBAC evidence is the least-privilege operator
   identity. Kubernetes allowlists require a trusted enforcing CNI and an in-Pod
   probe.
 - Kubernetes, Windows Job Objects and Podman's Docker-compatible API do not
   support persistent workspaces or snapshots. Support on other backends does not
   imply support on these.
-- Checkpoints use CRIU on explicitly rootful Podman only. Socket restoration,
-  cross-runtime compatibility guarantees and live migration are not implemented.
+- Checkpoints use CRIU on explicitly rootful Podman only. They restore whole
+  process trees with inherited descriptors and tmpfs files, and refuse an
+  incompatible recorded environment, but the CRIU version is not compared.
+  Established TCP connections are closed on restore, and nothing restores into a
+  live process.
+- Capability preferences, evidence freshness, health and per-owner instance
+  limits, and per-tenant quotas through `ResourceController` are admission
+  controls; quotas count what policies permit, not measured use.
+- `shutdown_on_signals` handles catchable signals only; a SIGKILL or
+  `TerminateProcess` leaves cleanup to each backend's parent-death guarantee.
 - Arbitrary device and mount controls, general-purpose proxying and automatic
   secret discovery are not implemented; redaction covers only values and patterns
   the caller configures. No backend is certified for

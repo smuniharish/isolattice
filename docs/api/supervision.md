@@ -57,3 +57,30 @@ mechanism: every attempt still runs in its own verified boundary.
 ::: isolattice.SupervisedResult
 
 ::: isolattice.FailedAttempt
+
+## Parent shutdown
+
+`shutdown_on_signals()` cancels the task that entered it on the first SIGINT,
+SIGTERM or SIGHUP (SIGINT or SIGBREAK on Windows), so every `async with` owner
+inside unwinds through verified termination and cleanup. It must be entered on
+the main thread. It cannot help when the parent is killed outright (SIGKILL,
+`TerminateProcess`); backends bind boundaries to the parent for that case.
+
+```python
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, shutdown_on_signals
+
+
+async def serve(backend: PodmanBackend) -> None:
+    async with shutdown_on_signals() as shutdown:
+        async with Sandbox(backend=backend) as sandbox:
+            async with await sandbox.create() as instance:
+                await instance.run(ExecutionRequest(argv=("sleep", "20")))
+    if shutdown.received is not None:
+        print("stopped by", shutdown.received.name)
+```
+
+::: isolattice.shutdown_on_signals
+
+::: isolattice.ShutdownSignals
+
+::: isolattice.default_shutdown_signals

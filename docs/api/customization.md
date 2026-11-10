@@ -10,6 +10,7 @@ of implementations.
 | `PolicyValidator` | `BaselinePolicyValidator` | `Sandbox(policy_validators=[...])`, before any backend work |
 | `ConfigurationProvider` | `MappingConfigurationProvider`, `TomlConfigurationProvider` | Your application, to look up named `SandboxPolicy` values |
 | `BackendResolver` | `CapabilityResolver` | `select_backend(policy, backends, resolver=...)` |
+| `ResourceController` | `QuotaResourceController` | `Sandbox(resource_controller=..., tenant=...)`, before any backend work |
 
 ```python
 import asyncio
@@ -113,3 +114,27 @@ graceful_timeout = 1
 ::: isolattice.Candidate
 
 ::: isolattice.select_backend
+
+::: isolattice.policy_compatibility
+
+## Quotas
+
+A `ResourceController` passed as `Sandbox(resource_controller=..., tenant=...)`
+admits every instance before its backend is prepared. `QuotaResourceController`
+caps each tenant's concurrent instances and the memory, CPU and processes their
+policies permit; a refused instance raises `SandboxQuotaError`. Claims are released
+only after verified cleanup. Quotas count enforced limits, not measured use, and are
+in-process: a fleet-wide quota needs a shared controller.
+
+```python
+from isolattice import QuotaResourceController, Sandbox
+
+quotas = QuotaResourceController(max_instances=4, max_memory_bytes=2 * 1024**3)
+sandbox = Sandbox(backend=backend, resource_controller=quotas, tenant="team-a")
+```
+
+::: isolattice.ResourceController
+
+::: isolattice.QuotaResourceController
+
+::: isolattice.ResourceClaim

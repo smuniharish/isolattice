@@ -73,7 +73,8 @@ async def checkpoint_and_resume() -> bytes:
             async for chunk in stream:
                 if b"5\n" in chunk.data:
                     break
-            await handle.checkpoint("checkpoints/counter-1")
+            # leave_running=False stops the source as part of the dump: a move.
+            await handle.checkpoint("checkpoints/counter-1", leave_running=False)
             await handle.cancel()
 
         async with await sandbox.create(policy=policy) as target:
@@ -87,23 +88,42 @@ async def checkpoint_and_resume() -> bytes:
 What happens:
 
 1. `handle.checkpoint(key)` runs `podman container checkpoint --leave-running
-   --export`. The source keeps running; cancel it when you are done with it. The call
-   raises `SandboxStateError` unless the execution is running.
+   --export`, and the source keeps running; cancel it when you are done with it.
+   With `leave_running=False` the dump stops the source instead, so the restore
+   moves the workload. The source execution then ends as cancelled, and `cancel()`
+   returns its verified termination report. The call raises `SandboxStateError`
+   unless the execution is running and not paused.
 2. The archive and its SHA-256 manifest are published under `key`, with an
-   `artifact.published` event. Optional caller-configured signing applies to
+   `artifact.published` event. The manifest records the capturing environment:
+   Podman version, kernel, architecture, OCI runtime and its version, and image
+   ID. With `Sandbox(artifact_secrets=...)`, an archive containing a configured
+   secret is refused before publication. Optional caller-configured signing applies to
    checkpoints as well as filesystem snapshots; see the
    [signing API](../api/signing.md).
 3. `instance.restore(key, timeout=...)` fetches the archive, re-verifies size and
    digest, and checks that the checkpointed container spec still has the hardened
    shape (unprivileged user, no capabilities, read-only root, private namespaces, no
-   devices, seccomp). It then restores the container and returns an
-   `ExecutionHandle`.
+   devices, seccomp). It refuses an incompatible environment: a different
+   architecture, OCI runtime, image or Podman major version, or an older kernel or
+   OCI runtime. It then restores the container and returns an `ExecutionHandle`.
 4. Output from the resumed workload starts after the checkpoint; earlier log lines are
    filtered by a helper that runs with `PodmanBackend(helper_interpreter=...)`.
 
 The resumed execution counts against `max_concurrent_executions` and ends through the
 normal [termination path](process-tree-termination.md). A checkpoint from another
 backend, or an artifact of another kind, is rejected with `SandboxArtifactError`.
+
+## What is restored
+
+CRIU restores the whole process tree in the container: memory, registers, threads,
+inherited file descriptors and files on the container's tmpfs. Established TCP
+connections are dumped but closed on restore (`--tcp-close`), so peers see a
+reset; reconnect after a restore. Nothing restores into an already running
+process. The environment check does not compare CRIU versions or kernel
+configuration, so a restore can still fail; it then fails closed.
+
+Through the [remote service](remote-execution.md), the same calls move a workload
+between servers; archives up to 16 GiB are transferred and digest-checked.
 
 ## Sizing and time
 

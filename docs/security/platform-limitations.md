@@ -43,7 +43,8 @@ See the [Podman backend](../backends/podman.md).
 
 - The image environment is retained because the Docker API cannot unset it, so
   `ENVIRONMENT_ISOLATION` is `LIMITED`.
-- No workspaces, snapshots, checkpoints or instance budgets.
+- Workspaces and snapshots need Docker Engine; Podman's Docker-compatible API
+  refuses them. No checkpoints, instance budgets or `usage()`.
 - Engines may add writable tmpfs mounts (such as `/dev/shm`) that only the memory limit
   bounds.
 - Live-tested through Podman's Docker-compatible API and a nested test engine, not on a
@@ -62,8 +63,10 @@ See the [Docker backend](../backends/docker.md).
   present. Output also stays in node container logs until the Pod is deleted.
 - Termination is confirmed when the API server no longer reports the Pod; the API
   server, kubelet and container runtime are trusted.
-- No workspaces, snapshots, checkpoints or instance budgets. Live-tested on a local kind
-  cluster only.
+- Workspaces are owned ReadWriteOnce PersistentVolumeClaims whose capacity,
+  durability and reclamation are trusted to the StorageClass and CSI driver. No
+  snapshots, checkpoints or instance budgets. Live-tested on a local kind cluster
+  only.
 
 See the [Kubernetes backend](../backends/kubernetes.md).
 
@@ -101,6 +104,8 @@ See the [Windows backends](../backends/windows.md).
 
 ## Not implemented
 
-- **Isolattice remote service:** snapshots, checkpoints, pause and bind mounts are not carried, crash
+- **Isolattice remote service:** snapshots, pause and bind mounts are not carried;
+  checkpoints are, bounded at 16 GiB, and moves need compatible engines on both
+  servers. Crash
   reconciliation needs a backend with `reconcile` (Podman, Docker, Kubernetes), and
   clients trust the server to enforce what it reports. See [remote](../backends/remote.md).

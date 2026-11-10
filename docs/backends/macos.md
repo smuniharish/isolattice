@@ -128,6 +128,7 @@ restore the workspace; see [snapshots](../guides/snapshots.md).
 | `MEMORY_LIMIT`, `CPU_LIMIT`, `DISK_LIMIT`, `INSTANCE_LIMITS` | UNSUPPORTED | macOS offers no enforceable unprivileged quota |
 | `CHECKPOINTS` | UNSUPPORTED | macOS has no process checkpoint/restore facility |
 | `PAUSE` | UNSUPPORTED | No atomic process-tree freezer; `SIGSTOP` races with forking descendants |
+| `RESOURCE_MONITORING` | UNSUPPORTED | No resource accounting group for the boundary |
 
 SUPPORTED here is evidence from the probe on this host, not a qualification for hostile
 code.

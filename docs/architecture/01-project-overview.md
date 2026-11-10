@@ -39,7 +39,13 @@ cannot enforce.
 | OpenTelemetry lifecycle event counter | Implemented as an optional `EventSink` adapter |
 | Signed snapshot and checkpoint manifests | Implemented with caller-owned Ed25519 keys and explicitly trusted verifiers |
 | FastAPI lifespan example | Implemented; app injects backend and owns sandbox resources |
-| Other framework integrations and tracing exporters | Proposed |
+| Starlette, asyncio, Jupyter, ML, data-processing, LLM and worker examples | Implemented as live-tested examples over rootless Podman |
+| OpenTelemetry tracing and duration metrics | Implemented as optional `EventSink` adapters |
+| Capability preferences, evidence freshness, health and tenant quotas | Implemented |
+| Live resource usage (`ExecutionHandle.usage()`) | Implemented: Podman, Linux, Windows Job Objects, AppContainer, remote |
+| Signal-driven shutdown (`shutdown_on_signals`) | Implemented for catchable signals |
+| Moving a running workload between remote servers | Implemented through stopping checkpoints on rootful Podman |
+| Independent security review | Not performed |
 
 Per-feature evidence is tracked in the [feature coverage](../development/feature-coverage.md)
 ledger; the per-backend capability matrix is in the
