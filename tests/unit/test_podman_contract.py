@@ -859,9 +859,13 @@ def test_container_stopped_by_a_checkpoint_is_observed_as_exited(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(
+    ("runtime", "tcp"),
+    [("crun", True), ("/usr/bin/crun", True), ("runc", False), ("/usr/local/bin/runc", False)],
+)
 @pytest.mark.parametrize("leave_running", [True, False])
 def test_checkpoint_and_restore_flags_keep_the_owned_name(
-    leave_running: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    leave_running: bool, runtime: str, tcp: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
         session = podman._PodmanSession(engine())
@@ -872,6 +876,9 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
         async def observe(_: object) -> Observation:
             return Observation(BoundaryState.RUNNING)
 
+        async def environment() -> dict[str, str]:
+            return {"oci.runtime": runtime}
+
         async def invoke(_: object, operation: str, *args: object, **__: object) -> object:
             calls.append(args)
             if operation == "container checkpoint":
@@ -880,6 +887,7 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
             raise _cli.CommandError("refused", possibly_accepted=False)
 
         monkeypatch.setattr(podman._PodmanDriver, "observe", observe)
+        monkeypatch.setattr(session, "artifact_environment", environment)
         monkeypatch.setattr(podman, "_invoke", invoke)
         monkeypatch.setattr(podman, "_inspect_checkpoint", lambda _: 0.0)
         await session.checkpoint(boundary(), archive, leave_running=leave_running)
@@ -887,10 +895,12 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
             await session.restore_boundary(archive, "a" * 32, "b" * 32, lambda _: None)
         checkpoint, restore = calls
         assert ("--leave-running" in checkpoint) is leave_running
-        assert "--tcp-established" in checkpoint
-        # Podman refuses --tcp-established together with --name on restore.
-        assert "--tcp-close" in restore
+        # Only runtimes that close TCP on restore may dump established connections;
+        # runc rejects --tcp-close, so its dumps refuse established TCP instead.
+        assert ("--tcp-established" in checkpoint) is tcp
+        assert ("--tcp-close" in restore) is tcp
         assert "--name" in restore
+        # Podman refuses --tcp-established together with --name on restore.
         assert "--tcp-established" not in restore
 
     asyncio.run(check())

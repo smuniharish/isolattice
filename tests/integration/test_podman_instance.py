@@ -21,6 +21,7 @@ from isolattice import (
     PodmanBackend,
     ResourceBudget,
     Sandbox,
+    SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
     TerminationPolicy,
@@ -301,25 +302,77 @@ def test_rootful_checkpoint_restores_into_new_instance(
     asyncio.run(check())
 
 
-_TREE = r"""
+_COUNTER_AND_FILE = r"""
+( i=0; while [ $i -lt 40 ]; do echo t$i >&3; i=$((i+1)); sleep 0.2; done ) & writer=$!
+i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done
+"""
+
+# crun: an established loopback connection is dumped and closed on restore.
+_TREE_ESTABLISHED = (
+    r"""
 exec 3>>/tmp/tree.log
 nc -l -p 7000 > /tmp/recv.txt & listener=$!
 sleep 0.5
 ( i=0; while [ $i -lt 40 ]; do echo s$i; i=$((i+1)); sleep 0.2; done; sleep 1 ) \
   | nc 127.0.0.1 7000 &
 sender=$!
-( i=0; while [ $i -lt 40 ]; do echo t$i >&3; i=$((i+1)); sleep 0.2; done ) & writer=$!
-i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done
+"""
+    + _COUNTER_AND_FILE
+    + r"""
 wait $writer; wait $sender; sleep 0.3; kill $listener 2>/dev/null
 echo recv=$(tr '\n' , < /tmp/recv.txt)
 echo file=$(tr '\n' , < /tmp/tree.log)
 """
+)
+
+# Other runtimes: only a listening socket, which the dump accepts without --tcp-established.
+_TREE_LISTENING = (
+    r"""
+exec 3>>/tmp/tree.log
+nc -l -p 7000 > /tmp/recv.txt & listener=$!
+"""
+    + _COUNTER_AND_FILE
+    + r"""
+wait $writer
+echo late | timeout 5 nc 127.0.0.1 7000; echo client=$?; sleep 0.3; kill $listener 2>/dev/null
+echo recv=$(tr '\n' , < /tmp/recv.txt)
+echo file=$(tr '\n' , < /tmp/tree.log)
+"""
+)
+
+_HOLDS_TCP = (
+    "nc -l -p 7000 >/dev/null & sleep 0.5; "
+    "( sleep 60 ) | nc 127.0.0.1 7000 & sleep 0.5; echo ready; sleep 60"
+)
+
+
+def _oci_runtime(connection: str) -> str:
+    executable = shutil.which("podman")
+    assert executable is not None
+    return (
+        subprocess.run(
+            [
+                executable,
+                f"--connection={connection}",
+                "info",
+                "--format",
+                "{{.Host.OCIRuntime.Name}}",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        .stdout.decode()
+        .strip()
+        .rsplit("/", 1)[-1]
+    )
 
 
 def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
     podman_checkpoint_config: tuple[str, str], tmp_path: Path
 ) -> None:
     connection, image = podman_checkpoint_config
+    established = _oci_runtime(connection) == "crun"
     policy = SandboxPolicy(
         scratch_bytes=8 * 2**20,
         required_capabilities=(Capability.CHECKPOINTS,),
@@ -332,9 +385,27 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
         async with Sandbox(
             backend=configured, artifact_store=LocalArtifactStore(tmp_path)
         ) as sandbox:
+            if not established:
+                # Without --tcp-close the dump refuses established TCP and the workload runs on.
+                async with await sandbox.create(policy=policy) as holder:
+                    holder_id = holder.sandbox_id
+                    handle = await holder.start(
+                        ExecutionRequest(argv=("/bin/sh", "-c", _HOLDS_TCP))
+                    )
+                    stream = handle.output()
+                    async for chunk in stream:
+                        if b"ready" in chunk.data:
+                            break
+                    with pytest.raises(SandboxBackendError):
+                        await handle.checkpoint("refused.ckpt")
+                    report = await handle.cancel()
+                    assert report is not None
+                    assert report.resources_released
+                assert _owned_leftovers(connection, holder_id) == []
+            tree = _TREE_ESTABLISHED if established else _TREE_LISTENING
             async with await sandbox.create(policy=policy) as source:
                 source_id = source.sandbox_id
-                handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", _TREE)))
+                handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", tree)))
                 stream = handle.output()
                 seen = b""
                 async for chunk in stream:
@@ -366,10 +437,16 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
         values = dict(line.split("=", 1) for line in lines if "=" in line)
         # The background writer kept its inherited descriptor and tmpfs file: no gap.
         assert values["file"].rstrip(",").split(",") == [f"t{index}" for index in range(40)]
-        # Established loopback TCP is dumped but closed on restore; nothing after the move.
         received = values["recv"].rstrip(",").split(",")
-        assert received == [f"s{index}" for index in range(len(received))]
-        assert len(received) < 40
+        if established:
+            # Established loopback TCP is dumped but closed on restore; nothing after the move.
+            assert received == [f"s{index}" for index in range(len(received))]
+            assert len(received) < 40
+        else:
+            # runc restores the listening socket but leaves loopback down under
+            # --network none, so even a local connection after the move fails.
+            assert values["client"] != "0"
+            assert received == [""]
 
     asyncio.run(check())
 

@@ -300,10 +300,22 @@ def test_boundary_present_after_acknowledged_removal_is_not_released() -> None:
     asyncio.run(check())
 
 
+class ForceOnlyDriver(Driver):
+    """A workload that ignores the graceful signal and exits only once forced."""
+
+    def __init__(self) -> None:
+        super().__init__([BoundaryState.RUNNING])
+
+    @override
+    async def observe(self) -> Observation:
+        forced = True in self.signals
+        return Observation(BoundaryState.EXITED if forced else BoundaryState.RUNNING)
+
+
 def test_survivor_of_graceful_stop_is_forced_and_verified() -> None:
     async def check() -> None:
-        # The workload ignores the graceful signal and only exits once forced.
-        driver = Driver([BoundaryState.RUNNING] * 3 + [BoundaryState.EXITED, BoundaryState.EXITED])
+        # Driven by signals rather than a poll count, which coarse clocks make vary.
+        driver = ForceOnlyDriver()
         report = await terminate_boundary(driver, policy(), asyncio.Event())
         assert report.state == "terminated"
         assert report.resources_released

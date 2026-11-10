@@ -116,11 +116,19 @@ backend, or an artifact of another kind, is rejected with `SandboxArtifactError`
 ## What is restored
 
 CRIU restores the whole process tree in the container: memory, registers, threads,
-inherited file descriptors and files on the container's tmpfs. Established TCP
-connections are dumped but closed on restore (`--tcp-close`), so peers see a
-reset; reconnect after a restore. Nothing restores into an already running
-process. The environment check does not compare CRIU versions or kernel
-configuration, so a restore can still fail; it then fails closed.
+inherited file descriptors and files on the container's tmpfs. Sockets depend on
+the engine's OCI runtime:
+
+- **crun:** established TCP connections are dumped but closed on restore
+  (`--tcp-close`), so peers see a reset; reconnect after a restore.
+- **runc:** its restore cannot close connections, so checkpointing a workload
+  that holds an established TCP connection fails with `SandboxBackendError`.
+  Listening sockets are restored, but the restored container's loopback interface
+  is down, so even local connections fail.
+
+Nothing restores into an already running process. The environment check does not
+compare CRIU versions or kernel configuration, so a restore can still fail; it
+then fails closed.
 
 Through the [remote service](remote-execution.md), the same calls move a workload
 between servers; archives up to 16 GiB are transferred and digest-checked.

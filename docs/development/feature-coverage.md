@@ -62,8 +62,9 @@ See [testing](testing.md).
 No category is still entirely proposed. These planned features are not
 implemented:
 
-- Live restore into a running process and socket restoration: CRIU dumps
-  established TCP connections, but restores close them (category 13).
+- Live restore into a running process and socket restoration: with crun, CRIU
+  dumps established TCP connections but restores close them; with runc, such a
+  checkpoint fails and restored loopback is down (category 13).
 - An independent security review (category 19).
 - Hardened deployment tests for the production examples (category 17).
 

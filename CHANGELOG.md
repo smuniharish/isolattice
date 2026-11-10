@@ -163,8 +163,10 @@
   of the dump so a restore moves it rather than copying it. Manifests record the
   engine, kernel, architecture, OCI runtime and image, and Podman refuses a
   restore into an incompatible environment. Whole process trees, inherited
-  descriptors and tmpfs files are restored; established TCP connections are
-  dumped and closed on restore. Verified live on rootful Podman.
+  descriptors and tmpfs files are restored. With crun, established TCP
+  connections are dumped and closed on restore; runc cannot close them, so a
+  checkpoint of a workload holding one fails, and runc restores leave loopback
+  down. Verified live on rootful Podman with crun and runc.
 - Remote checkpoints: `RemoteBackend` proxies checkpoint and restore (bounded at
   16 GiB), so a running workload can move between servers. The live test uses two
   servers over one engine, so it is not cross-host evidence.
@@ -174,7 +176,8 @@
   secrets are not detected.
 - Fixed: a Podman container stopped by a checkpoint is observed as exited rather
   than unknown, and restores no longer pass `--tcp-established` with `--name`,
-  which Podman refuses.
+  which Podman refuses. `--tcp-established` and `--tcp-close` are passed only to
+  crun, because runc's restore rejects `--tcp-close`.
 - Examples for Starlette, plain asyncio services, Jupyter, ML training, data
   processing, LLM-generated code, background workers, multi-tenant quotas, a code
   runner service, failover and a complete production service, all run against a
