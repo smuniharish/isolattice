@@ -53,6 +53,7 @@ from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
 PREFIX = os.path.realpath(sys.base_prefix)
 PYTHON = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
 
+
 async def main() -> None:
     backend = MacOSSeatbeltBackend(read_only_paths=(*DEFAULT_READ_ONLY_PATHS, PREFIX))
     async with Sandbox(backend=backend) as sandbox:

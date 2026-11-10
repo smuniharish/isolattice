@@ -71,7 +71,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
-      - run: uv sync --locked --all-extras --all-groups
+      # cryptography publishes no Windows ARM64 wheel, so the signing extra (and its
+      # tests, which skip without it) is left out there instead of building OpenSSL.
+      - run: uv sync --locked --all-extras --all-groups ${{ matrix.os == 'windows-11-arm' && '--no-extra signing --no-extra all' || '' }}
       # Warnings are errors (pyproject.toml). Live suites skip here and run in the live jobs below.
       - run: uv run pytest ${{ env.COVERAGE_ARGS }}
         shell: bash

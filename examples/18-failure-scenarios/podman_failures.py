@@ -4,6 +4,7 @@ import argparse
 import asyncio
 
 from isolattice import (
+    EgressRule,
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
@@ -18,7 +19,11 @@ async def main(connection: str, image: str) -> None:
     backend = PodmanBackend(connection=connection, image=image)
     async with Sandbox(backend=backend) as sandbox:
         try:
-            await sandbox.create(policy=SandboxPolicy(network=NetworkAccess.ALLOWLIST))
+            # Podman's network mode none cannot filter egress, so a valid allowlist is refused.
+            allowlist = (EgressRule("192.0.2.0/24", ports=(443,)),)
+            await sandbox.create(
+                policy=SandboxPolicy(network=NetworkAccess.ALLOWLIST, egress_allowlist=allowlist)
+            )
         except SandboxCapabilityError:
             print("Unsupported network policy: rejected")
         else:
