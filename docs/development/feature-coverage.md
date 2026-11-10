@@ -31,7 +31,7 @@ hostile multi-tenant code.
 | # | Category | Implemented features | Runnable examples |
 | --- | --- | --- | --- |
 | 1 | Getting started | hello-world, first sandbox, Python script, shell command, multiple commands, async ownership | `podman_hello.py`, `macos_seatbelt.py` |
-| 2 | Execution | argv, cwd, explicit environment, stdin, stdout/stderr streaming, backpressure, capture limits, exit codes, execution events, concurrent execution | `podman_hello.py`, `podman_io.py`, `podman_stream_cancel.py`, `podman_event_sink.py` |
+| 2 | Execution | argv, shell and Python script requests, cwd, explicit environment, allowlisted inheritance (`inherit_environment`), stdin, stdout/stderr streaming, backpressure, capture limits, exit codes, execution events, concurrent execution | `podman_hello.py`, `podman_io.py`, `podman_scripts.py`, `podman_stream_cancel.py`, `podman_event_sink.py` |
 | 3 | Security | isolated root, read-only and writable paths, path restrictions, no network, environment isolation, process visibility, privileges | `podman_hello.py`, `linux_namespaces.py`, `windows_appcontainer.py` |
 | 4 | Resources | CPU, memory, scratch disk bytes and inodes, process count, wall time, aggregate (instance) accounting | `podman_limits.py`, `podman_instance_budget.py`, `windows_job_limits.py` |
 | 5 | Lifecycle | run/pause/resume/complete (pause on Linux, Podman and Docker), stop/kill/close, grace/force, children and grandchildren, orphan prevention, boundary generation, ownership, stable termination | `podman_pause_resume.py`, `podman_stream_cancel.py`, `windows_job_limits.py` |
@@ -44,7 +44,7 @@ hostile multi-tenant code.
 | 12 | Snapshots | persistence, export/import, container root snapshots (Podman and Docker Engine), pluggable storage (local and S3), safe extraction, optional signed-manifest authenticity | `podman_workspace_snapshot.py`, `podman_signed_snapshot.py`, `podman_container_snapshot.py`, `docker_snapshots.py` |
 | 13 | Checkpoints | process memory/register/thread state via CRIU, checkpoint storage | `podman_checkpoint.py` |
 | 14 | Customization | custom backend, event sink, command runner, snapshot and checkpoint storage, remote authenticator | `podman_custom_extensions.py`, `podman_remote_authenticator.py` |
-| 15 | Observability | lifecycle events, structured logs, safe correlation, OpenTelemetry lifecycle event counts, hash-chained audit log, bounded event retention, output and detail redaction, runtime diagnostics | `podman_event_sink.py`, `podman_otel_metrics.py`, `podman_audit_log.py` |
+| 15 | Observability | lifecycle events, structured logs, safe correlation, OpenTelemetry lifecycle event counts, execution-duration and lifetime metrics and sandbox/execution tracing, hash-chained audit log, bounded event retention, output and detail redaction, runtime diagnostics | `podman_event_sink.py`, `podman_otel_metrics.py`, `podman_otel_tracing.py`, `podman_audit_log.py` |
 | 16 | Framework integrations | FastAPI lifespan owns a sandbox and runs a fixed command through an injected backend | `podman_fastapi.py` |
 | 18 | Failures | unavailable backend, capability mismatch, termination failed, verification unknown, snapshot corruption, structured exceptions | `podman_failures.py` |
 
@@ -66,7 +66,6 @@ These have no implementation. The ledger lists `tests: []` for them.
 
 Also proposed, inside otherwise partial or ledger-proposed categories:
 
-- Tracing and metrics beyond the OpenTelemetry lifecycle event counter
   (category 15). Users can write an `EventSink` today.
 - Starlette-specific, Jupyter, ML, data-processing, LLM and background-worker
   integrations beyond the FastAPI lifespan example (category 16).

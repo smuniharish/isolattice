@@ -11,7 +11,7 @@
 | Execution | `ExecutionHandle` | One workload in its own boundary; identified by `execution_id` |
 | Boundary | `Boundary` | The backend's containment unit: `boundary_id`, `name`, owning IDs, `start_requested`, `restore_source` |
 | Policy | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess` | Requested guarantees, limits, deadlines and output bounds |
-| Request | `ExecutionRequest` | `argv`, `stdin`, `environment`, `cwd`, `timeout` |
+| Request | `ExecutionRequest` | `argv`, `stdin`, `environment`, `cwd`, `timeout`; `shell()` and `python()` script constructors |
 | Result | `ExecutionResult`, `OutputChunk` | Exit code, bounded captures, truncation flags, duration and the termination report |
 | Capability | `Capability`, `CapabilityState`, `CapabilityEvidence`, `BackendReport` | What a backend reports it can enforce, with evidence and limitations |
 | Termination | `TerminationReport`, `Observation`, `BoundaryState` | What cleanup observed and whether resources were released |

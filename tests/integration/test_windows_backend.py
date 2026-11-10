@@ -25,6 +25,7 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
     WindowsJobBackend,
+    inherit_environment,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="requires Windows")
@@ -164,6 +165,33 @@ def test_output_is_truncated_at_the_policy_limit(tmp_path: Path) -> None:
         assert result.stdout_truncated
         assert result.stderr == b"y" * 4
         assert result.stderr_truncated
+
+    asyncio.run(check())
+
+
+def test_python_script_request_and_explicit_inheritance(tmp_path: Path) -> None:
+    async def check() -> None:
+        environment = inherit_environment(
+            "SYSTEMROOT", "ISOLATTICE_NOT_SET", source=os.environ, required=False
+        )
+        async with (
+            Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            result = await instance.run(
+                ExecutionRequest.python(
+                    "import os, sys; print(sys.argv[1:], sys.flags.isolated, sorted(os.environ))",
+                    "a b",
+                    "$(x)",
+                    interpreter=PYTHON,
+                    environment=environment,
+                )
+            )
+        assert result.exit_code == 0, result.stderr
+        line = result.stdout.decode().strip()
+        assert line.startswith("['a b', '$(x)'] 1 "), line
+        assert "ISOLATTICE_NOT_SET" not in line
+        assert "PATH" not in line.split(" 1 ", 1)[1].replace("'", " ").split()
 
     asyncio.run(check())
 

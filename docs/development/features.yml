@@ -22,9 +22,9 @@ categories:
     examples: examples/02-execution/README.md
     security: docs/security/best-practices.md
     planned_tests: [command-variants, binary-io, slow-consumers, bounded-capture]
-    implemented: [argv, cwd, explicit-environment, stdin, stdout-streaming, stderr-streaming, backpressure, capture-limits, exit-codes, execution-events, concurrent-execution]
-    tests: [tests/unit/test_async_runtime.py, tests/unit/test_properties.py, tests/unit/test_extension_points.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/02-execution/podman_io.py, examples/06-async-and-cancellation/podman_stream_cancel.py, examples/15-observability/podman_event_sink.py]
+    implemented: [argv, script, cwd, explicit-environment, controlled-inheritance, stdin, stdout-streaming, stderr-streaming, backpressure, capture-limits, exit-codes, execution-events, concurrent-execution]
+    tests: [tests/unit/test_async_runtime.py, tests/unit/test_properties.py, tests/unit/test_extension_points.py, tests/unit/test_script_requests.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py]
+    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/02-execution/podman_io.py, examples/02-execution/podman_scripts.py, examples/06-async-and-cancellation/podman_stream_cancel.py, examples/15-observability/podman_event_sink.py]
   - id: security
     category: 3
     status: partial
@@ -178,9 +178,9 @@ categories:
     examples: examples/15-observability/README.md
     security: docs/security/best-practices.md
     planned_tests: [redaction, exporter-failure, slow-subscriber]
-    implemented: [lifecycle-events, structured-logs, safe-correlation, otel-event-counts, audit, diagnostics, redaction, bounded-event-retention]
+    implemented: [lifecycle-events, structured-logs, metrics, tracing, safe-correlation, otel-event-counts, audit, diagnostics, redaction, bounded-event-retention]
     tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_otel_metrics.py, tests/unit/test_observability.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/15-observability/podman_event_sink.py, examples/15-observability/podman_otel_metrics.py, examples/15-observability/podman_audit_log.py]
+    runnable_examples: [examples/15-observability/podman_event_sink.py, examples/15-observability/podman_otel_metrics.py, examples/15-observability/podman_otel_tracing.py, examples/15-observability/podman_audit_log.py]
   - id: frameworks
     category: 16
     status: partial

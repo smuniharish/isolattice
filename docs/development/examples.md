@@ -60,6 +60,7 @@ short report and raise on failure.
 | --- | --- | --- |
 | `01-getting-started/podman_hello.py` | Podman (rootless) | `--connection`, `--image` |
 | `02-execution/podman_io.py` | Podman (rootless) | `--connection`, `--image` |
+| `02-execution/podman_scripts.py` | Podman (rootless) | `--connection`, `--image` |
 | `04-resource-management/podman_limits.py` | Podman with delegated cgroup v2 controllers | `--connection`, `--image`, optional `--allow-rootful` |
 | `04-resource-management/podman_instance_budget.py` | Podman (rootful) | `--connection`, `--image`, `--allow-rootful` |
 | `04-resource-management/windows_job_limits.py` | Windows Job Object | optional `--python` |
@@ -81,6 +82,7 @@ short report and raise on failure.
 | `14-customization/podman_custom_extensions.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `15-observability/podman_event_sink.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `15-observability/podman_otel_metrics.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
+| `15-observability/podman_otel_tracing.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `16-framework-integrations/podman_fastapi.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `18-failure-scenarios/podman_failures.py` | Podman (rootless) | `--connection`, `--image` |
 

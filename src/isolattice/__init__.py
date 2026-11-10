@@ -43,6 +43,7 @@ from .models import (
     TerminationPolicy,
     TerminationReport,
     TransportProtocol,
+    inherit_environment,
     validate_artifact_key,
 )
 from .observability import (
@@ -136,6 +137,7 @@ __all__ = [
     "WindowsAppContainerBackend",
     "WindowsJobBackend",
     "__version__",
+    "inherit_environment",
     "terminate_boundary",
     "validate_artifact_key",
     "verify_audit_log",

@@ -93,7 +93,8 @@ guarantees each one does and doesn't give you.
   Ed25519 extra authenticates manifests against caller-configured trusted keys.
 - **Extensible through ABCs.** Bring your own `ArtifactStore`, `EventSink`,
   `CommandRunner` or `Backend`. A local store is built in and an S3 store is an
-  optional extra. The optional OpenTelemetry extra counts lifecycle event kinds.
+  optional extra. The optional OpenTelemetry extra counts lifecycle events, records execution
+  durations and traces sandboxes and executions.
 - **Remote service.** Serve any backend from another host with authenticated,
   owner-scoped sessions, server-side leases and crash reconciliation.
 - **Small and typed.** The core has no runtime dependencies, ships type hints
@@ -133,7 +134,7 @@ page lists what each backend doesn't enforce.
 ```bash
 pip install isolattice           # core, no dependencies
 pip install "isolattice[s3]"     # adds S3ArtifactStore (aiobotocore)
-pip install "isolattice[otel]"   # OpenTelemetry lifecycle event metrics
+pip install "isolattice[otel]"   # OpenTelemetry lifecycle metrics and tracing
 pip install "isolattice[fastapi]" # FastAPI example and in-process test client
 pip install "isolattice[signing]" # Optional Ed25519 artifact signing
 pip install "isolattice[remote]"  # RemoteServer and RemoteBackend (aiohttp)

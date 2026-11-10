@@ -21,6 +21,8 @@ construction. Building them performs no I/O.
 
 ::: isolattice.ExecutionRequest
 
+::: isolattice.inherit_environment
+
 ::: isolattice.ExecutionResult
 
 ::: isolattice.OutputChunk

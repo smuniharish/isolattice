@@ -61,8 +61,15 @@
 - `SandboxPolicy.scratch_inodes` caps the scratch tmpfs inode count on the Linux
   namespace backend and Docker Engine; Podman, Docker API via Podman and
   Kubernetes reject it.
-- Optional `isolattice[otel]` integration records lifecycle event counts through an
-  injected OpenTelemetry meter without exporting IDs, event details or workload data.
+- `ExecutionRequest.shell()` and `ExecutionRequest.python()` build inline-script
+  requests whose extra arguments are positional parameters, and
+  `inherit_environment()` forwards an explicit allowlist of host variables. Verified
+  live over rootless Podman and the Windows Job Object backend.
+- Optional `isolattice[otel]` integration records lifecycle event counts, execution
+  durations by outcome and sandbox lifetimes through an injected OpenTelemetry meter
+  without exporting IDs, event details or workload data, and
+  `OpenTelemetryTracingEventSink` turns instances and executions into nested spans
+  carrying only the backend and random IDs. Verified live over rootless Podman.
 - Optional `isolattice[fastapi]` extra supports a live-tested FastAPI lifespan
   example with an injected backend and a fixed, non-user-controlled command.
 - Optional `isolattice[signing]` extra signs snapshot and checkpoint manifests

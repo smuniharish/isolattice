@@ -43,8 +43,13 @@ output or exception messages.
 class EventSink(ABC):
     emit(event: SandboxEvent) -> None      # synchronous, on the event loop
 LoggingEventSink(logger: logging.Logger | None = None)
-OpenTelemetryMetricsEventSink(meter: opentelemetry.metrics.Meter,
-                              counter_name="isolattice.lifecycle.events")
+OpenTelemetryMetricsEventSink(meter: opentelemetry.metrics.Meter, *,
+                              counter_name="isolattice.lifecycle.events",
+                              duration_name="isolattice.execution.duration",
+                              lifetime_name="isolattice.sandbox.lifetime",
+                              max_tracked=10_000)
+OpenTelemetryTracingEventSink(tracer: opentelemetry.trace.Tracer, *,
+                              max_tracked=10_000)
 ```
 
 - `emit` runs on the event loop and must not block. A sink that exports should
@@ -54,6 +59,18 @@ OpenTelemetryMetricsEventSink(meter: opentelemetry.metrics.Meter,
 - `OpenTelemetryMetricsEventSink` is available from the optional `otel` extra and
   records one counter measurement per lifecycle event. Its only attribute is the
   finite `isolattice.event.kind`; it omits identifiers, event details and workload data.
+  It also records each execution's duration in seconds, from `execution.started` to
+  `execution.finished` or `execution.failed`, with the single attribute
+  `isolattice.execution.outcome` (`finished` or `failed`), and each sandbox's
+  lifetime with no attributes. At most `max_tracked` start times are kept; the oldest
+  is forgotten first and its duration is not recorded.
+- `OpenTelemetryTracingEventSink` makes each instance an `isolattice.sandbox` span and
+  each execution a child `isolattice.execution` span, timed by the event timestamps.
+  Spans carry the backend name and the random sandbox and execution IDs; other events
+  become span events named by their kind, without details. A failed execution records
+  its exception class as `error.type` and an error status, as do
+  `termination.unknown`, `sandbox.cleanup-failed` and `late-cleanup.failed`. At most
+  `max_tracked` spans stay open; the oldest is ended with an error status.
 - The application owns the meter provider, readers and exporters. The sink does not
   perform network I/O; use an SDK reader/exporter configured by the application.
 - An exception from a sink is logged and suppressed; observability never changes a

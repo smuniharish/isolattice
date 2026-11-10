@@ -106,6 +106,11 @@ TerminationPolicy(attempts=3, graceful_timeout=5.0, force_timeout=2.0,
 ResourceBudget(memory_bytes=None, cpu_cores=None, process_limit=None)
 ExecutionRequest(argv: tuple[str, ...], stdin: bytes | None = None,
                  environment: Mapping[str, str] = {}, cwd="/", timeout: float | None = None)
+ExecutionRequest.shell(script, *args, interpreter="/bin/sh", stdin=None,
+                       environment={}, cwd="/", timeout=None) -> ExecutionRequest
+ExecutionRequest.python(source, *args, interpreter="python3", stdin=None,
+                        environment={}, cwd="/", timeout=None) -> ExecutionRequest
+inherit_environment(*names: str, source: Mapping[str, str], required=True) -> dict[str, str]
 ExecutionResult(sandbox_id, execution_id, exit_code, stdout, stderr,
                 stdout_truncated, stderr_truncated, duration, termination)
 OutputChunk(stream: "stdout" | "stderr", data: bytes)
@@ -124,6 +129,14 @@ ArtifactSignature(algorithm, key_id, value)
 - `ExecutionRequest.argv` is an argv vector; no host shell interprets it. The
   environment starts empty: only the given variables are passed, with portable names
   and at most 64 KiB in total. `cwd` is an absolute path inside the boundary.
+- `ExecutionRequest.shell()` builds `(interpreter, "-c", script, "isolattice-script",
+  *args)`, so extra arguments reach the script as `$1`, `$2`, ... and are never
+  re-parsed. `ExecutionRequest.python()` builds `(interpreter, "-I", "-c", source,
+  *args)`; `-I` ignores `PYTHON*` variables and the user site directory. Both reuse
+  every `ExecutionRequest` validation rule.
+- Host inheritance is opt-in and explicit: `inherit_environment()` copies only the
+  named variables from a caller-supplied mapping (usually `os.environ`), rejects
+  wildcards and repeated names, and raises when a required variable is missing.
 - `run()` drains both streams into captures bounded by `stdout_limit` and
   `stderr_limit` and sets the truncation flags. `start()` returns a handle whose
   `output()` yields chunks with backpressure from a queue of `output_queue_chunks`;
