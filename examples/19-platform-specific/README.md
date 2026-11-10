@@ -1,12 +1,20 @@
 ---
 category: 19
-status: index
+status: runnable
 ---
 
 # 19 Platform specific
 
-This directory has no scripts. Platform-specific runnable examples live with their
-backend:
+[`platform_report.py`](https://github.com/smuniharish/isolattice/blob/main/examples/19-platform-specific/platform_report.py)
+probes every native backend that can be configured on the current host and prints
+its own evidence: availability, the probe error, each capability state with its
+detail, and the stated limitations. `--require NAME` exits with status 1 unless that
+backend reports itself available, so a deployment can gate on discovered evidence
+rather than on `sys.platform`. The CI
+[version and privilege matrix](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/#version-and-privilege-matrix)
+lists where each backend is exercised.
+
+The platform-specific backend examples live with their backend:
 
 | Platform | Backend | Scripts |
 | --- | --- | --- |
@@ -28,14 +36,51 @@ backend:
   delegated cgroup controllers on the connection, and checkpoints and instance
   budgets need its rootful connection.
 
+## Run
+
+```shell
+uv run python examples/19-platform-specific/platform_report.py --require windows-job
+uv run python examples/19-platform-specific/platform_report.py --require macos-seatbelt
+uv run python examples/19-platform-specific/platform_report.py --cgroup-root "$ISOLATTICE_LINUX_CGROUP_ROOT" --require linux-namespaces
+```
+
+## Expected output
+
+On Windows (the counts and details are the backend's own and are abbreviated here):
+
+```text
+Platform: win32
+windows-job: available=True (4 supported, 3 limited, 11 unsupported)
+  filesystem_isolation: unsupported - workloads keep the calling user's filesystem access
+  ...
+  limitation: Containment only, not a security boundary: workloads keep the caller's access.
+  ...
+windows-appcontainer: available=True (8 supported, 5 limited, 5 unsupported)
+  ...
+Required backends available: windows-job
+```
+
+Requiring a backend the host cannot provide prints
+`required backend unavailable: NAME` on standard error and exits with status 1.
+On Linux without `--cgroup-root` the backend is reported as not configured.
+
 ## Acceptance
 
 Platform examples print the backend's own capability evidence and limitations, and
 check native identity (cgroup, Job Object, AppContainer SID or container ID) rather
 than inferring support from the OS name. Skipped tests are reported as skips, not
-passes.
+passes; each live CI job writes its executed count and every skip with its reason to
+the job summary.
+
+- [`tests/integration/test_windows_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_windows_backend.py),
+  [`test_macos_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_macos_backend.py)
+  and [`test_linux_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_linux_backend.py)
+  run `platform_report.py` live and check both the passing and the refused gate.
 
 ## Cleanup
+
+`platform_report.py` only probes; it creates no instance and removes its temporary
+working directory.
 
 Each platform verifies that its own boundary is empty and released: cgroup
 `populated 0` on Linux, Job Object accounting on Windows, and engine state plus

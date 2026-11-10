@@ -1,42 +1,118 @@
 ---
 category: 17
-status: index
+status: runnable
 ---
 
 # 17 Production workflows
 
-This directory has no scripts. No production workflow example exists. The built-in
+These examples combine the framework's building blocks the way a deployed service
+would. They show the mechanisms; they are not a qualification. The built-in
 backends share the host (or node) kernel, so kernel, engine, runtime or cluster
 exploits are outside their threat model, and none is certified for hostile
 multi-tenant use.
 
-The building blocks that exist are shown elsewhere: explicit backend selection and
-fail-closed capabilities ([07](../07-capabilities-and-backends/README.md)), resource
-budgets ([04](../04-resource-management/README.md)), verified termination
-([06](../06-async-and-cancellation/README.md), [18](../18-failure-scenarios/README.md))
-and artifact stores ([12](../12-snapshots/README.md)).
+| Script | What it shows | Engine |
+| --- | --- | --- |
+| [`podman_multi_tenant.py`](https://github.com/smuniharish/isolattice/blob/main/examples/17-production-workflows/podman_multi_tenant.py) | Per-tenant instance and memory quotas with `QuotaResourceController`, concurrent tenants, refusal of unbounded claims and release after verified cleanup | Rootless Podman |
+| [`podman_code_runner_service.py`](https://github.com/smuniharish/isolattice/blob/main/examples/17-production-workflows/podman_code_runner_service.py) | A code-execution service: `RemoteServer` with bearer-token authentication and a server-side `RemoteAdmission` that refuses weak policies and unknown owners | Rootless Podman |
+| [`podman_failover.py`](https://github.com/smuniharish/isolattice/blob/main/examples/17-production-workflows/podman_failover.py) | `PriorityPlacement` across a primary and a standby server; new sessions move to the standby when the primary shuts down | Rootless Podman |
+| [`podman_production_service.py`](https://github.com/smuniharish/isolattice/blob/main/examples/17-production-workflows/podman_production_service.py) | A complete service: TOML policies, a baseline validator, tenant quotas, a worker pool, output redaction, an HMAC audit log and signal-driven shutdown | Rootless Podman |
 
 ## Prerequisites
 
-A future example needs a deployment threat review, authentication and tenant
-isolation, persistent ownership records and operational reporting. Remote execution
-and failover, which several workflows depend on, are proposed.
+- Python 3.12+ and `uv sync --extra remote` (the remote examples use `aiohttp`).
+- An explicit rootless Podman connection and a local image containing `/bin/sh`
+  and `/bin/echo`, for example `docker.io/library/alpine:3.22`.
+- The memory quotas need an engine that enforces memory limits (cgroup v2).
+
+## Run
+
+```shell
+uv run --extra remote python examples/17-production-workflows/podman_multi_tenant.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+uv run --extra remote python examples/17-production-workflows/podman_code_runner_service.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+uv run --extra remote python examples/17-production-workflows/podman_failover.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+uv run --extra remote python examples/17-production-workflows/podman_production_service.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+```
+
+## Expected output
+
+`podman_multi_tenant.py`:
+
+```text
+acme usage: (2, 268435456)
+acme third instance: refused
+globex unaffected: True
+Outputs: acme-1, acme-2, globex-1
+acme usage after release: (0, 0)
+Unbounded memory claim: refused
+acme admitted again: acme-again
+```
+
+`podman_code_runner_service.py`:
+
+```text
+alice: 42
+alice with network: refused (SandboxCapabilityError)
+alice without memory limit: refused (SandboxCapabilityError)
+mallory: refused (SandboxCapabilityError)
+unknown token: refused (SandboxBackendError)
+Open sessions after requests: 0
+Unreconciled sessions: 0
+```
+
+`podman_failover.py`:
+
+```text
+Before outage: job-1 on primary
+Primary closed with sessions open: 0
+After outage: job-2 on standby
+Unreconciled sessions: 0
+```
+
+`podman_production_service.py`:
+
+```text
+Debug policy refused by baseline: True
+Tenant instances in use: 2
+Shutdown signal: SIGINT
+Tenant instances after shutdown: 0
+Job outputs: ['10', 'bye', 'hello', 'token=[REDACTED]']
+Audit log verified: True
+Token in audit log: False
+```
 
 ## Acceptance
 
-Planned coverage: a concurrent workload runner, a code-execution service, admission
-quotas, per-tenant data and secret scoping, trusted images, graceful shutdown,
-recovery and redacted observability.
+- A quota refusal happens before any container is created, never affects another
+  tenant, and a claim is returned only after verified cleanup. A claim is the
+  worst case the policy permits: memory and processes per execution times
+  `max_concurrent_executions`.
+- The code runner admits only owners and policies its `RemoteAdmission` accepts;
+  an unknown token is refused by authentication before admission runs.
+- Failover moves only new sessions. A primary that shuts down first terminates and
+  verifies its own sessions; work lost with a server is reported, never re-run.
+- The production service refuses a weak configured policy, shuts down on a signal,
+  releases every quota claim and produces a verifiable audit log without the secret.
+- [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
+  runs every script against a real engine; CI runs them over a local socket and SSH.
 
 ## Cleanup
 
-An independent reconciler must handle lost owners. Work in an unknown termination
-state is reported, never restarted blindly.
+Each script owns its servers, sandboxes, pools and audit log with context managers
+or `try`/`finally`; temporary journals, configuration and audit files are deleted.
 
 ## Security
 
-A directory name is not a qualification. Hostile tenants may need VM or microVM
-boundaries; shared-kernel backends give no protection against kernel compromise.
+- Servers and clients share one process and bind to loopback only to keep the
+  examples self-contained. In production each `RemoteServer` runs on its engine
+  host behind TLS (mTLS recommended), with journals on durable storage.
+- Tokens are generated per run; real deployments keep them in a secret store and
+  rotate them. Never pass host credentials to workloads.
+- Quotas count what policies permit, not measured use; they are admission control,
+  not a substitute for engine limits.
+- Hostile tenants may need VM or microVM boundaries; shared-kernel backends give no
+  protection against kernel compromise.
 
-See [deployment](https://isolattice.readthedocs.io/en/latest/operations/deployment/)
-and [security best practices](https://isolattice.readthedocs.io/en/latest/security/best-practices/).
+See [deployment](https://isolattice.readthedocs.io/en/latest/operations/deployment/),
+[remote execution](https://isolattice.readthedocs.io/en/latest/backends/remote/) and
+[security best practices](https://isolattice.readthedocs.io/en/latest/security/best-practices/).
