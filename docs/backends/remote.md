@@ -1,9 +1,9 @@
 # Remote execution
 
-There are two kinds of remote execution: remote engines, which are supported, and an
-Isolattice remote service, which is proposed.
+There are two ways to run workloads on another machine: point a container backend at
+a remote engine, or serve any backend through the Isolattice remote service.
 
-## Remote engines: supported
+## Remote engines
 
 The container backends drive an engine client, and that client can reach an engine
 on another machine:
@@ -15,9 +15,8 @@ on another machine:
 | [Kubernetes](kubernetes.md) | Any cluster in a kubeconfig context |
 
 CI runs the Podman suite through an `ssh://` connection on every push (see
-[tested platforms](../reference/tested-platforms.md)). The same transport is used
-daily with Podman machines on Windows and macOS. The policy, capability checks and
-verified termination work the same as for a local engine, and Isolattice removes
+[tested platforms](../reference/tested-platforms.md)). The policy, capability checks
+and verified termination work the same as for a local engine, and Isolattice removes
 only resources labelled as its own.
 
 ```bash
@@ -31,31 +30,47 @@ from isolattice import PodmanBackend
 backend = PodmanBackend(connection="build-host", image="docker.io/library/alpine:3.22")
 ```
 
-The engine enforces the boundary on the remote host. If the client host disappears,
-cleanup depends on the engine (for example the Kubernetes `activeDeadlineSeconds`
-backstop) and on operator reconciliation by label.
+The Isolattice runtime and its termination verification stay on the client host. If
+that host disappears, cleanup depends on the engine (for example the Kubernetes
+`activeDeadlineSeconds` backstop) and on operator reconciliation by label.
 
-## Isolattice remote service: proposed
+## Isolattice remote service
 
-**Proposed, not implemented.** No Isolattice server, wire protocol, endpoint
-registry or scheduler exists.
+`pip install "isolattice[remote]"` adds `isolattice.remote`. A `RemoteServer` runs
+on the engine host and serves one backend; clients use `RemoteBackend` like any
+other backend.
 
-!!! note "Status"
-    The [remote backend protocol](../architecture/15-remote-backend-protocol.md) is a
-    design document only.
+| | Remote engine | Remote service |
+| --- | --- | --- |
+| Who verifies termination | The client host | The server, next to the engine |
+| Client disappears | Engine backstop and label reconciliation | Server lease expiry terminates the session |
+| Server or engine host restarts | Not applicable | Journal-driven reconciliation of owned sessions |
+| Authentication | The engine's own (SSH, TLS, kubeconfig) | Bearer token per owner, optional mTLS |
+| Several hosts | One backend per host | One `RemoteBackend` across endpoints, with least-loaded, priority, round-robin or lowest-latency placement |
+| Snapshots, checkpoints and pause | Supported where the backend supports them | Not carried by the protocol |
 
-The design calls for:
+```python
+from isolattice.remote import RemoteBackend, RemoteEndpoint
 
-- authenticated, trusted endpoints with owner authorization and reported capabilities;
-- endpoint selection only after filtering on required guarantees, health and capacity;
-- durable operation identity and server-controlled leases, so a lost response is
-  reconciled before another endpoint is tried;
-- server-side orphan cleanup, because a client disconnect never proves a workload
-  stopped.
+backend = RemoteBackend(
+    [
+        RemoteEndpoint("https://runner-a.example:8443", token_a, ca_file="ca.pem"),
+        RemoteEndpoint("https://runner-b.example:8443", token_b, ca_file="ca.pem"),
+    ]
+)
+```
 
-Running workloads cannot move transparently between endpoints. Any implementation
-needs architecture approval for authentication, lease storage and remote termination
-verification.
+The server's capability report is the server backend's, with snapshots,
+checkpoints and pause marked unsupported. `RemoteBackend` reports the weakest state of each
+capability across endpoints, so a required guarantee holds wherever a session lands.
+The server's backend keeps its own threat model: the shared-kernel caveats of Podman,
+Docker and Kubernetes still apply on the server host.
+
+Live tests run the service over rootless Podman: execution, lease expiry and
+reconciliation after the server process is killed. See the
+[remote execution guide](../guides/remote-execution.md) for deployment and the
+[remote backend protocol](../architecture/15-remote-backend-protocol.md) for the
+semantics.
 
 ## Related
 

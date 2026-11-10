@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `Sandbox` | `open`, `closing`, `closed`, `failed` | `close()` or leaving the context closes every instance it created |
 | `SandboxInstance` | `ready`, `stopping`, `closed`, `failed` | `stop()`, `kill()` or `close()` move from `ready` to `stopping` |
-| `ExecutionHandle` | running, cleaning up, finished | Ends with a verified termination report or an error |
+| `ExecutionHandle` | running, paused, cleaning up, finished | Ends with a verified termination report or an error |
 
 Operations on an owner that is not in the required state raise `SandboxStateError`.
 
@@ -42,9 +42,23 @@ Operations on an owner that is not in the required state raise `SandboxStateErro
 5. `terminate` verifies an empty boundary and releases it. This runs on success,
    failure, timeout, cancellation and stop.
 
-The deadline is `request.timeout`, or `policy.execution_timeout` when unset. On expiry
-the boundary is terminated and `SandboxTimeoutError` carries the report.
+`policy.startup_timeout` bounds allocation and backend start. Once
+`start_boundary` returns, the execution deadline is `request.timeout`, or
+`policy.execution_timeout` when unset. On either expiry the boundary is terminated
+and `SandboxTimeoutError` carries the report.
 `cancel(force=False)` terminates only that execution and returns its report.
+
+## Pause and resume
+
+`pause()` moves a running execution to paused through the session's
+`pause_boundary`, and `resume()` returns it to running through `resume_boundary`.
+Both hold the execution's artifact lock, so they never interleave with a checkpoint
+or container snapshot, which refuse a paused execution. A failed pause leaves the
+execution running; a failed resume leaves it paused so it can be retried.
+The deadline keeps counting while paused. Termination of a paused boundary resumes
+it first, because engines refuse to stop paused containers and frozen tasks cannot
+handle a graceful signal; a failed resume is kept as a report note, or grouped with
+the termination error.
 
 ## Cleanup deadline
 

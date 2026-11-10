@@ -81,7 +81,8 @@ starts. Any mismatch deletes the Pod and fails.
 
 | Policy field | Support |
 | --- | --- |
-| `network` | Must be `ENABLED` |
+| `network` | `ENABLED`; `NONE` and `ALLOWLIST` require `network_probe_image` |
+| `egress_allowlist` | Canonical CIDR/protocol/port rules for `ALLOWLIST` |
 | `read_only_root` | Must be `True` |
 | `memory_bytes`, `cpu_cores` | Container limits; CPU in whole millicores, at least `10m` |
 | `process_limit` | Rejected |
@@ -92,10 +93,21 @@ starts. Any mismatch deletes the Pod and fails.
 
 ## Network policy
 
-Isolattice never claims network isolation on Kubernetes, because enforcement depends
-on the CNI plug-in and cannot be verified from inside the Pod. If you need it, apply a
-deny-all `NetworkPolicy` to the namespace and test that your CNI enforces it. On kind
-with WSL2, kindnet cannot enforce policies because the kernel lacks `nfqueue`.
+Set `network_probe_image` to a trusted image already on the node with `/bin/sh`
+and `nc` (for example Alpine), and use a namespace dedicated to Isolattice.
+For `NONE` and `ALLOWLIST`, an init container proves the API service reachable
+before Isolattice creates its owned policy, then observes three consecutive denials
+before the workload can start. The live kind/kindnet tests cover deny-all and a
+TCP destination/port allowlist with unrestricted connectivity as the control.
+
+Kubernetes policies are additive, so another policy selecting the same Pod can
+permit traffic a deny-all policy does not. The Kubernetes API also does not report
+when the CNI has applied a new policy, and a Pod can start before enforcement is in
+place. Isolattice rejects matching foreign policies and gates workload release on
+the probe. The CNI, cluster-scoped policies and policy writers remain trusted.
+An unavailable canary or allowlist that permits the canary fails closed. See the
+[backend limitations](../backends/kubernetes.md#limitations) and
+[Kubernetes NetworkPolicy documentation](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 
 ## Termination and reconciliation
 

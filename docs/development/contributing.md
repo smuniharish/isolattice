@@ -25,7 +25,9 @@ uv sync --all-groups --all-extras
 ```
 
 This installs the package in editable mode with the `test`, `lint`, `types` and
-`docs` groups and the `s3` extra (aiobotocore). Pass `--python 3.14` (or another
+`docs` groups and the `s3` (aiobotocore), `otel` (OpenTelemetry), `fastapi` and
+`signing` (Ed25519 artifact signatures) extras.
+Pass `--python 3.14` (or another
 version) to select a specific interpreter. Keep `uv.lock` in source control and
 review advisories and licenses when upgrading dependencies; see the
 [dependency evaluation](../architecture/19-dependency-evaluation.md).

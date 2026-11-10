@@ -100,5 +100,5 @@ def test_every_example_belongs_to_a_live_tested_backend() -> None:
     assert examples
     for example in examples:
         assert example.name.startswith(
-            ("podman_", "windows_", "linux_", "docker_", "kubernetes_")
+            ("podman_", "windows_", "linux_", "macos_", "docker_", "kubernetes_")
         ), example

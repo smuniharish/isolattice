@@ -12,6 +12,7 @@ or imported automatically.
 | Script | What it shows | Engine |
 | --- | --- | --- |
 | [`podman_custom_extensions.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_custom_extensions.py) | A SQLite `ArtifactStore` checked with `check_artifact_store`, a counting `CommandRunner` passed to `PodmanBackend(runner=...)`, and a workspace snapshot round trip through the custom store | Rootless Podman |
+| [`podman_remote_authenticator.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_remote_authenticator.py) | A `SignedTokenAuthenticator` accepting HMAC-signed expiring tokens, checked with `check_authenticator`, guarding a loopback `RemoteServer`; expired and forged tokens are refused | Rootless Podman |
 
 | Extension point | Module | Built-in implementations | Passed to |
 | --- | --- | --- | --- |
@@ -20,17 +21,20 @@ or imported automatically.
 | `CommandRunner` | `isolattice.commands` | `SubprocessRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `Sandbox(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
+| `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServer(backend, authenticator)` |
 
 ## Prerequisites
 
 - Python 3.12+ and a synced checkout (`uv sync`).
 - An explicit Podman connection (rootless by default; `--allow-rootful` for an
   explicitly chosen rootful engine) and an already-local image containing `/bin/sh`.
+- `podman_remote_authenticator.py` also needs the `remote` extra (`uv sync --extra remote`).
 
 ## Run
 
 ```shell
 uv run python examples/14-customization/podman_custom_extensions.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+uv run python examples/14-customization/podman_remote_authenticator.py --connection podman-machine-default --image docker.io/library/alpine:3.22
 ```
 
 ## Expected output
@@ -43,6 +47,18 @@ Snapshot deleted: True
 Engine clients started through the custom runner: <count>
 ```
 
+`podman_remote_authenticator.py`:
+
+```text
+Authenticator conformance: passed
+Remote output: signed:hello
+Termination: terminated
+Expired token rejected: True
+Forged token rejected: True
+Open sessions: 0
+Unreconciled sessions: 0
+```
+
 ## Acceptance
 
 - `SQLiteArtifactStore` passes `isolattice.testing.check_artifact_store`: atomic
@@ -52,6 +68,10 @@ Engine clients started through the custom runner: <count>
   a new instance created with `workspace_snapshot=key`.
 - Every Podman client the backend starts goes through `CountingRunner`, which delegates
   to `SubprocessRunner`.
+- `SignedTokenAuthenticator` passes `isolattice.testing.check_authenticator`: each
+  valid token maps to exactly its owner, and expired, forged, random and altered tokens
+  return `None`. The server runs a command for the valid token and refuses to create a
+  session for the expired or forged one.
 - [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
   runs the script;
   [`test_extension_points.py`](https://github.com/smuniharish/isolattice/blob/main/tests/unit/test_extension_points.py)
@@ -61,7 +81,8 @@ Engine clients started through the custom runner: <count>
 
 Closing each instance removes its owned container and workspace volume. The snapshot
 is deleted from the store, and the SQLite database lives in a temporary directory
-removed when the script exits.
+removed when the script exits. The remote server closes every session it owns when
+it stops, and the script reports that none are open or unreconciled.
 
 ## Security
 
@@ -73,6 +94,11 @@ removed when the script exits.
   example counts executable names only; never log full arguments.
 - An event sink that raises is logged and ignored, so it cannot stop termination or
   cleanup.
+- An authenticator decides who owns each remote session. The server refuses an owner
+  that is not a 1 to 128 character string, and an authenticator that raises fails the
+  request without creating a session. Key custody, rotation and revocation remain the
+  deployment's responsibility; the example's in-memory key and plain-HTTP loopback
+  server are for demonstration only.
 
 See [custom integrations](https://isolattice.readthedocs.io/en/latest/guides/custom-integrations/),
 [custom backends](https://isolattice.readthedocs.io/en/latest/guides/custom-backend/) and the

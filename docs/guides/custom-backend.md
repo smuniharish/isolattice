@@ -291,9 +291,10 @@ async def run_on_example(engine: Engine) -> int:
 | Workspace snapshots | `export_workspace()`, `import_workspace()` | Write or read an uncompressed tar; the runtime validates and seals it |
 | Container snapshots | `snapshot_boundary()`, `import_root()` | Quiesce a running boundary, always resume it |
 | Checkpoints | `checkpoint()`, `restore_boundary()` | Leave the source running; restore registers a new boundary |
+| Pause and resume | `pause_boundary()`, `resume_boundary()` | Freeze the whole boundary and verify it; a failed pause leaves it running; `terminate()` must end a paused boundary |
 
-Report `SNAPSHOTS`, `CHECKPOINTS` or `WORKSPACE` as SUPPORTED or LIMITED only when you
-override the matching methods.
+Report `SNAPSHOTS`, `CHECKPOINTS`, `WORKSPACE` or `PAUSE` as SUPPORTED or LIMITED only
+when you override the matching methods.
 
 ## Test it
 

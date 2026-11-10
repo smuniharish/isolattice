@@ -13,7 +13,7 @@ inside the container before exec and verifies removal afterwards.
 - **Use Isolattice with `DockerBackend`** to run short commands in a fixed image with no
   network, a read-only root, verified limits and the same API as the other backends.
 - **Prefer `PodmanBackend`** if you can: it clears the image environment and supports
-  workspaces, snapshots and checkpoints, which `DockerBackend` does not.
+  checkpoints and instance budgets, which `DockerBackend` does not.
 
 ## Comparison
 
@@ -23,7 +23,7 @@ inside the container before exec and verifies removal afterwards.
 | Network | Any mode | `NetworkAccess.NONE` only |
 | Image environment | Present | Present (the API cannot unset it); `ENVIRONMENT_ISOLATION` is `LIMITED` |
 | Limits | Flags you choose, not re-verified | Memory, CPU, PIDs read back inside the cgroup before exec |
-| Persistence | Volumes, long-running containers | None between executions |
+| Persistence | Volumes, long-running containers | An owned `/workspace` volume per instance; workspace and root snapshots |
 | Cleanup | `docker rm` | Verified removal with a `TerminationReport` |
 | Status | Mature product | Implemented; shares the host kernel, so kernel or engine exploits are out of scope |
 

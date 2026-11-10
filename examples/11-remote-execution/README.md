@@ -1,39 +1,71 @@
 ---
 category: 11
-status: proposed
+status: runnable
 ---
 
 # 11 Remote execution
 
-**Proposed.** Remote execution and the remote backend protocol are not implemented.
-There is no remote backend class and no script in this directory.
+The example starts two `RemoteServer`s that serve rootless Podman sandboxes on
+loopback ports, then runs two commands through one `RemoteBackend` whose
+`RoundRobinPlacement` puts consecutive sessions on alternate servers. The client runtime
+applies the same policy validation, streaming and verified-termination rules as a
+local backend; the server enforces the policy with its own backend.
 
-Today every backend runs against an endpoint the caller configures explicitly: a
-Podman connection, a Docker API endpoint or a kubeconfig context. Those engines may
-run on another machine, but Isolattice has no multi-endpoint scheduling, leases or
-failover.
+| Script | What it shows | Engine |
+| --- | --- | --- |
+| [`podman_remote.py`](https://github.com/smuniharish/isolattice/blob/main/examples/11-remote-execution/podman_remote.py) | Token authentication, session journals, round-robin placement, stdin forwarding, remote output, verified termination and lease-owned cleanup | Rootless Podman behind a loopback `RemoteServer` |
 
 ## Prerequisites
 
-None yet. A remote example requires an implemented, versioned client and service with
-authenticated, owner-scoped operations, durable idempotency and leases.
+- Python 3.12+ and `uv sync --extra remote`.
+- An explicit rootless Podman connection and a local image containing `/bin/sh`.
+
+## Run
+
+```shell
+uv run --extra remote python examples/11-remote-execution/podman_remote.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+```
+
+## Expected output
+
+```text
+Remote output: remote:hello
+Remote exit code: 0
+Termination: terminated
+Remote output: remote:again
+Remote exit code: 0
+Termination: terminated
+Servers used in turn: [0, 1]
+Unreconciled sessions: 0
+```
 
 ## Acceptance
 
-When implemented, examples should cover single and multiple endpoints, endpoint
-selection strategies, health and capacity, heartbeats and lease expiry, and test lost
-responses, partitions, duplicate request keys and ownership isolation.
+- The command runs in a Podman container owned by the server, and its stdin and
+  output cross the attach WebSocket.
+- The termination report comes from the server's verification of the container.
+- The first session opens on server 0 and the second on server 1.
+- Leaving the server contexts leaves no unreconciled session.
+- [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
+  runs the script against a real engine.
+  [`tests/integration/test_remote_podman.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_remote_podman.py)
+  also covers lease expiry and reconciliation after a hard-killed server.
 
 ## Cleanup
 
-The service, not the client, must own lease-expiry termination and keep verified or
-failed termination reports. A disconnected client must never assume a boundary is
-empty.
+The client `Sandbox` and instance release the remote session when they exit. The
+server terminates any session whose lease expires and, after a restart, removes
+the sessions its journal still lists.
 
 ## Security
 
-No credentials in example code. Accepted work must be reconciled before any restart or
-failover, and duplicate-execution risk must be stated explicitly.
+- The server and client share one process here only to keep the example
+  self-contained. A real deployment runs the server on the engine host with a TLS
+  `ssl_context`; a server bound beyond loopback refuses to start without one.
+- Generate tokens with at least 32 characters and keep them out of source code.
+  Each token maps to an owner, and owners never see each other's sessions.
+- Clients trust the server to enforce the policy it reports. The server's backend
+  shares the host kernel, so kernel and engine exploits remain out of scope.
 
 See [remote execution](https://isolattice.readthedocs.io/en/latest/guides/remote-execution/)
 and the [remote backend protocol](https://isolattice.readthedocs.io/en/latest/architecture/15-remote-backend-protocol/).

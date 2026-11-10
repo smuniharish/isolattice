@@ -45,5 +45,9 @@
 - Alert on `SANDBOX_CLEANUP_FAILED`, `TERMINATION_UNKNOWN` and `LATE_CLEANUP_FAILED`
   events, and on a non-zero `instance.pending_late_cleanups`. See
   [observability](../operations/observability.md).
+- For a durable record, use `AuditLogEventSink` with a key of at least 32 bytes
+  kept outside the audited host, and store the last digest elsewhere. Redact
+  known secrets from output with `SecretRedactor` before logging it; redaction
+  misses encoded or transformed values and is not a confidentiality boundary.
 - Reconcile leftover containers, Pods and cgroups after a host crash. See
   [process escape prevention](process-escape-prevention.md).

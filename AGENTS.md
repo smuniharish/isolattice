@@ -3,11 +3,13 @@
 Read the [architecture review](docs/development/architecture-review.md) and
 [decisions](docs/architecture/22-architecture-decision-records.md) first.
 Podman, Docker API, Kubernetes Pod, Linux namespace and Windows (AppContainer and
-Job Object) backends are implemented. Containers, Pods, namespaces and AppContainers
+Job Object) and macOS Seatbelt backends, and the remote service (`isolattice.remote`), are implemented.
+Containers, Pods, namespaces and AppContainers
 share the host (or node) kernel, so kernel, engine, runtime or cluster exploits are
 outside the threat model; the Windows Job Object backend is containment only, not a
-security boundary. The native macOS backend, remote execution and other advanced
-features remain proposed.
+security boundary. The native macOS Seatbelt backend runs workloads as the calling
+user on the shared host kernel. Additional capabilities and hostile-workload
+qualification remain incomplete; check the feature ledger and architecture review.
 Review architecture and obtain the appropriate approval for new subsystems.
 
 - Inspect existing files and preserve unrelated work.

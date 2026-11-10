@@ -6,6 +6,7 @@ import pytest
 from isolattice import (
     Capability,
     CapabilityState,
+    EgressRule,
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
@@ -13,6 +14,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
     TerminationPolicy,
+    TransportProtocol,
 )
 
 
@@ -43,6 +45,17 @@ def test_invalid_termination_policy_rejected(values: dict[str, Any]) -> None:
         {"process_limit": -1},
         {"required_capabilities": ("network",)},
         {"execution_timeout": 0},
+        {"startup_timeout": 0},
+        {"startup_timeout": math.inf},
+        {"network": NetworkAccess.ALLOWLIST},
+        {"egress_allowlist": (EgressRule("192.0.2.0/24"),)},
+        {
+            "network": NetworkAccess.ALLOWLIST,
+            "egress_allowlist": (EgressRule("192.0.2.0/24"), EgressRule("192.0.2.0/24")),
+        },
+        {"network": NetworkAccess.ALLOWLIST, "egress_allowlist": ("192.0.2.0/24",)},
+        {"egress_allowlist": "192.0.2.0/24"},
+        {"required_capabilities": (Capability.NETWORK_ALLOWLIST,)},
         {"max_concurrent_executions": 0},
         {"output_queue_chunks": 0},
         {"stdout_limit": -1},
@@ -74,6 +87,36 @@ def test_invalid_execution_request_rejected(values: dict[str, Any]) -> None:
         ExecutionRequest(**values)
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"cidr": "192.0.2.1/24"},
+        {"cidr": "example.com"},
+        {"cidr": 1},
+        {"cidr": "192.0.2.0/24", "ports": (0,)},
+        {"cidr": "192.0.2.0/24", "ports": (65536,)},
+        {"cidr": "192.0.2.0/24", "ports": (443, 443)},
+        {"cidr": "192.0.2.0/24", "ports": (True,)},
+        {"cidr": "192.0.2.0/24", "ports": "443"},
+        {"cidr": "192.0.2.0/24", "protocol": "TCP"},
+    ],
+)
+def test_invalid_egress_rule_rejected(values: dict[str, Any]) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        EgressRule(**values)
+
+
+def test_egress_rule_is_canonical() -> None:
+    rule = EgressRule("2001:DB8::/32", ports=[53], protocol=TransportProtocol.UDP)  # pyrefly: ignore[bad-argument-type]
+    assert (rule.cidr, rule.ports) == ("2001:db8::/32", (53,))
+    policy = SandboxPolicy(
+        network=NetworkAccess.ALLOWLIST,
+        egress_allowlist=[rule],  # pyrefly: ignore[bad-argument-type]
+        required_capabilities=(Capability.NETWORK_ALLOWLIST,),
+    )
+    assert policy.egress_allowlist == (rule,)
+
+
 def test_request_copies_mutable_inputs() -> None:
     argv = ["/bin/echo", "hello"]
     environment = {"MESSAGE": "original"}
@@ -90,7 +133,9 @@ def test_request_copies_mutable_inputs() -> None:
     "policy",
     [
         SandboxPolicy(network=NetworkAccess.ENABLED),
-        SandboxPolicy(network=NetworkAccess.ALLOWLIST),
+        SandboxPolicy(
+            network=NetworkAccess.ALLOWLIST, egress_allowlist=(EgressRule("192.0.2.0/24"),)
+        ),
         SandboxPolicy(
             read_only_root=False,
             scratch_bytes=1024,

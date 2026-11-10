@@ -1,0 +1,623 @@
+"""Audit logging, bounded event retention, output redaction and diagnostics."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import dataclasses
+import hashlib
+import hmac
+import json
+import os
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Self, override
+
+from ._async import raise_combined
+from .errors import SandboxError, SandboxStateError
+from .events import EventSink, SandboxEvent
+from .models import ExecutionResult, OutputChunk
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, AsyncIterable, Iterable
+    from types import TracebackType
+
+__all__ = [
+    "AuditLogError",
+    "AuditLogEventSink",
+    "AuditLogSummary",
+    "FanOutEventSink",
+    "InstanceDiagnostics",
+    "RecordingEventSink",
+    "RedactingEventSink",
+    "Redactor",
+    "RegexRedactor",
+    "SandboxDiagnostics",
+    "SecretRedactor",
+    "verify_audit_log",
+]
+
+_GENESIS = "0" * 64
+_GAP = "audit.gap"
+
+
+# Redaction
+
+
+class Redactor(ABC):
+    """Replaces sensitive byte sequences in workload output.
+
+    Subclasses report the spans to replace; the base class applies them to whole
+    buffers, execution results and output streams. Streams hold back the last
+    ``max_match - 1`` bytes of each stream so a value split across chunks is still
+    replaced. Redaction is a defense in depth for logs and responses, not a
+    confidentiality boundary: an encoded, transformed or partially printed secret is
+    not recognized unless a subclass reports it.
+
+    Args:
+        replacement: Bytes written in place of each span.
+    """
+
+    def __init__(self, *, replacement: bytes = b"[REDACTED]") -> None:
+        if not isinstance(replacement, bytes):
+            raise TypeError("replacement must be bytes")
+        self._replacement = replacement
+
+    @property
+    @abstractmethod
+    def max_match(self) -> int:
+        """The longest span, in bytes, the redactor can report."""
+
+    @abstractmethod
+    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+        """Return ``(start, end)`` spans of ``data`` to replace.
+
+        Args:
+            data: The bytes to inspect.
+            truncated: Whether ``data`` was cut off by a capture limit, so a value
+                may be present only partially at its end.
+        """
+
+    def redact(self, data: bytes, *, truncated: bool = False) -> bytes:
+        """Return ``data`` with every reported span replaced.
+
+        Raises:
+            ValueError: If the redactor reports a span outside ``data``.
+        """
+        if not isinstance(data, bytes):
+            raise TypeError("data must be bytes")
+        merged: list[list[int]] = []
+        for start, end in sorted(self.spans(data, truncated=truncated)):
+            if not 0 <= start < end <= len(data):
+                raise ValueError("redactor reported a span outside the data")
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        if not merged:
+            return data
+        parts: list[bytes] = []
+        position = 0
+        for start, end in merged:
+            parts += (data[position:start], self._replacement)
+            position = end
+        parts.append(data[position:])
+        return b"".join(parts)
+
+    def redact_result(self, result: ExecutionResult) -> ExecutionResult:
+        """Return ``result`` with its captured stdout and stderr redacted."""
+        if not isinstance(result, ExecutionResult):
+            raise TypeError("result must be an ExecutionResult")
+        return dataclasses.replace(
+            result,
+            stdout=self.redact(result.stdout, truncated=result.stdout_truncated),
+            stderr=self.redact(result.stderr, truncated=result.stderr_truncated),
+        )
+
+    async def redact_output(
+        self, chunks: AsyncIterable[OutputChunk]
+    ) -> AsyncGenerator[OutputChunk, None]:
+        """Yield ``chunks`` with spans replaced, including spans split across chunks.
+
+        Each stream withholds at most ``max_match - 1`` bytes until more output
+        arrives or the stream ends.
+        """
+        hold = max(0, self.max_match - 1)
+        pending = {"stdout": b"", "stderr": b""}
+        async for chunk in chunks:
+            if not isinstance(chunk, OutputChunk):
+                raise TypeError("chunks must yield OutputChunk values")
+            buffer = pending[chunk.stream] + chunk.data
+            cut = max(0, len(buffer) - hold)
+            # A span crossing the cut is complete in the buffer; emit it whole.
+            for start, end in sorted(self.spans(buffer, truncated=False)):
+                if start < cut < end:
+                    cut = end
+            pending[chunk.stream] = buffer[cut:]
+            if cut:
+                yield OutputChunk(chunk.stream, self.redact(buffer[:cut]))
+        for stream, rest in pending.items():
+            if rest:
+                yield OutputChunk(stream, self.redact(rest))  # pyrefly: ignore[bad-argument-type]
+
+
+class SecretRedactor(Redactor):
+    """Replaces exact occurrences of known secret values.
+
+    String secrets are matched in their UTF-8 encoding. At a capture-limit
+    truncation, a trailing partial occurrence of a secret is also replaced.
+
+    Args:
+        secrets: The values to replace; each must be at least ``min_length`` bytes.
+        replacement: Bytes written in place of each occurrence.
+        min_length: The shortest accepted secret, to avoid redacting common text.
+
+    Raises:
+        ValueError: If no secrets are given or one is shorter than ``min_length``.
+    """
+
+    def __init__(
+        self,
+        secrets: Iterable[str | bytes],
+        *,
+        replacement: bytes = b"[REDACTED]",
+        min_length: int = 4,
+    ) -> None:
+        super().__init__(replacement=replacement)
+        if type(min_length) is not int or min_length < 1:
+            raise ValueError("min_length must be a positive integer")
+        values: set[bytes] = set()
+        for secret in secrets:
+            if isinstance(secret, str):
+                secret = secret.encode()
+            if not isinstance(secret, bytes):
+                raise TypeError("secrets must be str or bytes")
+            if len(secret) < min_length:
+                raise ValueError(f"secrets must be at least {min_length} bytes")
+            values.add(secret)
+        if not values:
+            raise ValueError("at least one secret is required")
+        self._secrets = tuple(sorted(values, key=len, reverse=True))
+        self._pattern = re.compile(b"|".join(map(re.escape, self._secrets)))
+
+    @property
+    @override
+    def max_match(self) -> int:
+        return len(self._secrets[0])
+
+    @override
+    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+        found = [match.span() for match in self._pattern.finditer(data)]
+        if truncated:
+            for secret in self._secrets:
+                for length in range(min(len(secret) - 1, len(data)), 0, -1):
+                    if data.endswith(secret[:length]):
+                        found.append((len(data) - length, len(data)))
+                        break
+        return found
+
+
+class RegexRedactor(Redactor):
+    """Replaces matches of byte regular expressions.
+
+    Args:
+        patterns: Byte patterns or compiled byte patterns.
+        max_match: The longest match to recognize across stream chunks; streamed
+            matches longer than this may be emitted unredacted.
+        replacement: Bytes written in place of each match.
+
+    Raises:
+        ValueError: If no patterns are given, a pattern matches the empty string or
+            ``max_match`` is not positive.
+    """
+
+    def __init__(
+        self,
+        patterns: Iterable[bytes | re.Pattern[bytes]],
+        *,
+        max_match: int,
+        replacement: bytes = b"[REDACTED]",
+    ) -> None:
+        super().__init__(replacement=replacement)
+        if type(max_match) is not int or max_match < 1:
+            raise ValueError("max_match must be a positive integer")
+        compiled: list[re.Pattern[bytes]] = []
+        for pattern in patterns:
+            if isinstance(pattern, bytes):
+                pattern = re.compile(pattern)
+            if not isinstance(pattern, re.Pattern) or not isinstance(pattern.pattern, bytes):
+                raise TypeError("patterns must be bytes or compiled byte patterns")
+            if pattern.fullmatch(b"") is not None:
+                raise ValueError("a pattern must not match the empty string")
+            compiled.append(pattern)
+        if not compiled:
+            raise ValueError("at least one pattern is required")
+        self._patterns = tuple(compiled)
+        self._max_match = max_match
+
+    @property
+    @override
+    def max_match(self) -> int:
+        return self._max_match
+
+    @override
+    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+        return [
+            match.span()
+            for pattern in self._patterns
+            for match in pattern.finditer(data)
+            if match.end() > match.start()
+        ]
+
+
+# Event sinks
+
+
+class RedactingEventSink(EventSink):
+    """Redacts string detail values before forwarding events to another sink.
+
+    Events never carry workload output; this covers caller-chosen values such as
+    artifact keys that may embed tenant or secret material.
+    """
+
+    def __init__(self, sink: EventSink, redactor: Redactor) -> None:
+        if not isinstance(sink, EventSink):
+            raise TypeError("sink must be an EventSink")
+        if not isinstance(redactor, Redactor):
+            raise TypeError("redactor must be a Redactor")
+        self._sink = sink
+        self._redactor = redactor
+
+    @override
+    def emit(self, event: SandboxEvent) -> None:
+        detail = {
+            name: self._redactor.redact(value.encode()).decode(errors="replace")
+            if isinstance(value, str)
+            else value
+            for name, value in event.detail.items()
+        }
+        self._sink.emit(dataclasses.replace(event, detail=detail))
+
+
+class FanOutEventSink(EventSink):
+    """Forwards every event to several sinks in order.
+
+    Every sink receives the event even if an earlier one raises; the failures
+    are then raised together.
+    """
+
+    def __init__(self, *sinks: EventSink) -> None:
+        if not sinks or not all(isinstance(sink, EventSink) for sink in sinks):
+            raise TypeError("FanOutEventSink requires one or more EventSink values")
+        self._sinks = sinks
+
+    @override
+    def emit(self, event: SandboxEvent) -> None:
+        failures: list[BaseException] = []
+        for sink in self._sinks:
+            try:
+                sink.emit(event)
+            except Exception as error:
+                failures.append(error)
+        raise_combined("event sinks failed", *failures)
+
+
+class RecordingEventSink(EventSink):
+    """Keeps the most recent events in memory, evicting the oldest beyond ``capacity``.
+
+    Args:
+        capacity: The maximum number of retained events.
+    """
+
+    def __init__(self, capacity: int = 1000) -> None:
+        if type(capacity) is not int or capacity < 1:
+            raise ValueError("capacity must be a positive integer")
+        self._events: collections.deque[SandboxEvent] = collections.deque(maxlen=capacity)
+        self._evicted = 0
+
+    @override
+    def emit(self, event: SandboxEvent) -> None:
+        if len(self._events) == self._events.maxlen:
+            self._evicted += 1
+        self._events.append(event)
+
+    @property
+    def events(self) -> tuple[SandboxEvent, ...]:
+        """The retained events, oldest first."""
+        return tuple(self._events)
+
+    @property
+    def evicted(self) -> int:
+        """How many events were discarded to respect ``capacity``."""
+        return self._evicted
+
+    def clear(self) -> None:
+        """Discard the retained events and reset the eviction count."""
+        self._events.clear()
+        self._evicted = 0
+
+
+# Audit log
+
+
+class AuditLogError(SandboxError):
+    """An audit log could not be written, or failed verification."""
+
+
+@dataclass(frozen=True, slots=True)
+class AuditLogSummary:
+    """A verified audit log.
+
+    Attributes:
+        records: Verified records, including gap records.
+        events: Records that describe lifecycle events.
+        dropped: Events reported as dropped by gap records.
+        last_digest: The digest of the final record, or 64 zeros when empty.
+    """
+
+    records: int
+    events: int
+    dropped: int
+    last_digest: str
+
+
+def _digest(record: dict[str, object], key: bytes | None) -> str:
+    payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    if key is None:
+        return hashlib.sha256(payload).hexdigest()
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def _verify(path: Path, key: bytes | None) -> AuditLogSummary:
+    records = events = dropped = 0
+    previous = _GENESIS
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
+        return AuditLogSummary(0, 0, 0, _GENESIS)
+    except OSError as error:
+        raise AuditLogError(f"audit log {path} cannot be read") from error
+    with handle:
+        for number, line in enumerate(handle, 1):
+            if not line.endswith(b"\n"):
+                raise AuditLogError(f"audit record {number} is incomplete")
+            try:
+                record = json.loads(line)
+            except ValueError as error:
+                raise AuditLogError(f"audit record {number} is not JSON") from error
+            if not isinstance(record, dict):
+                raise AuditLogError(f"audit record {number} is not an object")
+            digest = record.pop("digest", None)
+            if record.get("seq") != number or record.get("prev") != previous:
+                raise AuditLogError(f"audit record {number} breaks the chain")
+            if not isinstance(digest, str) or not hmac.compare_digest(digest, _digest(record, key)):
+                raise AuditLogError(f"audit record {number} has an invalid digest")
+            if record.get("kind") == _GAP:
+                count = record.get("dropped")
+                if type(count) is not int or count < 1:
+                    raise AuditLogError(f"audit record {number} has an invalid gap")
+                dropped += count
+            else:
+                events += 1
+            records, previous = number, digest
+    return AuditLogSummary(records, events, dropped, previous)
+
+
+async def verify_audit_log(
+    path: str | os.PathLike[str], *, key: bytes | None = None
+) -> AuditLogSummary:
+    """Verify the hash chain of an audit log written by :class:`AuditLogEventSink`.
+
+    Args:
+        path: The audit log; a missing file is an empty, valid log.
+        key: The HMAC key the log was written with, if any.
+
+    Raises:
+        AuditLogError: If a record is incomplete, altered, reordered or removed
+            (except removal of whole trailing records, which needs an external
+            record of the last digest to detect).
+    """
+    if key is not None and not isinstance(key, bytes):
+        raise TypeError("key must be bytes")
+    return await asyncio.to_thread(_verify, Path(path), key)
+
+
+def _append(path: Path, lines: list[bytes], fsync: bool) -> None:
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        payload = b"".join(lines)
+        while payload:
+            written = os.write(descriptor, payload)
+            payload = payload[written:]
+        if fsync:
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+class AuditLogEventSink(EventSink):
+    """Appends lifecycle events to a tamper-evident JSON Lines file.
+
+    Every record holds a sequence number, the previous record's digest and its own
+    SHA-256 digest, or HMAC-SHA256 digest when ``key`` is given, so
+    :func:`verify_audit_log` detects altered, reordered or removed records. Without
+    a key, an attacker who can rewrite the whole file can recompute the chain;
+    keep the key, or an external copy of the last digest, away from that attacker.
+
+    ``emit`` never blocks: events wait in a bounded queue and a background task
+    appends them. When the queue is full the event is dropped and the next write
+    records an ``audit.gap`` record with the number of dropped events, so loss is
+    always visible in the log. Use the sink as an async context manager; entry
+    verifies any existing log and continues its chain, exit writes the remaining
+    events. Only one writer may use a file at a time.
+
+    Args:
+        path: The log file; created with mode 0600 when missing.
+        key: Optional HMAC key of at least 32 bytes.
+        max_queued: Events held in memory while the writer catches up.
+        fsync: Flush every batch to stable storage.
+    """
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        key: bytes | None = None,
+        max_queued: int = 1024,
+        fsync: bool = True,
+    ) -> None:
+        if not isinstance(path, (str, os.PathLike)):
+            raise TypeError("path must be a path")
+        if key is not None and (not isinstance(key, bytes) or len(key) < 32):
+            raise ValueError("key must be at least 32 bytes")
+        if type(max_queued) is not int or max_queued < 1:
+            raise ValueError("max_queued must be a positive integer")
+        if not isinstance(fsync, bool):
+            raise TypeError("fsync must be a bool")
+        self._path = Path(path)
+        self._key = key
+        self._fsync = fsync
+        self._queue: collections.deque[SandboxEvent] = collections.deque()
+        self._max_queued = max_queued
+        self._dropped = 0
+        self._wakeup = asyncio.Event()
+        self._writer: asyncio.Task[None] | None = None
+        self._closing = False
+        self._sequence = 0
+        self._previous: str = _GENESIS
+        self._failure: BaseException | None = None
+
+    @property
+    def dropped(self) -> int:
+        """Events dropped because the queue was full and not yet logged as a gap."""
+        return self._dropped
+
+    async def __aenter__(self) -> Self:
+        if self._writer is not None or self._closing:
+            raise SandboxStateError("an audit log sink can be opened only once")
+        summary = await asyncio.to_thread(_verify, self._path, self._key)
+        self._sequence, self._previous = summary.records, summary.last_digest
+        self._writer = asyncio.create_task(self._write_loop(), name="isolattice-audit-log")
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._closing = True
+        self._wakeup.set()
+        if self._writer is not None:
+            await asyncio.shield(self._writer)
+        if self._failure is not None:
+            raise AuditLogError(f"audit log {self._path} could not be written") from self._failure
+
+    @override
+    def emit(self, event: SandboxEvent) -> None:
+        if self._writer is None or self._closing:
+            raise SandboxStateError("the audit log sink is not open")
+        if self._failure is not None:
+            raise AuditLogError("the audit log writer failed") from self._failure
+        if len(self._queue) >= self._max_queued:
+            self._dropped += 1
+        else:
+            self._queue.append(event)
+        self._wakeup.set()
+
+    def _record(self, fields: dict[str, object]) -> bytes:
+        self._sequence += 1
+        record = {"seq": self._sequence, "prev": self._previous, **fields}
+        record["digest"] = self._previous = _digest(record, self._key)
+        return json.dumps(record, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+    async def _write_loop(self) -> None:
+        while True:
+            await self._wakeup.wait()
+            self._wakeup.clear()
+            if not self._queue and not self._dropped:
+                if self._closing:
+                    return
+                continue
+            sequence, previous = self._sequence, self._previous
+            dropped, batch = self._dropped, list(self._queue)
+            self._queue.clear()
+            self._dropped = 0
+            lines = [self._record({"kind": _GAP, "dropped": dropped})] if dropped else []
+            lines += [
+                self._record(
+                    {
+                        "kind": event.kind.value,
+                        "time": event.timestamp.isoformat(),
+                        "sandbox_id": event.sandbox_id,
+                        "backend": event.backend,
+                        "execution_id": event.execution_id,
+                        "detail": dict(event.detail),
+                    }
+                )
+                for event in batch
+            ]
+            try:
+                await asyncio.to_thread(_append, self._path, lines, self._fsync)
+            except Exception as error:
+                self._sequence, self._previous = sequence, previous
+                self._failure = error
+                return
+            self._wakeup.set()
+
+
+# Diagnostics
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceDiagnostics:
+    """Runtime state of one sandbox instance, without workload data.
+
+    Attributes:
+        sandbox_id: The instance identifier.
+        backend: The backend name recorded in events.
+        state: ``ready``, ``stopping``, ``closed`` or ``failed``.
+        active_executions: Executions that have not finished.
+        pending_late_cleanups: Background cleanups still running after a deadline.
+        unobserved_failures: Failed executions whose result was never awaited.
+        cleanup_failures: Recorded cleanup failures.
+    """
+
+    sandbox_id: str
+    backend: str
+    state: str
+    active_executions: int
+    pending_late_cleanups: int
+    unobserved_failures: int
+    cleanup_failures: int
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxDiagnostics:
+    """Runtime state of a :class:`~isolattice.Sandbox` owner, without workload data.
+
+    Attributes:
+        state: ``open``, ``closing``, ``closed`` or ``failed``.
+        backend: The backend class name.
+        version: The installed Isolattice version.
+        instances: Every instance the owner still tracks.
+    """
+
+    state: str
+    backend: str
+    version: str
+    instances: tuple[InstanceDiagnostics, ...]
+
+    @property
+    def healthy(self) -> bool:
+        """Whether no instance reports pending, unobserved or failed cleanup."""
+        return self.state in {"open", "closed"} and not any(
+            item.pending_late_cleanups
+            or item.unobserved_failures
+            or item.cleanup_failures
+            or item.state == "failed"
+            for item in self.instances
+        )

@@ -109,6 +109,34 @@ The stream receives all output, while `ExecutionResult.stdout` keeps only the fi
 `stdout_limit` bytes. If you never read the stream, a chatty workload stalls until its
 timeout.
 
+## Pause and resume
+
+On a backend that reports `Capability.PAUSE`, `pause()` freezes every process in the
+execution's boundary and `resume()` lets them continue. The Linux namespace backend
+uses `cgroup.freeze`; Podman and Docker use the engine's pause, which needs cgroup v2
+or a rootful engine. Other backends raise `SandboxCapabilityError`.
+
+```python
+import asyncio
+
+from isolattice import ExecutionHandle
+
+
+async def hold(handle: ExecutionHandle, seconds: float) -> None:
+    await handle.pause()
+    try:
+        await asyncio.sleep(seconds)
+    finally:
+        await handle.resume()
+```
+
+- The execution timeout keeps running while paused.
+- `checkpoint()` and `snapshot_container()` refuse a paused execution.
+- Cancelling, stopping or timing out a paused execution resumes it first, then
+  terminates and verifies the boundary as usual.
+- Pausing stops scheduling only. Open connections stay open, and peers outside the
+  boundary may time out while the workload is frozen.
+
 ## Concurrency
 
 An instance runs up to `max_concurrent_executions` (default 4) executions at once;

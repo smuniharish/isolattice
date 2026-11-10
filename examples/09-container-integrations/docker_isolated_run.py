@@ -38,13 +38,14 @@ async def main(host: str, image: str, executable: str | None, allow_rootful: boo
             await sandbox.create(
                 policy=SandboxPolicy(
                     workspace=True,
-                    required_capabilities=(Capability.WORKSPACE,),
+                    scratch_bytes=16 * 1024 * 1024,
+                    required_capabilities=(Capability.DISK_LIMIT,),
                 )
             )
         except SandboxCapabilityError:
-            print("Unsupported workspace: rejected")
+            print("Unenforceable workspace quota: rejected")
         else:
-            raise RuntimeError("an unimplemented Docker workspace was accepted")
+            raise RuntimeError("a workspace without a disk quota satisfied DISK_LIMIT")
         policy = SandboxPolicy(
             memory_bytes=64 * 1024 * 1024,
             process_limit=16,

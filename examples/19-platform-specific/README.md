@@ -14,7 +14,7 @@ backend:
 | Windows | `WindowsJobBackend` | [04 `windows_job_limits.py`](../04-resource-management/README.md), [07 `windows_job_capabilities.py`](../07-capabilities-and-backends/README.md), [08 `windows_restricted_token.py`](../08-native-backends/README.md) |
 | Windows | `WindowsAppContainerBackend` | [08 `windows_appcontainer.py`](../08-native-backends/README.md) |
 | Any host with Podman | `PodmanBackend` | [01](../01-getting-started/README.md), [02](../02-execution/README.md), [04](../04-resource-management/README.md), [06](../06-async-and-cancellation/README.md), [07](../07-capabilities-and-backends/README.md), [12](../12-snapshots/README.md), [13](../13-checkpoints/README.md), [18](../18-failure-scenarios/README.md) |
-| macOS | None | A macOS backend is proposed (Seatbelt evaluation only) |
+| macOS | `MacOSSeatbeltBackend` | [08 `macos_seatbelt.py`](../08-native-backends/README.md) |
 
 ## Prerequisites
 

@@ -17,7 +17,8 @@ guarantee just to make the error go away.
 | `only disabled networking is implemented` / `supports only network=NONE` | The policy asked for network access the backend cannot grant. | Keep `network=NetworkAccess.NONE`. |
 | `Job Objects cannot restrict networking` | `WindowsJobBackend` with `network=NONE`. | Set `network=NetworkAccess.ENABLED` to acknowledge it, or use `WindowsAppContainerBackend`. |
 | `Job Objects cannot make the filesystem read-only` | `WindowsJobBackend` with `read_only_root=True`. | Set `read_only_root=False` to acknowledge it, or use `WindowsAppContainerBackend`. |
-| `Pods always join the cluster network` | `KubernetesBackend` with `network=NONE`. | Set `network=NetworkAccess.ENABLED` and enforce a NetworkPolicy yourself. |
+| `Pods always join the cluster network` | Kubernetes restricted networking without a probe image. | Configure `network_probe_image` and an enforcing CNI in a dedicated namespace, or explicitly use `ENABLED`. |
+| `allow rules are additive` | A foreign NetworkPolicy selects the sandbox Pod. | Use a dedicated namespace and review all policies; do not bypass the startup probe. |
 | `snapshots and checkpoints require Sandbox(artifact_store=...)` | No artifact store. | Pass `LocalArtifactStore(path)` or `S3ArtifactStore(...)`. |
 | `snapshots require a policy with workspace=True` | Workspace snapshot without a workspace. | Set `workspace=True`. |
 
@@ -27,9 +28,9 @@ Other errors:
   `TerminationPolicy.cleanup_deadline`. The state is unknown. Keep the process
   alive so late cleanup can finish, watch the `LATE_CLEANUP_*` events, and
   investigate the engine. Raise `cleanup_deadline` only for slow engines.
-- `SandboxTimeoutError`: the execution exceeded its timeout and was
-  terminated. Raise `ExecutionRequest.timeout` if the workload is legitimately
-  slow.
+- `SandboxTimeoutError`: startup or execution exceeded its deadline and was
+  terminated. Startup uses `SandboxPolicy.startup_timeout`; the workload clock
+  (`ExecutionRequest.timeout` or `execution_timeout`) begins after backend launch.
 - `SandboxStateError: execution output already has a consumer`: call
   `handle.output()` only once.
 - `SandboxArtifactError`: the artifact is missing, already exists, is

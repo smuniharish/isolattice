@@ -109,6 +109,22 @@ def kubernetes_config() -> tuple[str, str, str, str, str | None]:
 
 
 @pytest.fixture
+def kubernetes_operator_config(
+    kubernetes_config: tuple[str, str, str, str, str | None],
+) -> tuple[str, str, str, str, str | None]:
+    """Kubeconfig and context bound only to deploy/kubernetes/operator-rbac.yaml."""
+    kubeconfig, context = _required("ISOLATTICE_TEST_KUBERNETES_OPERATOR", "KUBECONFIG", "CONTEXT")
+    _, _, namespace, image, executable = kubernetes_config
+    return kubeconfig, context, namespace, image, executable
+
+
+@pytest.fixture
+def kubernetes_multinode() -> bool:
+    """Whether the cluster must offer at least two schedulable nodes."""
+    return _flag("ISOLATTICE_TEST_KUBERNETES_MULTINODE")
+
+
+@pytest.fixture
 def s3_config() -> tuple[str, str, str, str]:
     """Explicit S3-compatible endpoint and existing bucket; tests use a unique key prefix."""
     endpoint, bucket, access_key_id, secret_access_key = _required(

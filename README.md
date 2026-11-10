@@ -21,8 +21,8 @@ at most 32 processes, a 30-second timeout. Isolattice asks the backend what it
 can actually enforce on this host, refuses the request if a required guarantee
 is missing, runs the workload, and verifies that its whole process tree is
 gone before reporting it stopped. The same typed API drives Podman, the Docker
-API, Kubernetes, Linux namespaces, Windows AppContainer and Windows Job
-Objects.
+API, Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and
+Windows Job Objects.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
@@ -71,24 +71,31 @@ guarantees each one does and doesn't give you.
 
 ## Highlights
 
-- **Async-only lifecycle.** Create, run, stream, cancel, stop and close are
-  `async`; a sandbox and its instances are async context managers that clean
-  up on errors and cancellation.
+- **Async-only lifecycle.** Create, run, stream, pause, resume, cancel, stop and
+  close are `async` (pause needs a freezer: Linux cgroups, or Podman or Docker on
+  cgroup v2 or rootful); a sandbox and its instances are async context
+  managers that clean up on errors and cancellation.
 - **Fail-closed policies.** Network access, root writability, memory, CPU,
   process count, scratch space, instance-wide budgets and timeouts are
   enforced or refused. Nothing is downgraded quietly.
+- **Kubernetes network policies.** Optional owned deny-all and CIDR/protocol/port
+  allowlists, with an in-Pod enforcement probe before workload release. The CNI
+  and cluster policy administration remain trusted.
 - **Capability discovery with evidence.** `Sandbox.discover()` reports each
   capability's state on the current host and why.
 - **Verified termination.** Graceful stop, forced kill, retries and a cleanup
   deadline; cleanup that outlives the deadline stays owned and is reported.
 - **Bounded output.** Streamed stdout and stderr with per-stream limits and
   truncation flags.
-- **Snapshots and checkpoints.** Workspace snapshots on every native backend
-  and Podman, whole-container snapshots, and CRIU checkpoints on rootful
-  Podman, stored with SHA-256 manifests verified on every read.
+- **Snapshots and checkpoints.** Workspace snapshots on Podman, Docker Engine and
+  every native backend except Windows Job Objects, whole-container snapshots on
+  Podman and Docker Engine, and CRIU checkpoints on rootful Podman, stored with SHA-256 manifests verified on every read. An optional
+  Ed25519 extra authenticates manifests against caller-configured trusted keys.
 - **Extensible through ABCs.** Bring your own `ArtifactStore`, `EventSink`,
   `CommandRunner` or `Backend`. A local store is built in and an S3 store is an
-  optional extra.
+  optional extra. The optional OpenTelemetry extra counts lifecycle event kinds.
+- **Remote service.** Serve any backend from another host with authenticated,
+  owner-scoped sessions, server-side leases and crash reconciliation.
 - **Small and typed.** The core has no runtime dependencies, ships type hints
   and supports Python 3.12 to 3.15.
 
@@ -98,19 +105,23 @@ guarantees each one does and doesn't give you.
 | --- | --- | --- |
 | `PodmanBackend` | One restricted container per execution; rootless by default | CI on Ubuntu: rootless, rootful runc with CRIU, and a remote engine over `ssh://`. Locally: Podman machine on Windows 11 |
 | `DockerBackend` | One restricted container per execution through the Docker Engine API | CI: Docker Engine on Ubuntu. Locally: Podman's Docker-compatible API |
-| `KubernetesBackend` | One owned Pod per execution in an explicit namespace; no network isolation | Single-node kind cluster, in CI and locally |
+| `KubernetesBackend` | One owned Pod per execution; optional owned NetworkPolicy and in-Pod enforcement probe | Single-node kind cluster, in CI and locally |
 | `LinuxNamespaceBackend` | User, PID, mount, network, IPC and UTS namespaces, delegated cgroup v2, seccomp and Landlock | CI on Ubuntu 24.04 and WSL 2, each with a delegated systemd scope |
+| `MacOSSeatbeltBackend` | One process under a deny-default Seatbelt profile; no network or process creation; runs as the calling user | CI on macOS 15 and 26, Apple silicon and Intel |
 | `WindowsAppContainerBackend` | Less-privileged AppContainer inside nested Job Objects; no network | CI on Windows Server, and Windows 11 |
 | `WindowsJobBackend` | Job Object containment and budgets. **Not a security boundary:** files, network and registry stay reachable | CI on Windows Server, and Windows 11 |
 
 **macOS** is a tested host: CI runs the full core suite on macOS 15 and 26 (Apple
-silicon and Intel). Workloads on a Mac run through a container backend, against
-a Podman machine or a remote engine. A native macOS sandbox backend (Seatbelt)
-is proposed and not implemented.
+silicon and Intel). Workloads on a Mac run natively under `MacOSSeatbeltBackend` or
+through a container backend, against a Podman machine or a remote engine.
 
-**Remote engines** are supported: a Podman `ssh://` connection, a remote Docker
-host or a kubeconfig context. The SSH path is live-tested in CI. A dedicated
-Isolattice remote service, with leases and failover, is proposed.
+**Remote execution** works two ways. A container backend can drive a remote
+engine: a Podman `ssh://` connection (live-tested in CI), a remote Docker host or a
+kubeconfig context. The optional `isolattice[remote]` service runs a
+`RemoteServer` next to any backend and serves token-authenticated `RemoteBackend`
+clients, with TLS beyond loopback, server-side leases, idempotent session creation
+and reconciliation of owned resources after a crash. Snapshots, checkpoints and
+pause are not carried over it.
 
 The [tested platforms](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/)
 page lists every CI job and what it verifies. The
@@ -122,6 +133,10 @@ page lists what each backend doesn't enforce.
 ```bash
 pip install isolattice           # core, no dependencies
 pip install "isolattice[s3]"     # adds S3ArtifactStore (aiobotocore)
+pip install "isolattice[otel]"   # OpenTelemetry lifecycle event metrics
+pip install "isolattice[fastapi]" # FastAPI example and in-process test client
+pip install "isolattice[signing]" # Optional Ed25519 artifact signing
+pip install "isolattice[remote]"  # RemoteServer and RemoteBackend (aiohttp)
 ```
 
 Container backends need their engine client: `podman`, a Docker API endpoint,

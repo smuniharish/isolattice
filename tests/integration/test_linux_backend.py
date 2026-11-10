@@ -31,9 +31,11 @@ from isolattice import (
     Sandbox,
     SandboxCapabilityError,
     SandboxExecutionError,
+    SandboxInstance,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
+    TerminationReport,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux")
@@ -72,6 +74,42 @@ def owned_children(cgroup_root: str) -> list[str]:
     return [entry.name for entry in subgroups(cgroup_root)]
 
 
+async def pause_resume_and_cancel_paused(instance: SandboxInstance) -> TerminationReport | None:
+    """Prove no progress while paused, progress after resume, and cleanup while paused."""
+    handle = await instance.start(
+        ExecutionRequest(
+            argv=("/bin/sh", "-c", "i=0; while :; do i=$((i+1)); echo $i; sleep 0.1; done")
+        )
+    )
+    lines: list[bytes] = []
+    progress = asyncio.Condition()
+
+    async def collect() -> None:
+        async for chunk in handle.output():
+            async with progress:
+                lines.extend(chunk.data.splitlines())
+                progress.notify_all()
+
+    reader = asyncio.create_task(collect())
+    try:
+        async with asyncio.timeout(60), progress:
+            await progress.wait_for(lambda: len(lines) >= 5)
+        await handle.pause()
+        assert handle.paused
+        await asyncio.sleep(0.5)
+        frozen = len(lines)
+        await asyncio.sleep(1.5)
+        assert len(lines) == frozen, "the workload progressed while paused"
+        await handle.resume()
+        async with asyncio.timeout(30), progress:
+            await progress.wait_for(lambda: len(lines) >= frozen + 5)
+        await handle.pause()
+        return await handle.cancel()
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
+
 @pytest.fixture
 def backend(linux_cgroup_root: str, tmp_path: Path) -> LinuxNamespaceBackend:
     state = tmp_path / "state"
@@ -96,6 +134,7 @@ def test_discovery_reports_enforced_capabilities(backend: LinuxNamespaceBackend)
         Capability.DISK_LIMIT,
         Capability.WORKSPACE,
         Capability.SNAPSHOTS,
+        Capability.PAUSE,
     ):
         assert report.capabilities[capability].state is CapabilityState.SUPPORTED, capability
     assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.UNSUPPORTED
@@ -364,6 +403,21 @@ def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend)
                 assert any("cgroup.kill" in note for note in killed.notes), killed.notes
                 await output.aclose()
             assert owned_children(backend._cgroup_root.as_posix()) == []
+
+    asyncio.run(check())
+
+
+def test_cgroup_freeze_pauses_and_termination_thaws(backend: LinuxNamespaceBackend) -> None:
+    async def check() -> None:
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy(execution_timeout=120)) as instance,
+        ):
+            report = await pause_resume_and_cancel_paused(instance)
+        assert report is not None
+        assert report.state == "terminated"
+        assert report.resources_released
+        assert owned_children(backend._cgroup_root.as_posix()) == []
 
     asyncio.run(check())
 

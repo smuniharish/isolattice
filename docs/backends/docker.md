@@ -3,15 +3,17 @@
 `DockerBackend` runs each execution in its own hardened container through the Docker
 CLI and one explicit Docker Engine API endpoint. It applies per-execution memory, CPU
 and process limits and a size-capped `/tmp`, and verifies them from inside the
-container before the workload starts. It has no workspaces, snapshots, checkpoints or
-instance budgets.
+container before the workload starts. On a native Docker Engine it also provides a
+persistent `/workspace` volume, an opt-in writable root, and workspace and
+root-filesystem snapshots. It has no checkpoints or instance budgets.
 
 !!! warning "Shared host kernel"
     Containers share the host kernel; kernel or engine exploits are out of scope,
     and the engine, image and host are trusted. Status: implemented; verified live
-    against Podman's Docker-compatible API (reported as "Docker API via Podman")
-    and Docker Engine 29.9.3 running in `docker:dind`, but not on a native Docker
-    host.
+    in CI against the GitHub Ubuntu runner's rootful Docker Engine and locally
+    against rootful Docker Engine 29.1.3 (cgroup v2) in WSL. Plain executions were
+    also verified against Podman's Docker-compatible API, which refuses
+    workspaces, writable roots and snapshots.
 
 ## Requirements
 
@@ -31,6 +33,7 @@ instance budgets.
 | `executable` | `None` | Path to `docker`; `None` searches `PATH` |
 | `command_timeout` | `15.0` | Seconds allowed for each control command |
 | `allow_rootful` | `False` | Accept a rootful engine; otherwise rootful engines are refused |
+| `transfer_timeout` | `300.0` | Seconds allowed for each workspace or snapshot transfer |
 | `runner` | `None` | [`CommandRunner`](../guides/custom-integrations.md#custom-command-runner) that starts CLI processes |
 
 `DOCKER_HOST` and CLI contexts are never consulted, and a missing endpoint never falls
@@ -70,9 +73,36 @@ set. A shell prelude then reads capabilities,
 `NoNewPrivs`, seccomp mode, UID, cgroup limits and the `/tmp` size from inside the
 container before executing argv. Any mismatch fails closed and removes the container.
 
-`prepare` rejects `network` other than `NONE`, `read_only_root=False`,
-`workspace=True` and `instance_budget`, and rejects `scratch_inodes` when the endpoint
-is Podman's Docker-compatible API, which cannot apply `nr_inodes`.
+`prepare` rejects `network` other than `NONE` and `instance_budget`. It rejects
+requiring `DISK_LIMIT` together with `workspace=True` or `read_only_root=False`,
+because neither the volume nor the writable layer has a quota. On Podman's
+Docker-compatible API it also rejects `workspace=True`, `read_only_root=False` and
+`scratch_inodes`, which cannot be verified there.
+
+## Workspaces and snapshots
+
+With `workspace=True`, `prepare` creates one local volume named
+`isolattice-<sandbox>-workspace` and labelled `io.isolattice.sandbox`. Every execution
+mounts it at `/workspace` with `volume-nocopy`, and inspection must show exactly that
+volume, read-write, from the `local` driver. The volume root is made owned by UID
+65534 through a never-started helper container, and its ownership is read back before
+the instance is returned.
+
+`instance.snapshot(key)` and `Sandbox.create(workspace_snapshot=key)` stream the
+volume through `docker cp` and a never-started helper container. The helper has no
+network, no capabilities, `no-new-privileges` and UID 65534, and it is removed
+after every transfer. Imported archives must pass Isolattice's workspace validation.
+Every member is then re-owned by UID 65534 with set-ID and sticky bits cleared, and
+special files, absolute names and traversing names are rejected.
+
+`handle.snapshot_container(key)` pauses the running container, verifies that it is
+paused, writes `docker export` and resumes it. `Sandbox.create(container_snapshot=key)`
+imports the validated archive with `docker import` as an image labelled with the new
+sandbox, and runs every execution from it. Closing the instance removes the helper,
+the volume and the imported image, and verifies that each is gone.
+
+Snapshots are cold filesystem state, never process memory. A root snapshot excludes
+`/workspace` and `/tmp`, and Docker artifacts restore only into `DockerBackend`.
 
 ## Capabilities
 
@@ -86,18 +116,24 @@ is Podman's Docker-compatible API, which cannot apply `nr_inodes`.
 | `VERIFIED_TERMINATION` | LIMITED | Engine-reported state and owned container removal |
 | `ENVIRONMENT_ISOLATION` | LIMITED | The Docker API cannot unset the image environment |
 | `DISK_LIMIT` | LIMITED | `/tmp` is capped; other engine tmpfs mounts are bounded only by memory |
-| `WORKSPACE`, `SNAPSHOTS`, `CHECKPOINTS` | UNSUPPORTED | Not implemented for Docker |
+| `WORKSPACE` | SUPPORTED on Docker Engine | Owned local volume verified in each container; UNSUPPORTED on Podman's Docker-compatible API |
+| `SNAPSHOTS` | SUPPORTED with a qualified freezer | Workspace export and import plus paused root exports; LIMITED rootless on cgroup v1 (no root snapshots); UNSUPPORTED on Podman's Docker-compatible API |
+| `CHECKPOINTS` | UNSUPPORTED | Not implemented for Docker |
+| `PAUSE` | SUPPORTED on cgroup v2 or rootful | `docker pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
 | `INSTANCE_LIMITS` | UNSUPPORTED | No aggregate cgroup shared by several containers |
 
 ## Limitations
 
-- Each execution is a separate container; nothing persists between executions.
+- Each execution is a separate container. Only `/workspace` persists between
+  executions; a root snapshot captures the snapshotted execution's layer only.
+- Workspace volumes and writable layers have no disk quota.
 - The image environment (including `PATH`) is retained. Still use absolute `argv[0]`.
 - The engine, image, host kernel and endpoint are trusted. Never pass the API socket
   into workloads.
 - Environment values and command arguments are visible to the engine owner.
 - Only containers carrying both `io.isolattice.sandbox` and `io.isolattice.execution`
-  labels are stopped and removed.
+  labels, and volumes and images carrying the `io.isolattice.sandbox` label, are
+  removed.
 
 ## Live testing
 
@@ -113,9 +149,10 @@ $env:ISOLATTICE_TEST_DOCKER_IMAGE = "docker.io/library/alpine:3.22"
 uv run pytest -m docker
 ```
 
-The suite and the
-[example](https://github.com/smuniharish/isolattice/blob/main/examples/09-container-integrations/docker_isolated_run.py)
-passed against Podman Desktop's Docker-compatible API.
+The suite runs the
+[isolated run](https://github.com/smuniharish/isolattice/blob/main/examples/09-container-integrations/docker_isolated_run.py)
+and [snapshot](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/docker_snapshots.py)
+examples. CI fails if any labelled container, volume or image remains afterwards.
 
 ## Related
 

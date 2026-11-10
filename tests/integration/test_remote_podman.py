@@ -1,0 +1,238 @@
+"""Opt-in remote execution over a real Podman engine; a skip is not evidence.
+
+The server runs Podman sandboxes; the client reaches it over loopback. The crash
+test kills a server process outright and checks that a restarted server finds and
+removes the orphaned container by its ownership label.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+# BSD jobs collect this module with aiohttp from OS packages, which can predate the floor.
+pytest.importorskip("aiohttp", minversion="3.14.5")
+
+import asyncio
+import os
+import sqlite3
+import sys
+import uuid
+from typing import TYPE_CHECKING, Any, override
+
+import aiohttp
+
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxPolicy,
+    SandboxTimeoutError,
+    TerminationPolicy,
+)
+from isolattice.remote import RemoteBackend, RemoteEndpoint, RemoteServer, TokenAuthenticator, _wire
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from isolattice.backend import BackendSession
+
+pytestmark = pytest.mark.podman
+
+TOKEN = "remote-podman-" + "t" * 32
+TERMINATION = TerminationPolicy(
+    graceful_timeout=0.2, force_timeout=4, verification_interval=0.1, retry_delay=0.1
+)
+SERVER = """
+import asyncio, sys
+from isolattice import PodmanBackend, TerminationPolicy
+from isolattice.remote import RemoteServer, TokenAuthenticator
+
+async def main() -> None:
+    connection, image, journal, token = sys.argv[1:5]
+    server = RemoteServer(
+        PodmanBackend(connection=connection, image=image),
+        TokenAuthenticator({token: "tester"}),
+        journal=journal,
+        lease_seconds=3600,
+    )
+    async with server:
+        print(server.url, flush=True)
+        await asyncio.Event().wait()
+
+asyncio.run(main())
+"""
+
+
+class RecordingPodman(PodmanBackend):
+    """Records the server-side sandbox IDs so the test can inspect the engine."""
+
+    def __init__(self, connection: str, image: str) -> None:
+        super().__init__(connection=connection, image=image)
+        self.prepared: list[str] = []
+
+    @override
+    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+        self.prepared.append(sandbox_id)
+        return await super().prepare(policy, sandbox_id)
+
+
+async def owned_containers(connection: str, sandbox_id: str) -> list[str]:
+    process = await asyncio.create_subprocess_exec(
+        "podman", "--connection", connection, "ps", "--all", "--quiet",
+        "--filter", f"label=io.isolattice.sandbox={sandbox_id}",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    stdout, stderr = await process.communicate()
+    assert process.returncode == 0, stderr
+    return stdout.decode().split()
+
+
+async def call(url: str, method: str, path: str, body: object = None) -> Any:
+    async with (
+        aiohttp.ClientSession() as http,
+        http.request(
+            method, url + path, json=body, headers={"Authorization": f"Bearer {TOKEN}"}
+        ) as response,
+    ):
+        payload = await response.json()
+        assert response.status == 200, payload
+        return payload
+
+
+def sh(script: str, **options: Any) -> ExecutionRequest:
+    return ExecutionRequest(argv=("/bin/sh", "-c", script), **options)
+
+
+def test_remote_podman_execution_streams_and_releases_containers(
+    podman_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_config
+
+    async def check() -> None:
+        backend = RecordingPodman(connection, image)
+        server = RemoteServer(
+            backend,
+            TokenAuthenticator({TOKEN: "tester"}),
+            journal=tmp_path / "journal.sqlite3",
+        )
+        async with server:
+            remote = RemoteBackend([RemoteEndpoint(server.url, TOKEN)])
+            policy = SandboxPolicy(execution_timeout=60, termination=TERMINATION)
+            async with Sandbox(backend=remote) as sandbox:
+                async with await sandbox.create(policy=policy) as instance:
+                    result = await instance.run(
+                        sh(
+                            'IFS= read -r line; printf "IN=%s\\n" "$line"; '
+                            "head -c 300000 /dev/zero | tr '\\0' x; echo err >&2; exit 9",
+                            stdin=b"over the wire\n",
+                        )
+                    )
+                    assert result.exit_code == 9
+                    assert result.stdout.startswith(b"IN=over the wire\n")
+                    assert result.stdout.count(b"x") == 300000
+                    assert result.stderr == b"err\n"
+                    assert result.termination.resources_released
+                    with pytest.raises(SandboxTimeoutError):
+                        await instance.run(sh("sleep 600", timeout=2.0))
+                    [sandbox_id] = backend.prepared
+                assert await owned_containers(connection, sandbox_id) == []
+            health = await call(server.url, "GET", "/v1/health")
+            assert (health["sessions"], health["unreconciled"]) == (0, 0)
+
+    asyncio.run(check())
+
+
+def test_lease_expiry_removes_an_abandoned_session(
+    podman_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_config
+
+    async def check() -> None:
+        server = RemoteServer(
+            PodmanBackend(connection=connection, image=image),
+            TokenAuthenticator({TOKEN: "tester"}),
+            journal=tmp_path / "journal.sqlite3",
+            lease_seconds=3,
+            termination=TERMINATION,
+        )
+        async with server:
+            sandbox_id = await abandon_running_session(server.url)
+            assert len(await owned_containers(connection, sandbox_id)) == 1
+            for _ in range(300):
+                if not await owned_containers(connection, sandbox_id):
+                    break
+                await asyncio.sleep(0.2)
+            assert await owned_containers(connection, sandbox_id) == []
+            assert server.unreconciled == {}
+
+    asyncio.run(check())
+
+
+async def abandon_running_session(url: str) -> str:
+    """Create a session running ``sleep`` and never heartbeat or close it."""
+    async with (
+        aiohttp.ClientSession() as http,
+        http.post(
+            url + "/v1/sessions",
+            json={"policy": _wire.encode_policy(SandboxPolicy(termination=TERMINATION))},
+            headers={"Authorization": f"Bearer {TOKEN}", "Idempotency-Key": uuid.uuid4().hex},
+        ) as response,
+    ):
+        session = await response.json()
+        assert response.status == 200, session
+    base = f"/v1/sessions/{session['session']}/executions"
+    execution = uuid.uuid4().hex
+    await call(
+        url,
+        "POST",
+        base,
+        {"execution": execution, "request": _wire.encode_request(sh("sleep 600"))},
+    )
+    await call(url, "POST", f"{base}/{execution}/start")
+    return session["session"]
+
+
+def test_restarted_server_reconciles_containers_of_a_killed_server(
+    podman_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_config
+    journal = tmp_path / "journal.sqlite3"
+
+    async def check() -> None:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", SERVER, connection, image, str(journal), TOKEN,
+            stdout=asyncio.subprocess.PIPE, env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )  # fmt: skip
+        try:
+            assert process.stdout is not None
+            async with asyncio.timeout(60):
+                url = (await process.stdout.readline()).decode().strip()
+            assert url.startswith("http://127.0.0.1:"), url
+            sandbox_id = await abandon_running_session(url)
+            assert len(await owned_containers(connection, sandbox_id)) == 1
+        finally:
+            process.kill()
+            await process.wait()
+        # The killed server could not clean up, so the container is orphaned.
+        assert len(await owned_containers(connection, sandbox_id)) == 1
+        server = RemoteServer(
+            PodmanBackend(connection=connection, image=image),
+            TokenAuthenticator({TOKEN: "tester"}),
+            journal=journal,
+            termination=TERMINATION,
+        )
+        async with server:
+            assert server.unreconciled == {}
+            assert await owned_containers(connection, sandbox_id) == []
+        reopened = await asyncio.to_thread(_session_states, journal)
+        assert reopened[sandbox_id] == "closed"
+
+    asyncio.run(check())
+
+
+def _session_states(journal: Path) -> dict[str, str]:
+    connection = sqlite3.connect(journal)
+    try:
+        return dict(connection.execute("SELECT id, state FROM sessions").fetchall())
+    finally:
+        connection.close()

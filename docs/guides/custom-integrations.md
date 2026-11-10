@@ -106,10 +106,10 @@ the probe artifact under a prefix your bucket policy allows.
 
 ### Built-in stores
 
-- `LocalArtifactStore(root)` stores files below a directory. It hard-links the staged
-  archive when the store root and the staging directory share a filesystem.
-- `S3ArtifactStore` stores objects in one bucket using conditional writes, so a key
-  is never overwritten. See [S3 client options](#s3-client-options).
+- `LocalArtifactStore(root)` copies each archive into its own file below a trusted
+  directory before publishing it.
+- `S3ArtifactStore` stores objects in one bucket using conditional writes and deletes.
+  See [S3 client options](#s3-client-options).
 
 ## Custom event sink
 
@@ -220,8 +220,7 @@ Choose a directory that is:
 
 - **Private to the service.** Staged checkpoints hold workload memory.
 - **Large enough** for the biggest archive (up to 16 GiB).
-- **On the same filesystem as a `LocalArtifactStore` root**, so publishing is a link
-  instead of a copy.
+- **Separate from untrusted writers**, including any shared parent directories.
 
 ## S3 client options
 
@@ -257,10 +256,16 @@ store = S3ArtifactStore(
   `repr`. Without it, the botocore default chain (environment, profile, instance role)
   applies.
 - `part_size` is the multipart upload size, at least 5 MiB.
-- The bucket must support conditional writes (`If-None-Match: *`) so that a key is
-  never overwritten.
+- `cleanup_timeout` bounds rollback and archive deletion cleanup, defaulting to
+  30 seconds; uncertain outcomes require reconciliation.
+- The endpoint must enforce conditional writes (`If-None-Match: *`) and conditional
+  deletes (`If-Match` with an ETag). Servers that silently ignore these headers
+  cannot preserve the store contract.
 
-Run `check_artifact_store()` against the configured bucket before relying on it.
+Run `check_artifact_store()` against the configured bucket and independently verify
+that a stale ETag is rejected by the endpoint. The conformance check alone does not
+prove that a server enforces conditional deletion. See the [storage API](../api/storage.md)
+for uncertainty and cleanup handling.
 
 ## Related pages
 

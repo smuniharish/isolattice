@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import re
 import shutil
+import tarfile
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NoReturn, override
 
-from .._async import raise_combined, settle
+from .._async import raise_combined, raise_with_cleanup, settle
 from ..backend import Backend, BackendSession, Boundary
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
+    SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxError,
     SandboxExecutionError,
     TerminationVerificationError,
 )
@@ -35,10 +40,19 @@ from ..models import (
 )
 from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
 from . import _bootstrap
-from ._cli import CommandError, json_object, mapping, reap_client, run_command, string_list
+from ._cli import (
+    CommandError,
+    json_object,
+    mapping,
+    reap_client,
+    reconcilable_id,
+    run_command,
+    string_list,
+    transfer_command,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
 _PRODUCT = "Docker"
 _ID = re.compile(r"[0-9a-f]{64}\Z")
@@ -50,6 +64,10 @@ _NO_NEW_PRIVILEGES = frozenset({"no-new-privileges", "no-new-privileges:true"})
 _PODMAN_MARKER = "container=podman"
 _EXIT_SETTLE_SECONDS = 5.0
 _EXIT_SETTLE_INTERVAL = 0.05
+_WORKSPACE = "/workspace"
+# Execution-label value of the never-started container that moves workspace archives.
+_TRANSFER = "workspace"
+_MAX_TRANSFER_BYTES = 16 * 1024**3
 
 
 _DEFAULT_RUNNER = SubprocessRunner()
@@ -66,6 +84,7 @@ class _Engine:
     cgroup_v2: bool
     server: str
     runner: CommandRunner = _DEFAULT_RUNNER
+    transfer_timeout: float = 300.0
 
     def command(self, *args: str) -> tuple[str, ...]:
         return (self.executable, f"--host={self.host}", *args)
@@ -76,15 +95,21 @@ class _Engine:
 
 
 async def _invoke(
-    engine: _Engine, operation: str, *args: str, accepted: tuple[int, ...] = (0,)
+    engine: _Engine,
+    operation: str,
+    *args: str,
+    accepted: tuple[int, ...] = (0,),
+    stdin: bytes | None = None,
+    timeout: float | None = None,  # noqa: ASYNC109 - bounds a client command
 ) -> tuple[bytes, int]:
     result = await run_command(
         engine.runner,
         engine.command(*args),
         product=_PRODUCT,
         operation=operation,
-        timeout=engine.command_timeout,
+        timeout=engine.command_timeout if timeout is None else timeout,
         accepted=accepted,
+        stdin=stdin,
     )
     return result.stdout, result.returncode
 
@@ -145,6 +170,60 @@ class _Limits:
         )
 
 
+def _can_pause(engine: _Engine) -> bool:
+    # Rootless engines can freeze a container only through the cgroup v2 freezer.
+    return engine.cgroup_v2 or not engine.rootless
+
+
+def _pause_evidence(available: bool, engine: _Engine | None) -> CapabilityEvidence:
+    if not available or engine is None:
+        return CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "engine identity has not been established"
+        )
+    if not _can_pause(engine):
+        return CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "a rootless engine needs cgroup v2 to freeze a container"
+        )
+    return CapabilityEvidence(
+        CapabilityState.SUPPORTED,
+        "the container cgroup is frozen and the paused state is inspected; a paused "
+        "container is resumed before termination",
+    )
+
+
+def _workspace_evidence(
+    available: bool, engine: _Engine | None, *, snapshots: bool
+) -> CapabilityEvidence:
+    unsupported = CapabilityState.UNSUPPORTED
+    if not available or engine is None:
+        return CapabilityEvidence(unsupported, "engine identity has not been established")
+    if engine.podman:
+        return CapabilityEvidence(
+            unsupported,
+            "not qualified on Podman's Docker-compatible API; use the native Podman backend",
+        )
+    if not snapshots:
+        return CapabilityEvidence(
+            CapabilityState.SUPPORTED,
+            f"owned local volume mounted at {_WORKSPACE} without image copy-up, owned by "
+            "the workload UID and removed when the instance closes",
+        )
+    workspace = (
+        "cold workspace export and import through a never-started owned helper "
+        "container, with imported ownership and modes normalized"
+    )
+    if not _can_pause(engine):
+        return CapabilityEvidence(
+            CapabilityState.LIMITED,
+            f"{workspace}; root-filesystem snapshots need the cgroup freezer, which a "
+            "rootless engine has only with cgroup v2",
+        )
+    return CapabilityEvidence(
+        CapabilityState.SUPPORTED,
+        f"{workspace}, and pause-consistent root-filesystem exports restored as owned images",
+    )
+
+
 def _report(
     available: bool, error: str | None = None, *, engine: _Engine | None = None
 ) -> BackendReport:
@@ -154,11 +233,16 @@ def _report(
     capabilities = {
         Capability.FILESYSTEM_ISOLATION: CapabilityEvidence(
             limited,
-            "read-only image root without bind mounts or volumes; engines may add writable "
-            "tmpfs mounts such as /dev/shm (and /tmp and /var/tmp on Podman)",
+            "read-only image root (unless a writable root is requested) without bind mounts "
+            "or volumes other than the owned workspace; engines may add writable tmpfs "
+            "mounts such as /dev/shm (and /tmp and /var/tmp on Podman)",
         ),
         Capability.NETWORK_ISOLATION: CapabilityEvidence(
             limited, "engine network mode none; only a loopback interface is created"
+        ),
+        Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "network mode none has no egress filtering; an allowlist cannot be enforced",
         ),
         Capability.PROCESS_ISOLATION: CapabilityEvidence(
             limited,
@@ -177,7 +261,7 @@ def _report(
             limited if cgroup else unsupported,
             "per-execution cgroup v2 limits verified from inside the workload cgroup",
         ),
-        Capability.SNAPSHOTS: CapabilityEvidence(unsupported, "not implemented for Docker"),
+        Capability.SNAPSHOTS: _workspace_evidence(available, engine, snapshots=True),
         Capability.CHECKPOINTS: CapabilityEvidence(unsupported, "not implemented for Docker"),
         Capability.INSTANCE_LIMITS: CapabilityEvidence(
             unsupported, "Docker has no aggregate cgroup shared by several containers"
@@ -187,7 +271,8 @@ def _report(
             "size-capped tmpfs at /tmp is inspected, but engines may add other writable "
             "tmpfs mounts that only the memory limit bounds",
         ),
-        Capability.WORKSPACE: CapabilityEvidence(unsupported, "not implemented for Docker"),
+        Capability.WORKSPACE: _workspace_evidence(available, engine, snapshots=False),
+        Capability.PAUSE: _pause_evidence(available, engine),
     }
     for capability, detail in (
         (Capability.MEMORY_LIMIT, "cgroup memory.max with swap disabled"),
@@ -206,7 +291,8 @@ def _report(
         capabilities=capabilities,
         limitations=(
             "Containers share the host kernel; kernel or engine exploits are out of scope.",
-            "Each execution uses a separate container; nothing persists between executions.",
+            "Each execution uses a separate container; only the owned workspace volume "
+            "persists between executions.",
             "The engine, image, host kernel and configured endpoint are trusted.",
             "The image must provide a POSIX /bin/sh for the verifying prelude.",
             "Environment values and command arguments are visible to the engine owner.",
@@ -245,6 +331,118 @@ def _environment_file(environment: Mapping[str, str]) -> Path | None:
     return path
 
 
+def _root_entry() -> tarfile.TarInfo:
+    root = tarfile.TarInfo("workspace")
+    root.type = tarfile.DIRTYPE
+    root.mode = 0o755
+    root.uid = root.gid = _USER
+    root.mtime = int(time.time())
+    return root
+
+
+def _seed_archive() -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:", format=tarfile.PAX_FORMAT) as bundle:
+        bundle.addfile(_root_entry())
+    return buffer.getvalue()
+
+
+def _workspace_owner(archive: bytes) -> tuple[int, int] | None:
+    """Return the owner of the exported workspace root, or ``None`` if it is not first."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
+            member = bundle.next()
+    except tarfile.TarError as error:
+        raise SandboxBackendError("Docker returned an invalid workspace archive") from error
+    if member is None or member.name != "workspace" or not member.isdir():
+        return None
+    return member.uid, member.gid
+
+
+def _confined(name: str) -> bool:
+    path = PurePosixPath(name)
+    return not (path.is_absolute() or ".." in path.parts or "\\" in name)
+
+
+def _prefix_workspace(source: Path, destination: Path) -> None:
+    """Rewrite a validated workspace archive for extraction at the container root.
+
+    Every member is owned by the workload user without set-ID or sticky bits, and
+    PAX headers are dropped so a stale ``path`` header cannot override the new name.
+    """
+    try:
+        with (
+            tarfile.open(source, mode="r:") as original,
+            tarfile.open(destination, mode="x:", format=tarfile.PAX_FORMAT) as staged,
+        ):
+            staged.addfile(_root_entry())
+            for member in original:
+                name = PurePosixPath(member.name).as_posix()
+                if name == ".":
+                    continue
+                if not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
+                    raise SandboxArtifactError(
+                        f"workspace archive member {member.name!r} is a special file"
+                    )
+                if not _confined(member.name) or (
+                    member.islnk() and not _confined(member.linkname)
+                ):
+                    raise SandboxArtifactError(
+                        f"workspace archive member {member.name!r} is absolute or traversing"
+                    )
+                linkname = member.linkname
+                if member.islnk():
+                    linkname = f"workspace/{PurePosixPath(linkname).as_posix()}"
+                entry = member.replace(
+                    name=f"workspace/{name}",
+                    linkname=linkname,
+                    uid=_USER,
+                    gid=_USER,
+                    uname="",
+                    gname="",
+                    mode=member.mode & 0o777,
+                    deep=False,
+                )
+                entry.pax_headers = {}
+                staged.addfile(entry, original.extractfile(member) if member.isreg() else None)
+    except (tarfile.TarError, OSError) as error:
+        raise SandboxBackendError("could not stage the workspace archive for Docker") from error
+
+
+def _strip_workspace(exported: Path, destination: Path) -> None:
+    """Rewrite ``docker cp`` output so member names are relative to the workspace."""
+    try:
+        with (
+            tarfile.open(exported, mode="r:") as original,
+            tarfile.open(destination, mode="x:", format=tarfile.PAX_FORMAT) as archive,
+        ):
+            for member in original:
+                parts = PurePosixPath(member.name).parts
+                if not parts or parts[0] != "workspace" or not _confined(member.name):
+                    raise SandboxBackendError("Docker exported a member outside the workspace")
+                if len(parts) == 1:
+                    continue
+                linkname = member.linkname
+                if member.islnk():
+                    link = PurePosixPath(linkname).parts
+                    if len(link) < 2 or link[0] != "workspace" or not _confined(linkname):
+                        raise SandboxBackendError(
+                            "Docker exported a hard link outside the workspace"
+                        )
+                    linkname = PurePosixPath(*link[1:]).as_posix()
+                entry = member.replace(
+                    name=PurePosixPath(*parts[1:]).as_posix(),
+                    linkname=linkname,
+                    uname="",
+                    gname="",
+                    deep=False,
+                )
+                entry.pax_headers = {}
+                archive.addfile(entry, original.extractfile(member) if member.isreg() else None)
+    except (tarfile.TarError, OSError) as error:
+        raise SandboxBackendError("Docker returned an invalid workspace archive") from error
+
+
 class DockerBackend(Backend):
     """Use one explicit Docker API endpoint; rootful engines require explicit opt-in.
 
@@ -262,6 +460,7 @@ class DockerBackend(Backend):
         command_timeout: float = 15.0,
         allow_rootful: bool = False,
         runner: CommandRunner | None = None,
+        transfer_timeout: float = 300.0,
     ) -> None:
         for name, value in (("host", host), ("image", image)):
             if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
@@ -269,12 +468,14 @@ class DockerBackend(Backend):
         if executable is not None and (not isinstance(executable, str) or not executable):
             raise ValueError("executable must be a nonempty path or command")
         _positive_number(command_timeout, "command_timeout")
+        _positive_number(transfer_timeout, "transfer_timeout")
         if type(allow_rootful) is not bool:
             raise TypeError("allow_rootful must be a bool")
         self._host = host
         self._image = image
         self._executable = executable
         self._command_timeout = command_timeout
+        self._transfer_timeout = transfer_timeout
         self._allow_rootful = allow_rootful
         if runner is not None and not isinstance(runner, CommandRunner):
             raise TypeError("runner must be a CommandRunner")
@@ -345,6 +546,7 @@ class DockerBackend(Backend):
             info.get("CgroupVersion") == "2",
             identity,
             self._runner,
+            self._transfer_timeout,
         )
 
     @override
@@ -359,10 +561,13 @@ class DockerBackend(Backend):
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
         if policy.network is not NetworkAccess.NONE:
             raise SandboxCapabilityError("only disabled networking is implemented")
-        if not policy.read_only_root:
-            raise SandboxCapabilityError("a writable container root is not implemented")
-        if policy.workspace:
-            raise SandboxCapabilityError("Docker workspaces are not implemented")
+        if Capability.DISK_LIMIT in policy.required_capabilities and (
+            policy.workspace or not policy.read_only_root
+        ):
+            raise SandboxCapabilityError(
+                "DISK_LIMIT cannot be required with a workspace or a writable root: Docker "
+                "volumes and container layers have no quota"
+            )
         if policy.instance_budget is not None:
             raise SandboxCapabilityError("Docker instance budgets are not implemented")
         limits = _Limits.from_policy(policy)
@@ -391,7 +596,86 @@ class DockerBackend(Backend):
             raise SandboxCapabilityError(
                 "Podman's Docker-compatible API cannot cap the scratch tmpfs inode count"
             )
-        return _DockerSession(engine, limits, policy.scratch_bytes, policy.scratch_inodes)
+        session = _DockerSession(
+            engine,
+            limits,
+            policy.scratch_bytes,
+            policy.scratch_inodes,
+            sandbox_id=reconcilable_id(sandbox_id),
+            read_only_root=policy.read_only_root,
+        )
+        if (policy.workspace or not policy.read_only_root) and engine.podman:
+            raise SandboxCapabilityError(_workspace_evidence(True, engine, snapshots=False).detail)
+        if policy.workspace:
+            try:
+                await session._allocate_workspace()
+            except BaseException as error:
+                cleanup = await settle(asyncio.create_task(session.close()))
+                raise_with_cleanup(
+                    "Docker workspace allocation and cleanup failed",
+                    error,
+                    cleanup.interrupted,
+                    cleanup.error,
+                )
+        return session
+
+    @override
+    async def reconcile(
+        self, sandbox_id: str, policy: TerminationPolicy
+    ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconcilable_id(sandbox_id)
+        engine = await self._probe()
+        session = _DockerSession(engine, _Limits(), None, sandbox_id=sandbox_id)
+        session._volume = f"isolattice-{sandbox_id}-workspace"
+        session._import_attempted = True
+        found: set[str] = set()
+        for selector in (f"label={_OWNER_LABEL}={sandbox_id}", f"name=^/?isolattice-{sandbox_id}-"):
+            stdout, _ = await _invoke(
+                engine,
+                "owned container listing",
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                selector,
+                "--format",
+                "{{.ID}}",
+            )
+            found.update(
+                _identifier(line, "owned container listing")
+                for line in stdout.decode("ascii", "replace").split()
+            )
+        reports: list[TerminationReport] = []
+        failures: list[BaseException] = []
+        for identifier in sorted(found):
+            try:
+                stdout, _ = await _invoke(
+                    engine, "container reconciliation", "container", "inspect",
+                    "--format", "{{json .}}", identifier,
+                )  # fmt: skip
+                data = json_object(stdout, _PRODUCT, "container reconciliation")
+                config = mapping(data.get("Config"), _PRODUCT, "container config")
+                labels = mapping(config.get("Labels"), _PRODUCT, "container labels")
+                execution = labels.get(_EXECUTION_LABEL)
+                name = str(data.get("Name", "")).removeprefix("/")
+                if (
+                    labels.get(_OWNER_LABEL) != sandbox_id
+                    or not isinstance(execution, str)
+                    or name != f"isolattice-{sandbox_id}-{execution}"
+                ):
+                    raise SandboxBackendError(
+                        f"cannot prove ownership of container {identifier[:12]} by identity"
+                    )
+                boundary = Boundary(identifier, name, sandbox_id, execution, start_requested=True)
+                reports.append(await session.terminate(boundary, policy, asyncio.Event()))
+            except BaseException as error:
+                failures.append(error)
+        try:
+            await session.close()
+        except BaseException as error:
+            failures.append(error)
+        raise_combined("Docker reconciliation failed", *failures)
+        return tuple(reports)
 
 
 class _DockerSession(BackendSession):
@@ -403,11 +687,28 @@ class _DockerSession(BackendSession):
         limits: _Limits,
         scratch_bytes: int | None,
         scratch_inodes: int | None = None,
+        *,
+        sandbox_id: str | None = None,
+        read_only_root: bool = True,
     ) -> None:
         self._engine = engine
         self._limits = limits
         self._scratch_bytes = scratch_bytes
         self._scratch_inodes = scratch_inodes
+        self._sandbox_id = sandbox_id
+        self._read_only_root = read_only_root
+        self._image_id = engine.image_id
+        self._image_environment = engine.image_environment
+        self._volume: str | None = None
+        self._volume_ready = False
+        self._import_attempted = False
+        self._closed = False
+        self._paused: set[str] = set()
+
+    @property
+    @override
+    def workspace_path(self) -> str | None:
+        return _WORKSPACE if self._volume_ready else None
 
     @override
     async def create_boundary(
@@ -433,7 +734,7 @@ class _DockerSession(BackendSession):
                 f"{_EXECUTION_LABEL}={execution_id}",
                 "--network",
                 "none",
-                "--read-only",
+                "--read-only" if self._read_only_root else "--read-only=false",
                 "--cap-drop",
                 "ALL",
                 "--security-opt",
@@ -467,11 +768,13 @@ class _DockerSession(BackendSession):
                         f"/tmp:rw,size={self._scratch_bytes}{inodes},mode=1777,nosuid,nodev",
                     )
                 )
+            if self._volume_ready:
+                args.extend(("--mount", self._workspace_mount()))
             if env_file is not None:
                 args.extend(("--env-file", str(env_file)))
             if request.stdin is not None:
                 args.append("--interactive")
-            args.extend((f"sha256:{self._engine.image_id}", *command[1:]))
+            args.extend((f"sha256:{self._image_id}", *command[1:]))
             try:
                 stdout, _ = await _invoke(self._engine, "container creation", *args)
                 try:
@@ -618,7 +921,7 @@ class _DockerSession(BackendSession):
         cap_add = string_list(host.get("CapAdd"))
         if (
             host.get("NetworkMode") != "none"
-            or host.get("ReadonlyRootfs") is not True
+            or host.get("ReadonlyRootfs") is not self._read_only_root
             or host.get("Privileged") is not False
             or host.get("PidMode") not in ("", "private")
             or host.get("UTSMode") not in ("", "private")
@@ -640,7 +943,7 @@ class _DockerSession(BackendSession):
         healthcheck = config.get("Healthcheck")
         if (
             config.get("User") != f"{_USER}:{_USER}"
-            or _identifier(data.get("Image"), "container image") != self._engine.image_id
+            or _identifier(data.get("Image"), "container image") != self._image_id
             or config.get("WorkingDir") != request.cwd
             or config.get("Entrypoint") != [command[0]]
             or (string_list(config.get("Cmd")) or []) != list(command[1:])
@@ -653,9 +956,7 @@ class _DockerSession(BackendSession):
                 "Docker changed the requested image, command or execution controls"
             )
         expected = {
-            entry.split("=", 1)[0]: entry
-            for entry in self._engine.image_environment
-            if "=" in entry
+            entry.split("=", 1)[0]: entry for entry in self._image_environment if "=" in entry
         }
         expected.update({key: f"{key}={value}" for key, value in request.environment.items()})
         environment = string_list(config.get("Env"))
@@ -672,10 +973,12 @@ class _DockerSession(BackendSession):
     def _validate_mounts(
         self, data: dict[str, object], host: dict[str, object], config: dict[str, object]
     ) -> None:
+        if self._volume_ready:
+            self._validate_workspace_mounts(host.get("Mounts"), data.get("Mounts"))
+        elif host.get("Mounts") not in (None, []) or data.get("Mounts") not in (None, []):
+            raise SandboxCapabilityError("Docker added an unexpected mount, volume or device")
         if (
             string_list(host.get("Binds")) != []
-            or host.get("Mounts") not in (None, [])
-            or data.get("Mounts") not in (None, [])
             or host.get("Devices") not in (None, [])
             or host.get("VolumesFrom") not in (None, [])
             or config.get("Volumes") not in (None, {})
@@ -779,9 +1082,469 @@ class _DockerSession(BackendSession):
         policy: TerminationPolicy,
         force_requested: asyncio.Event,
     ) -> TerminationReport:
-        return await terminate_boundary(
-            _DockerDriver(self._engine, self, boundary), policy, force_requested
+        thaw: BaseException | None = None
+        if boundary.boundary_id in self._paused:
+            # Docker refuses to signal a paused container, and a frozen task cannot
+            # handle SIGTERM, so termination resumes it first.
+            try:
+                await self._resume(boundary)
+                self._paused.discard(boundary.boundary_id)
+            except SandboxError as error:
+                thaw = error
+        try:
+            report = await terminate_boundary(
+                _DockerDriver(self._engine, self, boundary), policy, force_requested
+            )
+        except BaseException as error:
+            raise_with_cleanup("Docker resume and termination failed", error, thaw)
+        self._paused.discard(boundary.boundary_id)
+        if thaw is None:
+            return report
+        return replace(
+            report,
+            notes=(
+                *report.notes,
+                f"the paused container could not be resumed first ({type(thaw).__name__})",
+            ),
         )
+
+    def _status(self, data: dict[str, object]) -> object:
+        return mapping(data.get("State"), _PRODUCT, "container state").get("Status")
+
+    @override
+    async def pause_boundary(self, boundary: Boundary) -> None:
+        if not _can_pause(self._engine):
+            raise SandboxCapabilityError(_pause_evidence(True, self._engine).detail)
+        if self._status(await self._inspect(boundary)) != "running":
+            raise SandboxExecutionError("only a running Docker container can be paused")
+        # Recorded first so termination resumes a container whose pause was interrupted.
+        self._paused.add(boundary.boundary_id)
+        try:
+            await _invoke(self._engine, "container pause", "pause", boundary.boundary_id)
+            if self._status(await self._inspect(boundary)) != "paused":
+                raise SandboxBackendError("Docker did not pause the container")
+        except BaseException as error:
+            resume = await settle(asyncio.create_task(self._resume(boundary)))
+            if resume.error is None:
+                self._paused.discard(boundary.boundary_id)
+            raise_with_cleanup(
+                "Docker pause and resume failed", error, resume.error, resume.interrupted
+            )
+
+    @override
+    async def resume_boundary(self, boundary: Boundary) -> None:
+        await self._resume(boundary)
+        if self._status(await self._inspect(boundary)) == "paused":
+            raise SandboxBackendError("Docker did not resume the container")
+        self._paused.discard(boundary.boundary_id)
+
+    async def _resume(self, boundary: Boundary) -> None:
+        try:
+            await _invoke(self._engine, "container unpause", "unpause", boundary.boundary_id)
+        except SandboxBackendError:
+            # The container may already be running, or a concurrent stop ended it.
+            if not await _DockerDriver(self._engine, self, boundary).exists():
+                return
+            if self._status(await self._inspect(boundary)) == "paused":
+                raise
+
+    def _owner(self) -> str:
+        if self._sandbox_id is None:
+            raise AssertionError("instance resources need a sandbox ID")
+        return self._sandbox_id
+
+    def _workspace_mount(self) -> str:
+        return f"type=volume,source={self._volume},destination={_WORKSPACE},volume-nocopy"
+
+    def _validate_workspace_mounts(self, requested: object, applied: object) -> None:
+        if (
+            not isinstance(requested, list)
+            or len(requested) != 1
+            or not isinstance(applied, list)
+            or len(applied) != 1
+        ):
+            raise SandboxCapabilityError("Docker did not mount exactly the owned workspace")
+        mount = mapping(requested[0], _PRODUCT, "requested workspace mount")
+        options = mapping(mount.get("VolumeOptions"), _PRODUCT, "workspace volume options")
+        driver = options.get("DriverConfig")
+        driver_config = mapping(driver, _PRODUCT, "workspace driver") if driver is not None else {}
+        actual = mapping(applied[0], _PRODUCT, "workspace mount")
+        if (
+            mount.get("Type") != "volume"
+            or mount.get("Source") != self._volume
+            or mount.get("Target") != _WORKSPACE
+            or mount.get("ReadOnly") not in (None, False)
+            or any(mount.get(key) is not None for key in ("BindOptions", "TmpfsOptions"))
+            or options.get("NoCopy") is not True
+            or options.get("Subpath") not in (None, "")
+            or driver_config.get("Name") not in (None, "", "local")
+            or driver_config.get("Options") not in (None, {})
+            or actual.get("Type") != "volume"
+            or actual.get("Name") != self._volume
+            or actual.get("Destination") != _WORKSPACE
+            or actual.get("Driver") != "local"
+            or actual.get("RW") is not True
+        ):
+            raise SandboxCapabilityError("Docker did not mount exactly the owned workspace")
+
+    async def _owned_volume(self) -> bool:
+        """Report whether the owned workspace volume exists, proving its owner label."""
+        sandbox_id = self._owner()
+        name = self._volume
+        if name is None:
+            return False
+        stdout, _ = await _invoke(
+            self._engine,
+            "owned volume listing",
+            "volume",
+            "ls",
+            "--filter",
+            f"label={_OWNER_LABEL}={sandbox_id}",
+            "--format",
+            "{{.Name}}",
+        )
+        if name not in stdout.decode("utf-8", "replace").split():
+            return False
+        stdout, _ = await _invoke(
+            self._engine, "volume inspection", "volume", "inspect", "--format", "{{json .}}", name
+        )
+        data = json_object(stdout, _PRODUCT, "volume inspection")
+        labels = mapping(data.get("Labels"), _PRODUCT, "volume labels")
+        if data.get("Name") != name or labels.get(_OWNER_LABEL) != sandbox_id:
+            raise SandboxBackendError("refusing to operate on a volume without ownership labels")
+        return True
+
+    async def _allocate_workspace(self) -> None:
+        sandbox_id = self._owner()
+        volume = f"isolattice-{sandbox_id}-workspace"
+        self._volume = volume
+        await _invoke(
+            self._engine,
+            "volume creation",
+            "volume",
+            "create",
+            "--driver",
+            "local",
+            "--label",
+            f"{_OWNER_LABEL}={sandbox_id}",
+            volume,
+        )
+        if not await self._owned_volume():
+            raise SandboxBackendError("Docker did not create the owned workspace volume")
+        stdout, _ = await _invoke(
+            self._engine, "volume inspection", "volume", "inspect", "--format", "{{json .}}", volume
+        )
+        data = json_object(stdout, _PRODUCT, "volume inspection")
+        if (
+            data.get("Driver") != "local"
+            or data.get("Options") not in (None, {})
+            or data.get("Scope") != "local"
+        ):
+            raise SandboxCapabilityError(
+                "Docker created the workspace volume with unexpected driver options"
+            )
+        await self._with_helper(self._seed)
+        self._volume_ready = True
+
+    async def _seed(self, helper: str) -> None:
+        # Extracting a root entry at "/" is what makes Docker chown the mount point.
+        await _invoke(
+            self._engine,
+            "workspace ownership",
+            "cp",
+            "--archive",
+            "-",
+            f"{helper}:/",
+            stdin=_seed_archive(),
+        )
+        stdout, _ = await _invoke(
+            self._engine, "workspace ownership check", "cp", f"{helper}:{_WORKSPACE}", "-"
+        )
+        if _workspace_owner(stdout) != (_USER, _USER):
+            raise SandboxCapabilityError(
+                "Docker did not give the workload user ownership of the workspace"
+            )
+
+    async def _with_helper(self, action: Callable[[str], Awaitable[None]]) -> None:
+        """Run ``action`` with a never-started owned container that mounts the workspace."""
+        sandbox_id = self._owner()
+        name = f"isolattice-{sandbox_id}-{_TRANSFER}"
+        failure: BaseException | None = None
+        try:
+            stdout, _ = await _invoke(
+                self._engine,
+                "transfer helper creation",
+                "create",
+                "--name",
+                name,
+                "--label",
+                f"{_OWNER_LABEL}={sandbox_id}",
+                "--label",
+                f"{_EXECUTION_LABEL}={_TRANSFER}",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--user",
+                f"{_USER}:{_USER}",
+                "--log-driver",
+                "none",
+                "--restart",
+                "no",
+                "--pull",
+                "never",
+                "--entrypoint",
+                "/bin/sh",
+                "--mount",
+                self._workspace_mount(),
+                f"sha256:{self._image_id}",
+            )
+            helper = _identifier(stdout.decode("ascii", "replace").strip(), "helper creation")
+            data = await self._inspect(Boundary(helper, name, sandbox_id, _TRANSFER))
+            host = mapping(data.get("HostConfig"), _PRODUCT, "helper host config")
+            if data.get("Name") not in (name, f"/{name}") or self._status(data) != "created":
+                raise SandboxBackendError("the Docker transfer helper is not a new owned container")
+            self._validate_workspace_mounts(host.get("Mounts"), data.get("Mounts"))
+            await action(helper)
+        except BaseException as error:
+            failure = error
+        cleanup = await settle(asyncio.create_task(self._remove_helpers()))
+        raise_combined(
+            "Docker workspace transfer and helper cleanup failed",
+            failure,
+            cleanup.error,
+            cleanup.interrupted,
+        )
+
+    async def _helpers(self) -> list[str]:
+        stdout, _ = await _invoke(
+            self._engine,
+            "transfer helper listing",
+            "ps",
+            "--all",
+            "--no-trunc",
+            "--filter",
+            f"label={_OWNER_LABEL}={self._owner()}",
+            "--filter",
+            f"label={_EXECUTION_LABEL}={_TRANSFER}",
+            "--format",
+            "{{.ID}}",
+        )
+        return sorted(
+            {
+                _identifier(line, "transfer helper listing")
+                for line in stdout.decode("ascii", "replace").split()
+            }
+        )
+
+    async def _remove_helpers(self) -> None:
+        sandbox_id = self._owner()
+        name = f"isolattice-{sandbox_id}-{_TRANSFER}"
+        for helper in await self._helpers():
+            await self._inspect(Boundary(helper, name, sandbox_id, _TRANSFER))
+            # Without --force, removal fails rather than deleting a running container.
+            await _invoke(self._engine, "transfer helper removal", "rm", helper)
+        if await self._helpers():
+            raise TerminationVerificationError("a Docker workspace transfer helper still exists")
+
+    async def _workspace_volume(self) -> None:
+        if not self._volume_ready or self._volume is None:
+            raise SandboxCapabilityError("this Docker instance has no workspace volume")
+        if not await self._owned_volume():
+            raise SandboxBackendError("the owned Docker workspace volume no longer exists")
+
+    async def _discard(self, path: Path, failure: BaseException | None) -> None:
+        cleanup = await settle(asyncio.create_task(asyncio.to_thread(path.unlink, missing_ok=True)))
+        raise_combined(
+            "Docker workspace transfer and staging cleanup failed",
+            failure,
+            cleanup.error,
+            cleanup.interrupted,
+        )
+
+    @override
+    async def export_workspace(self, destination: Path) -> None:
+        await self._workspace_volume()
+        exported = destination.with_name(f"{destination.name}.docker")
+
+        async def export(helper: str) -> None:
+            await transfer_command(
+                self._engine.runner,
+                self._engine.command("cp", f"{helper}:{_WORKSPACE}", "-"),
+                product=_PRODUCT,
+                operation="workspace export",
+                timeout=self._engine.transfer_timeout,
+                max_bytes=_MAX_TRANSFER_BYTES,
+                destination=exported,
+            )
+            await asyncio.to_thread(_strip_workspace, exported, destination)
+
+        failure: BaseException | None = None
+        try:
+            await self._with_helper(export)
+        except BaseException as error:
+            failure = error
+        await self._discard(exported, failure)
+
+    @override
+    async def import_workspace(self, source: Path) -> None:
+        await self._workspace_volume()
+        staged = source.with_name(f"{source.name}.docker")
+
+        async def populate(helper: str) -> None:
+            await transfer_command(
+                self._engine.runner,
+                self._engine.command("cp", "--archive", "-", f"{helper}:/"),
+                product=_PRODUCT,
+                operation="workspace import",
+                timeout=self._engine.transfer_timeout,
+                max_bytes=_MAX_TRANSFER_BYTES,
+                source=staged,
+            )
+
+        failure: BaseException | None = None
+        try:
+            await asyncio.to_thread(_prefix_workspace, source, staged)
+            await self._with_helper(populate)
+        except BaseException as error:
+            failure = error
+        await self._discard(staged, failure)
+
+    @override
+    async def snapshot_boundary(self, boundary: Boundary, destination: Path) -> None:
+        evidence = _workspace_evidence(True, self._engine, snapshots=True)
+        if evidence.state is not CapabilityState.SUPPORTED:
+            raise SandboxCapabilityError(evidence.detail)
+        if self._status(await self._inspect(boundary)) != "running":
+            raise SandboxExecutionError("only a running Docker container can be snapshotted")
+        # Recorded first so termination resumes a container whose snapshot was interrupted.
+        self._paused.add(boundary.boundary_id)
+        failure: BaseException | None = None
+        try:
+            await _invoke(self._engine, "container pause", "pause", boundary.boundary_id)
+            if self._status(await self._inspect(boundary)) != "paused":
+                raise SandboxBackendError("Docker did not pause the container for its snapshot")
+            await _invoke(
+                self._engine,
+                "container export",
+                "export",
+                "--output",
+                str(destination),
+                boundary.boundary_id,
+                timeout=self._engine.transfer_timeout,
+            )
+            if not await asyncio.to_thread(destination.is_file):
+                raise SandboxBackendError("Docker did not write the container snapshot")
+        except BaseException as error:
+            failure = error
+        resume = await settle(asyncio.create_task(self._resume(boundary)))
+        if resume.error is None and resume.interrupted is None:
+            self._paused.discard(boundary.boundary_id)
+        raise_combined(
+            "Docker container snapshot and resume failed",
+            failure,
+            resume.error,
+            resume.interrupted,
+        )
+
+    @override
+    async def import_root(self, source: Path) -> None:
+        if self._sandbox_id is None or self._import_attempted or self._engine.podman:
+            raise SandboxBackendError("this Docker session cannot import another root snapshot")
+        self._import_attempted = True
+        stdout, _ = await _invoke(
+            self._engine,
+            "root snapshot import",
+            "import",
+            "--change",
+            f"LABEL {_OWNER_LABEL}={self._sandbox_id}",
+            str(source),
+            timeout=self._engine.transfer_timeout,
+        )
+        lines = stdout.decode("ascii", "replace").split()
+        identifier = _identifier(lines[-1] if lines else "", "root snapshot import")
+        stdout, _ = await _invoke(
+            self._engine,
+            "imported image inspection",
+            "image",
+            "inspect",
+            "--format",
+            "{{json .}}",
+            f"sha256:{identifier}",
+        )
+        data = json_object(stdout, _PRODUCT, "imported image inspection")
+        config = mapping(data.get("Config"), _PRODUCT, "imported image config")
+        labels = mapping(config.get("Labels"), _PRODUCT, "imported image labels")
+        environment = string_list(config.get("Env"))
+        if (
+            _identifier(data.get("Id"), "imported image inspection") != identifier
+            or labels.get(_OWNER_LABEL) != self._sandbox_id
+            or environment is None
+        ):
+            raise SandboxBackendError("Docker did not create an owned image from the snapshot")
+        self._image_id = identifier
+        self._image_environment = tuple(environment)
+
+    async def _owned_images(self) -> list[str]:
+        stdout, _ = await _invoke(
+            self._engine,
+            "owned image listing",
+            "image",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--quiet",
+            "--filter",
+            f"label={_OWNER_LABEL}={self._owner()}",
+        )
+        return sorted(
+            {
+                _identifier(line, "owned image listing")
+                for line in stdout.decode("ascii", "replace").split()
+            }
+        )
+
+    async def _remove_imported_images(self) -> None:
+        # Listing by owner label also finds an image from an import that failed late.
+        for identifier in await self._owned_images():
+            # Without --force, removal fails rather than deleting an image still in use.
+            await _invoke(
+                self._engine, "owned image removal", "image", "rm", f"sha256:{identifier}"
+            )
+        if await self._owned_images():
+            raise TerminationVerificationError("an owned Docker snapshot image still exists")
+
+    async def _remove_volume(self) -> None:
+        if not await self._owned_volume():
+            return
+        assert self._volume is not None
+        # Without --force, removal fails rather than deleting a volume still in use.
+        await _invoke(self._engine, "volume removal", "volume", "rm", self._volume)
+        if await self._owned_volume():
+            raise TerminationVerificationError(f"Docker volume {self._volume} still exists")
+
+    @override
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._volume_ready = False
+        if self._sandbox_id is None:
+            return
+        failures: list[BaseException] = []
+        steps: list[Callable[[], Awaitable[None]]] = []
+        if self._volume is not None:
+            steps.extend((self._remove_helpers, self._remove_volume))
+        if self._import_attempted:
+            steps.append(self._remove_imported_images)
+        for step in steps:
+            try:
+                await step()
+            except BaseException as error:
+                failures.append(error)
+        raise_combined("Docker instance resource cleanup failed", *failures)
 
 
 class _DockerDriver(TerminationDriver):

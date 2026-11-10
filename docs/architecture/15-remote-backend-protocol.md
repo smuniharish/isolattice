@@ -1,39 +1,98 @@
 # 15. Remote backend protocol
 
-!!! warning "Proposed"
-    Remote execution is proposed. There is no remote backend, protocol, server or
-    client in Isolattice, and no compatibility or availability is promised.
+`isolattice.remote` serves one server-side `Backend` to authenticated clients over
+HTTP and a WebSocket. `RemoteServer` owns enforcement, sessions and cleanup;
+`RemoteBackend` is an ordinary `Backend`, so the client runtime keeps its policy
+validation, bounded streams, timeouts and verified-termination rules. Install it
+with `pip install "isolattice[remote]"` (aiohttp).
 
-## Today
+## Trust model
 
-Applications that need execution on another host can use the implemented backends
-against remote endpoints they already trust:
+- The server is trusted. It enforces the policy with its own backend, on its own
+  host, and reports the capability evidence of that backend, not of the client.
+- Clients authenticate with a bearer token. An `Authenticator` ABC maps the token to
+  an owner; `TokenAuthenticator` keeps only SHA-256 digests of tokens with at least
+  32 characters and compares them in constant time. Every session belongs to one
+  owner; another owner's session is reported as not found. The server refuses an
+  owner that is not a 1 to 128 character string, and a raising authenticator fails
+  the request without creating a session.
+- An optional `RemoteAdmission` ABC rejects policies per owner before any backend
+  allocation.
+- A server bound beyond loopback refuses to start without an `ssl_context`, and a
+  `RemoteEndpoint` beyond loopback requires `https`. Mutual TLS is configured in the
+  server's `ssl.SSLContext` and with `client_certificate` on the endpoint.
+- Tokens never appear in `repr`, argv, logs or events. Workload stdin is never sent
+  in a control request.
 
-- `PodmanBackend(connection=...)` with a named Podman connection.
-- `DockerBackend(host=...)` with an explicit Docker API endpoint.
-- `KubernetesBackend(kubeconfig=..., context=..., namespace=...)` with a cluster.
-- A custom `CommandRunner` that wraps the engine clients, for example to add
-  auditing or a tunnel.
+## Operations
 
-These keep local verified termination semantics because the engine or API server
-remains the authoritative boundary identity. They do not add tenant authentication,
-leases or orphan reconciliation beyond what the engine or cluster provides.
+All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 
-## Requirements for a remote design
+| Operation | Path | Semantics |
+| --- | --- | --- |
+| Health | `GET /v1/health` | Protocol version, accepting flag, session count, capacity and unreconciled count |
+| Capabilities | `GET /v1/capabilities` | The server backend's report; snapshots and checkpoints are `UNSUPPORTED` |
+| Create session | `POST /v1/sessions` | Requires `Idempotency-Key`; returns the session ID and lease |
+| Heartbeat | `POST /v1/sessions/{id}/heartbeat` | Extends the lease |
+| Close session | `DELETE /v1/sessions/{id}` | Terminates every execution and releases the backend session |
+| Create execution | `POST …/executions` | Idempotent on the client-generated execution ID |
+| Start | `POST …/executions/{id}/start` | Starts the workload and returns a single-use attach ticket |
+| Attach | `GET /v1/attach` | WebSocket carrying stdin, stdout, stderr, exit and failure frames |
+| Exit code | `GET …/executions/{id}/exit` | The authoritative exit code |
+| Terminate, force | `POST …/executions/{id}/terminate`, `…/force` | Server-side verified termination; returns the report |
 
-A remote backend would need an architecture review and approval before
-implementation. At minimum it must provide:
+## Idempotency and lost responses
 
-- Mutual authentication, authorization per tenant and secret-free logs and events.
-- Idempotency keys for create and execute, and an operation lookup that answers
-  accepted, completed or unknown after a lost response.
-- Leases with explicit expiry, and server-side reconciliation of orphaned boundaries.
-- Bounded streaming with backpressure and explicit truncation.
-- Termination reports with the same `terminated`, `non_empty` and `unknown` meanings;
-  network loss is `unknown`, never success.
-- Capability evidence for the remote host, not the client.
+Session creation is journaled in SQLite before the backend allocates anything. The
+key is scoped to the owner and bound to a digest of the request:
 
-![Proposed idempotent remote operation lookup](../assets/diagrams/remote-execution-proposal.png)
+- A repeated key with the same request replays the stored response, including a
+  failure; a different request with the same key is rejected with HTTP 409.
+- A request that is still preparing is joined, never run twice.
+- An operation interrupted by a server crash is answered with HTTP 503 after the
+  restart. It is never rerun, and its possibly allocated resources are reconciled.
+
+The client retries a create request with the same key within `startup_timeout`.
+When acceptance stays unknown after a transport error it raises
+`SandboxBackendError` and does not fail over: an accepted session is released by
+lease expiry.
+
+## Leases and reconciliation
+
+- The client heartbeats while a session is open. A session without a heartbeat for
+  `lease_seconds` (3 to 3600, default 30) is terminated and closed by the server.
+- Attach tickets are single-use and expire after 60 seconds. If the attach
+  WebSocket drops, the execution fails with `SandboxBackendError` and its boundary
+  is terminated; it is never reported as a clean exit.
+- On start, the server lists sessions its journal still records as open and calls
+  `Backend.reconcile` for each. Podman, Docker and Kubernetes remove resources by
+  their owned labels. Sessions that cannot be reconciled stay in `unreconciled` and
+  in the health count; they are retried every 30 seconds.
+
+![Idempotent remote session creation and restart reconciliation](../assets/diagrams/remote-execution.png)
+
+## Scheduling and failover
+
+`RemoteBackend` reports the weakest state of each capability across reachable
+endpoints, so a required guarantee holds wherever a session lands. Before each
+session it probes every endpoint's health and timing, drops unreachable,
+non-accepting and full endpoints, and asks an injectable `PlacementStrategy` to
+order the rest: least-loaded (default), priority, round-robin or lowest-latency, or
+a caller-supplied implementation. A strategy result that is not a permutation of
+its candidates is rejected. The backend moves to the next endpoint only when one
+definitively rejects the session for capacity or capability. Running workloads
+never move between endpoints.
+
+## Limitations
+
+- Snapshots and checkpoints are not carried; run them on the server host. A policy
+  that requires them is rejected with `SandboxCapabilityError`.
+- `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
+  other server backends are reported as unreconciled after a crash.
+- The attach helper is a Python subprocess (`python -m isolattice.remote._attach`).
+  On Windows, killing a virtual-environment launcher can leave the helper running
+  until the server closes its WebSocket.
+- Migration of running workloads is not implemented.
 
 See the [remote backend page](../backends/remote.md) and the
 [remote execution guide](../guides/remote-execution.md).

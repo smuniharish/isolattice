@@ -5,6 +5,8 @@ every object under that prefix afterwards. Nothing else in the bucket is touched
 """
 
 import asyncio
+import base64
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from isolattice import (
     ArtifactKind,
@@ -56,7 +59,24 @@ async def _objects(config: tuple[str, str, str, str], prefix: str) -> list[str]:
     return [item["Key"] for item in response.get("Contents", [])]
 
 
+async def _published_archive(config: tuple[str, str, str, str], prefix: str, key: str) -> str:
+    record = await _client_call(
+        config, "get_object", Bucket=config[1], Key=f"{prefix}/{key}.manifest.json"
+    )
+    generation = json.loads(record)["_isolattice_generation"]
+    return f"{prefix}/{key}/.isolattice/{generation}"
+
+
 async def _remove_prefix(config: tuple[str, str, str, str], prefix: str) -> None:
+    response = await _client_call(config, "list_multipart_uploads", Bucket=config[1], Prefix=prefix)
+    for upload in response.get("Uploads", []):
+        await _client_call(
+            config,
+            "abort_multipart_upload",
+            Bucket=config[1],
+            Key=upload["Key"],
+            UploadId=upload["UploadId"],
+        )
     for name in await _objects(config, prefix):
         await _client_call(config, "delete_object", Bucket=config[1], Key=name)
 
@@ -67,6 +87,10 @@ def s3_prefix(s3_config: tuple[str, str, str, str]) -> Iterator[str]:
     yield prefix
     asyncio.run(_remove_prefix(s3_config, prefix + "/"))
     assert asyncio.run(_objects(s3_config, prefix + "/")) == []
+    uploads = asyncio.run(
+        _client_call(s3_config, "list_multipart_uploads", Bucket=s3_config[1], Prefix=prefix + "/")
+    )
+    assert not uploads.get("Uploads", [])
 
 
 def _store(
@@ -102,10 +126,10 @@ def test_multipart_archive_round_trips_byte_for_byte(
             ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "big"
         )
         await store.publish("big", archive, manifest)
-        assert sorted(await _objects(s3_config, s3_prefix + "/")) == [
-            f"{s3_prefix}/big",
+        assert set(await _objects(s3_config, s3_prefix + "/")) == {
+            await _published_archive(s3_config, s3_prefix, "big"),
             f"{s3_prefix}/big.manifest.json",
-        ]
+        }
         with pytest.raises(SandboxArtifactError, match="already exists"):
             await store.publish("big", archive, manifest)
         fetched = tmp_path / "fetched"
@@ -117,6 +141,105 @@ def test_multipart_archive_round_trips_byte_for_byte(
         assert not await store.exists("big")
         with pytest.raises(SandboxArtifactError, match="does not exist"):
             await store.fetch("big", tmp_path / "missing", max_bytes=_MAX_BYTES)
+
+    asyncio.run(check())
+
+
+def test_concurrent_multipart_publications_never_overwrite(
+    s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        store = _store(s3_config, s3_prefix)
+        payloads = (b"a" * (_PART + 31), b"b" * (_PART + 47))
+        archives = (tmp_path / "first", tmp_path / "second")
+        for archive, payload in zip(archives, payloads, strict=True):
+            archive.write_bytes(payload)
+        manifests = [
+            await seal(ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "race")
+            for archive in archives
+        ]
+        results = await asyncio.gather(
+            *(
+                store.publish("race", archive, manifest)
+                for archive, manifest in zip(archives, manifests, strict=True)
+            ),
+            return_exceptions=True,
+        )
+        winners = [index for index, result in enumerate(results) if result is None]
+        assert len(winners) == 1, results
+        failure = results[1 - winners[0]]
+        assert isinstance(failure, SandboxArtifactError)
+        assert "already exists" in str(failure)
+        destination = tmp_path / "winner"
+        assert await store.fetch("race", destination, max_bytes=_MAX_BYTES) == manifests[winners[0]]
+        assert destination.read_bytes() == payloads[winners[0]]
+        pending = await _client_call(
+            s3_config, "list_multipart_uploads", Bucket=s3_config[1], Prefix=s3_prefix + "/"
+        )
+        assert not pending.get("Uploads", [])
+        assert await store.delete("race")
+
+    asyncio.run(check())
+
+
+def test_stale_manifest_etag_cannot_delete_a_republished_artifact(
+    s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        store = _store(s3_config, s3_prefix)
+        archive = tmp_path / "archive"
+        payload = b"same bytes"
+        archive.write_bytes(payload)
+        manifest = await seal(
+            ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "race"
+        )
+        await store.publish("race", archive, manifest)
+        record_name = f"{s3_prefix}/race.manifest.json"
+        async with store._client() as client:
+            response = await client.get_object(Bucket=s3_config[1], Key=record_name)
+            async with response["Body"] as body:
+                await body.read()
+            old_etag = response["ETag"]
+        assert await store.delete("race")
+        await store.publish("race", archive, manifest)
+        async with store._client() as client:
+            with pytest.raises(ClientError) as caught:
+                await client.delete_object(Bucket=s3_config[1], Key=record_name, IfMatch=old_etag)
+        assert caught.value.response["Error"]["Code"] in {"PreconditionFailed", "412"}
+        destination = tmp_path / "fetched"
+        assert await store.fetch("race", destination, max_bytes=_MAX_BYTES) == manifest
+        assert destination.read_bytes() == payload
+        assert await store.delete("race")
+
+    asyncio.run(check())
+
+
+def test_existing_manifest_and_archive_remain_readable_and_deletable(
+    s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        store = _store(s3_config, s3_prefix)
+        archive = tmp_path / "archive"
+        payload = b"existing artifact"
+        archive.write_bytes(payload)
+        manifest = await seal(
+            ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "existing"
+        )
+        await _client_call(
+            s3_config, "put_object", Bucket=s3_config[1], Key=f"{s3_prefix}/existing", Body=payload
+        )
+        await _client_call(
+            s3_config,
+            "put_object",
+            Bucket=s3_config[1],
+            Key=f"{s3_prefix}/existing.manifest.json",
+            Body=manifest.to_json(),
+        )
+        destination = tmp_path / "fetched"
+        assert await store.fetch("existing", destination, max_bytes=_MAX_BYTES) == manifest
+        assert destination.read_bytes() == payload
+        assert await store.delete("existing")
+        assert await _objects(s3_config, s3_prefix + "/") == []
 
     asyncio.run(check())
 
@@ -186,7 +309,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
                 assert restored.stdout == b"persisted"
 
             # Same size, different bytes: only the SHA-256 manifest can catch it.
-            name = f"{s3_prefix}/workspace.tar"
+            name = await _published_archive(s3_config, s3_prefix, "workspace.tar")
             original = await _client_call(s3_config, "get_object", Bucket=s3_config[1], Key=name)
             tampered = bytearray(original)
             tampered[-1] ^= 0xFF
@@ -195,5 +318,103 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
             )
             with pytest.raises(SandboxArtifactError, match="integrity manifest"):
                 await sandbox.create(policy=policy, workspace_snapshot="workspace.tar")
+
+    asyncio.run(check())
+
+
+@pytest.mark.podman
+def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tampering(
+    s3_config: tuple[str, str, str, str],
+    s3_prefix: str,
+    podman_config: tuple[str, str],
+    tmp_path: Path,
+) -> None:
+    signing = pytest.importorskip("isolattice.signing")
+    ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    signer = signing.Ed25519ArtifactSigner("rustfs-test-key", ed25519.Ed25519PrivateKey.generate())
+    verifier = signing.Ed25519ArtifactVerifier.from_public_bytes(
+        signer.key_id, signer.public_key_bytes
+    )
+    connection, image = podman_config
+    policy = SandboxPolicy(
+        workspace=True,
+        required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),
+        termination=TerminationPolicy(verification_interval=0.1),
+    )
+
+    async def check() -> None:
+        store = _store(s3_config, s3_prefix)
+        backend = PodmanBackend(connection=connection, image=image)
+        async with Sandbox(
+            backend=backend,
+            artifact_store=store,
+            artifact_signer=signer,
+            trusted_artifact_verifiers={verifier.key_id: verifier},
+            require_signed_artifacts=True,
+        ) as sandbox:
+            async with await sandbox.create(policy=policy) as source:
+                written = await source.run(
+                    ExecutionRequest(argv=("/bin/sh", "-c", "printf signed > /workspace/data.txt"))
+                )
+                assert written.exit_code == 0, written.stderr
+                manifest = await source.snapshot("signed.tar")
+                assert manifest.signature is not None
+                assert manifest.signature.key_id == signer.key_id
+
+            fetched = tmp_path / "fetched"
+            assert await store.fetch("signed.tar", fetched, max_bytes=_MAX_BYTES) == manifest
+            assert fetched.stat().st_size == manifest.size
+            async with await sandbox.create(
+                policy=policy, workspace_snapshot="signed.tar"
+            ) as restored:
+                result = await restored.run(
+                    ExecutionRequest(argv=("/bin/cat", "/workspace/data.txt"))
+                )
+                assert result.stdout == b"signed"
+
+            async with Sandbox(backend=backend, artifact_store=store) as untrusted:
+                with pytest.raises(SandboxArtifactError, match="not trusted"):
+                    await untrusted.create(policy=policy, workspace_snapshot="signed.tar")
+
+            record_name = f"{s3_prefix}/signed.tar.manifest.json"
+            name = await _published_archive(s3_config, s3_prefix, "signed.tar")
+            original_record = await _client_call(
+                s3_config, "get_object", Bucket=s3_config[1], Key=record_name
+            )
+            for alteration, message in (
+                ("signature", "signature is invalid"),
+                ("manifest", "signature is invalid"),
+                ("unsigned", "unsigned"),
+            ):
+                record = json.loads(original_record)
+                if alteration == "signature":
+                    record["signature"]["value"] = base64.b64encode(b"\0" * 64).decode("ascii")
+                elif alteration == "manifest":
+                    record["backend"] = "attacker-controlled"
+                else:
+                    del record["signature"]
+                await _client_call(
+                    s3_config,
+                    "put_object",
+                    Bucket=s3_config[1],
+                    Key=record_name,
+                    Body=json.dumps(record).encode(),
+                )
+                with pytest.raises(SandboxArtifactError, match=message):
+                    await sandbox.create(policy=policy, workspace_snapshot="signed.tar")
+
+            await _client_call(
+                s3_config, "put_object", Bucket=s3_config[1], Key=record_name, Body=original_record
+            )
+            original_archive = await _client_call(
+                s3_config, "get_object", Bucket=s3_config[1], Key=name
+            )
+            tampered = bytearray(original_archive)
+            tampered[-1] ^= 0xFF
+            await _client_call(
+                s3_config, "put_object", Bucket=s3_config[1], Key=name, Body=bytes(tampered)
+            )
+            with pytest.raises(SandboxArtifactError, match="integrity manifest"):
+                await sandbox.create(policy=policy, workspace_snapshot="signed.tar")
 
     asyncio.run(check())

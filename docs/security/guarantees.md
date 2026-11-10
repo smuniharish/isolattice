@@ -20,7 +20,8 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 | Capability | Podman | Docker | Kubernetes | Linux namespace | Windows Job | Windows AppContainer |
 | --- | --- | --- | --- | --- | --- | --- |
 | `FILESYSTEM_ISOLATION` | L | L | L | S | U (L with restricted token) | L |
-| `NETWORK_ISOLATION` | L | L | U | S | U | S |
+| `NETWORK_ISOLATION` | L | L | L with probe image; otherwise U | S | U | S |
+| `NETWORK_ALLOWLIST` | U | U | S with probe image; otherwise U | U | U | U |
 | `PROCESS_ISOLATION` | L | L | L | S | U (L with restricted token) | L |
 | `VERIFIED_TERMINATION` | L | L | L | S | L | L |
 | `ENVIRONMENT_ISOLATION` | L | L | L | S | L | L |
@@ -30,9 +31,10 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 | `PROCESS_LIMIT` | S [^1] | S [^2] | U | S [^1] | S | S |
 | `INSTANCE_LIMITS` | S [^3] | U | U | S [^1] | U | S |
 | `DISK_LIMIT` | S [^4] | L | L | S [^4] | U | U |
-| `WORKSPACE` | S | U | U | S | U | S |
-| `SNAPSHOTS` | S | U | U | S | U | S |
+| `WORKSPACE` | S | S [^7] | U | S | U | S |
+| `SNAPSHOTS` | S | S [^7] | U | S | U | S |
 | `CHECKPOINTS` | L [^5] | U | U | U | U | U |
+| `PAUSE` | S [^6] | S [^6] | U | S | U | U |
 
 [^1]: Requires the matching cgroup v2 controller (`memory`, `cpu`, `pids`) to be
     delegated; otherwise `UNSUPPORTED`.
@@ -40,15 +42,22 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 [^3]: Rootful Podman only, memory and CPU (no aggregate process budget).
 [^4]: Size-capped `/tmp` tmpfs. Workspaces and a writable container root have no quota.
 [^5]: Rootful Podman with CRIU only; cannot be combined with workspaces or instance budgets.
+[^6]: Requires cgroup v2 or a rootful engine; the engine freezes the container's cgroup.
+[^7]: Docker Engine only; `UNSUPPORTED` on Podman's Docker-compatible API.
+    Root-filesystem snapshots also need the freezer from [^6]; without it
+    `SNAPSHOTS` is `LIMITED`.
 
 ## Network settings each backend accepts
 
 | Backend | Accepted `network` |
 | --- | --- |
 | Podman, Docker, Linux namespace, Windows AppContainer | `NetworkAccess.NONE` only |
-| Kubernetes, Windows Job | `NetworkAccess.ENABLED` only (they cannot restrict networking) |
+| Windows Job | `NetworkAccess.ENABLED` only |
+| Kubernetes | `ENABLED`; `NONE` and `ALLOWLIST` with `network_probe_image` and a trusted enforcing CNI |
 
-No backend supports `NetworkAccess.ALLOWLIST`.
+Kubernetes is the only backend implementing CIDR/protocol/port allowlists.
+Its canary gates startup on observed denial of the API endpoint; other
+destinations and cluster-scoped policies depend on the trusted CNI and cluster.
 
 ## What holds for every backend
 

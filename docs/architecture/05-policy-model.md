@@ -11,6 +11,7 @@ downgraded silently.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `network` | `NONE` | `NONE`, `ENABLED` or `ALLOWLIST` |
+| `egress_allowlist` | `()` | Nonempty tuple of canonical CIDR, protocol and port rules exactly when `network=ALLOWLIST` |
 | `read_only_root` | `True` | Read-only root filesystem |
 | `memory_bytes`, `cpu_cores`, `process_limit` | `None` | Per-execution limits |
 | `instance_budget` | `None` | A `ResourceBudget` shared by all executions of the instance |
@@ -19,6 +20,7 @@ downgraded silently.
 | `workspace` | `False` | Persistent workspace shared by executions; enables workspace snapshots |
 | `required_capabilities` | `()` | Capabilities that must be `SUPPORTED`, or the instance is not created |
 | `execution_timeout` | `30.0` | Default deadline per execution, overridable per request |
+| `startup_timeout` | `120.0` | Boundary allocation and verified backend start; execution time begins afterwards |
 | `max_concurrent_executions` | `4` | Admission limit per instance |
 | `output_queue_chunks` | `16` | Streaming queue depth for `output()` |
 | `stdout_limit`, `stderr_limit` | `1048576` | Capture bounds in bytes |
@@ -29,9 +31,10 @@ downgraded silently.
 Some backends cannot enforce a default. Rather than weaken it, they require the
 policy to state the weaker setting explicitly:
 
-- Windows Job Object and Kubernetes require `network=ENABLED`, because they do not
-  isolate the network. Linux, AppContainer, Podman and Docker accept only
-  `network=NONE`. `ALLOWLIST` is rejected by every built-in backend.
+- Windows Job Object requires `network=ENABLED`. Kubernetes requires it unless
+  `network_probe_image` is configured; with that image, owned NetworkPolicies and
+  an in-Pod startup probe enforce `NONE` or `ALLOWLIST`. Linux, AppContainer,
+  Podman and Docker accept only `network=NONE`.
 - Windows Job Object requires `read_only_root=False`; AppContainer requires
   `read_only_root=True`; Docker and Kubernetes reject a writable root.
 - Backends that cannot provide a workspace, scratch limit or instance budget reject

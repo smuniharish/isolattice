@@ -30,20 +30,22 @@ hostile multi-tenant code.
 
 | # | Category | Implemented features | Runnable examples |
 | --- | --- | --- | --- |
-| 1 | Getting started | first sandbox, shell command, async ownership | `podman_hello.py` |
+| 1 | Getting started | hello-world, first sandbox, Python script, shell command, multiple commands, async ownership | `podman_hello.py`, `macos_seatbelt.py` |
 | 2 | Execution | argv, cwd, explicit environment, stdin, stdout/stderr streaming, backpressure, capture limits, exit codes, execution events, concurrent execution | `podman_hello.py`, `podman_io.py`, `podman_stream_cancel.py`, `podman_event_sink.py` |
 | 3 | Security | isolated root, read-only and writable paths, path restrictions, no network, environment isolation, process visibility, privileges | `podman_hello.py`, `linux_namespaces.py`, `windows_appcontainer.py` |
 | 4 | Resources | CPU, memory, scratch disk bytes and inodes, process count, wall time, aggregate (instance) accounting | `podman_limits.py`, `podman_instance_budget.py`, `windows_job_limits.py` |
-| 5 | Lifecycle | stop/kill/close, grace/force, children and grandchildren, orphan prevention, boundary generation, ownership, stable termination | `podman_stream_cancel.py`, `windows_job_limits.py` |
+| 5 | Lifecycle | run/pause/resume/complete (pause on Linux, Podman and Docker), stop/kill/close, grace/force, children and grandchildren, orphan prevention, boundary generation, ownership, stable termination | `podman_pause_resume.py`, `podman_stream_cancel.py`, `windows_job_limits.py` |
 | 6 | Async | async-only, concurrent sandboxes, cancellation (cooperative startup, repeated), timeout, bounded cleanup, failure cleanup, error groups | `podman_stream_cancel.py` |
 | 7 | Capabilities | discovery, supported/limited/unsupported, explicit selection, backend failure | `podman_capabilities.py`, `windows_job_capabilities.py` |
-| 8 | Native | Linux namespaces/cgroups/Landlock/seccomp, Windows Job Objects, AppContainer tokens and ACLs, restricted low-integrity token | `windows_job_limits.py`, `windows_job_capabilities.py`, `linux_namespaces.py`, `windows_appcontainer.py`, `windows_restricted_token.py` |
+| 8 | Native | Linux namespaces/cgroups/Landlock/seccomp, macOS Seatbelt, Windows Job Objects, AppContainer tokens and ACLs, restricted low-integrity token | `windows_job_limits.py`, `windows_job_capabilities.py`, `linux_namespaces.py`, `macos_seatbelt.py`, `windows_appcontainer.py`, `windows_restricted_token.py` |
 | 9 | Containers | Docker, Podman, rootless, explicit rootful, cgroup v2 budgets, connection provenance, engine streaming, verified container cleanup | `podman_hello.py`, `podman_limits.py`, `podman_stream_cancel.py`, `docker_isolated_run.py` |
-| 10 | Kubernetes | local cluster, namespaces, requests/limits, security contexts, log streaming | `kubernetes_isolated_run.py` |
-| 12 | Snapshots | persistence, export/import, container root snapshots, pluggable storage (local and S3), safe extraction | `podman_workspace_snapshot.py`, `podman_container_snapshot.py` |
+| 10 | Kubernetes | local cluster, single-attempt Jobs, namespaces, requests/limits, security contexts, NetworkPolicy with a trusted CNI, ServiceAccount selection with a least-privilege operator RBAC manifest, node selectors on a multi-node cluster, log streaming, orphan recovery (`reconcile`), explicit kubeconfig and context | `kubernetes_isolated_run.py`, `kubernetes_network_policy.py`, `kubernetes_job.py` |
+| 11 | Remote execution | endpoint registry, capability negotiation, health and capacity, owner authentication, heartbeat leases, durable idempotency, orphan cleanup, boundary verification, least-loaded, priority, round-robin, lowest-latency and capability-aware placement, failover on definitive rejection | `podman_remote.py` |
+| 12 | Snapshots | persistence, export/import, container root snapshots (Podman and Docker Engine), pluggable storage (local and S3), safe extraction, optional signed-manifest authenticity | `podman_workspace_snapshot.py`, `podman_signed_snapshot.py`, `podman_container_snapshot.py`, `docker_snapshots.py` |
 | 13 | Checkpoints | process memory/register/thread state via CRIU, checkpoint storage | `podman_checkpoint.py` |
-| 14 | Customization | custom backend, event sink, command runner, snapshot and checkpoint storage | `podman_custom_extensions.py` |
-| 15 | Observability | lifecycle events, structured logs, safe correlation | `podman_event_sink.py` |
+| 14 | Customization | custom backend, event sink, command runner, snapshot and checkpoint storage, remote authenticator | `podman_custom_extensions.py`, `podman_remote_authenticator.py` |
+| 15 | Observability | lifecycle events, structured logs, safe correlation, OpenTelemetry lifecycle event counts, hash-chained audit log, bounded event retention, output and detail redaction, runtime diagnostics | `podman_event_sink.py`, `podman_otel_metrics.py`, `podman_audit_log.py` |
+| 16 | Framework integrations | FastAPI lifespan owns a sandbox and runs a fixed command through an injected backend | `podman_fastapi.py` |
 | 18 | Failures | unavailable backend, capability mismatch, termination failed, verification unknown, snapshot corruption, structured exceptions | `podman_failures.py` |
 
 Tests per category are listed in the ledger. The main sources are the unit
@@ -59,22 +61,26 @@ These have no implementation. The ledger lists `tests: []` for them.
 
 | # | Category | What is proposed |
 | --- | --- | --- |
-| 11 | Remote execution | Remote backend and remote execution protocol: endpoint registry, authentication, leases, idempotency, scheduling, failover and orphan reconciliation |
-| 16 | Framework integrations | FastAPI, Starlette, Jupyter, ML, data processing, LLM code and background workers |
 | 17 | Production workflows | Multi-tenant services, secure code runners, distributed and failover applications |
-| 19 | Platform-specific | Platform qualification and compatibility matrix, including the macOS backend (Seatbelt is under evaluation only) |
+| 19 | Platform qualification | A broader version/privilege compatibility matrix, skipped-evidence reporting and independent security review |
 
 Also proposed, inside otherwise partial or ledger-proposed categories:
 
-- macOS native backend (category 8 lists only a Seatbelt feasibility study).
-- Metrics, tracing and OpenTelemetry exporters (category 15). Users can write an
-  `EventSink` today.
-- Kubernetes Jobs, RBAC, NetworkPolicy enforcement, volumes and node selection
-  (category 10).
-- `NetworkAccess.ALLOWLIST` enforcement, proxies, devices and arbitrary mounts
+- Tracing and metrics beyond the OpenTelemetry lifecycle event counter
+  (category 15). Users can write an `EventSink` today.
+- Starlette-specific, Jupyter, ML, data-processing, LLM and background-worker
+  integrations beyond the FastAPI lifespan example (category 16).
+- Kubernetes persistent volumes (category 10).
+- Proxies, devices, arbitrary mounts, secret filtering and process-escape
+  controls beyond the guarantees explicitly provided by each backend
   (category 3).
+
+Existing live test evidence is not platform certification or hostile-workload
+qualification. See the [tested-platform matrix](../reference/tested-platforms.md)
+and [platform limitations](../security/platform-limitations.md).
 
 ## Not implemented inside partial categories
 
-- Snapshot signing and authenticity (category 12). Snapshots carry SHA-256
-  integrity manifests that are verified on every read, but they are not signed.
+- Signer authorization, key custody and rotation remain caller responsibilities
+  (category 12); a trusted signature authenticates the manifest, not the workload
+  or its authorization.

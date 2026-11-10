@@ -121,6 +121,9 @@ The native backends build a filesystem view from host paths you choose:
 - `LinuxNamespaceBackend(read_only_paths=...)` lists the host directories bound
   read-only into the new mount namespace. The default is
   `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32` and `/etc`.
+- `MacOSSeatbeltBackend(read_only_paths=...)` lists the host paths the Seatbelt profile
+  lets workloads read and execute; everything else is denied except the execution's
+  scratch directory and the workspace. Add `sys.base_prefix` to run Python.
 - `WindowsAppContainerBackend(read_only_paths=...)` grants the AppContainer
   read access to the listed host paths; the default grants none. Executables must
   be readable by the AppContainer. A grant rewrites the access control list of every

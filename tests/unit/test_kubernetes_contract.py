@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import dataclasses
 import json
 from collections.abc import Callable
 from decimal import Decimal
@@ -14,6 +15,7 @@ from hypothesis import strategies as st
 from isolattice import (
     Capability,
     CapabilityState,
+    EgressRule,
     ExecutionRequest,
     KubernetesBackend,
     NetworkAccess,
@@ -21,9 +23,11 @@ from isolattice import (
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
+    TransportProtocol,
 )
 from isolattice.backend import Boundary
 from isolattice.backends import _bootstrap, kubernetes
+from isolattice.backends import _kubernetes_network as network
 from isolattice.termination import BoundaryState, Observation
 
 SANDBOX = "b" * 32
@@ -89,7 +93,370 @@ def test_available_report_never_claims_network_isolation_or_unimplemented_featur
     ):
         assert states[capability] is CapabilityState.LIMITED
     assert report.limitations[0].startswith("Pods share the node kernel")
-    assert "Kubernetes API v1.37.0; namespace isolattice-test." in report.limitations
+    assert report.limitations[-1] == "Kubernetes API v1.37.0; namespace isolattice-test."
+
+
+def network_plan() -> network.NetworkPlan:
+    return network.NetworkPlan(
+        NetworkAccess.ALLOWLIST,
+        (
+            EgressRule("1.1.1.1/32", ports=(443,)),
+            EgressRule("2001:db8::/32", protocol=TransportProtocol.UDP),
+        ),
+        "alpine:3.22",
+        20,
+    )
+
+
+def test_network_capabilities_require_probe_configuration() -> None:
+    report = kubernetes._report(True, cluster=cluster(), network_probe=True)
+    assert report.capabilities[Capability.NETWORK_ISOLATION].state is CapabilityState.LIMITED
+    assert report.capabilities[Capability.NETWORK_ALLOWLIST].state is CapabilityState.SUPPORTED
+    unavailable = kubernetes._report(False, "offline", network_probe=True)
+    assert all(
+        evidence.state is CapabilityState.UNSUPPORTED
+        for evidence in unavailable.capabilities.values()
+    )
+
+
+def test_network_manifest_has_protocol_ports_and_uid_owner() -> None:
+    plan = network_plan()
+    selector = {kubernetes._EXECUTION_LABEL: EXECUTION}
+    policy = plan.policy(
+        name=NAME,
+        namespace="isolattice-test",
+        labels=selector,
+        selector=selector,
+        owner_uid=POD_UID,
+    )
+    metadata = policy["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["ownerReferences"] == [
+        {"apiVersion": "v1", "kind": "Pod", "name": NAME, "uid": POD_UID}
+    ]
+    assert policy["spec"] == {
+        "podSelector": {"matchLabels": selector},
+        "policyTypes": ["Ingress", "Egress"],
+        "egress": [
+            {
+                "to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            },
+            {"to": [{"ipBlock": {"cidr": "2001:db8::/32"}}], "ports": [{"protocol": "UDP"}]},
+        ],
+    }
+    plan.validate_policy(policy, selector)
+    probe = plan.probe_container(65534)
+    plan.validate_probe(probe, 65534)
+    assert probe["imagePullPolicy"] == "Never"
+    script = plan.probe_command()[-1]
+    assert script.index(network.REACHABLE) < script.index(network.ENFORCED)
+    assert 'while [ "$denied" -lt 3 ]' in script
+    assert "exit 125" in script
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("podSelector", {}),
+        ("policyTypes", ["Egress"]),
+        ("ingress", [{}]),
+        ("egress", [{}]),
+    ],
+)
+def test_network_policy_admission_cannot_weaken_restrictions(field: str, value: object) -> None:
+    plan = network_plan()
+    selector = {"execution": EXECUTION}
+    spec = plan.policy_spec(selector)
+    spec[field] = value
+    with pytest.raises(SandboxCapabilityError, match="changed"):
+        plan.validate_policy({"spec": spec}, selector)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("image", "other"),
+        ("command", ["/bin/true"]),
+        ("env", [{"name": "KUBERNETES_SERVICE_HOST", "value": "attacker"}]),
+        ("volumeMounts", [{"name": "secret", "mountPath": "/etc"}]),
+        ("securityContext", {"privileged": True}),
+        ("restartPolicy", "Always"),
+    ],
+)
+def test_network_probe_admission_mutations_are_rejected(field: str, value: object) -> None:
+    plan = network_plan()
+    probe = plan.probe_container(65534)
+    probe[field] = value
+    with pytest.raises(SandboxCapabilityError, match="changed"):
+        plan.validate_probe(probe, 65534)
+
+
+@pytest.mark.parametrize(
+    ("selector", "matches"),
+    [
+        ({}, True),
+        (None, True),
+        ({"matchLabels": {"owner": "mine"}}, True),
+        ({"matchLabels": {"owner": "other"}}, False),
+        ({"matchExpressions": [{"key": "owner", "operator": "In", "values": ["mine"]}]}, True),
+        ({"matchExpressions": [{"key": "owner", "operator": "NotIn", "values": ["mine"]}]}, False),
+        ({"matchExpressions": [{"key": "absent", "operator": "NotIn", "values": ["x"]}]}, True),
+        ({"matchExpressions": [{"key": "owner", "operator": "Exists"}]}, True),
+        ({"matchExpressions": [{"key": "owner", "operator": "DoesNotExist"}]}, False),
+        ({"matchExpressions": [{"key": "absent", "operator": "DoesNotExist"}]}, True),
+        ({"matchExpressions": [{"key": "owner", "operator": "Unknown"}]}, True),
+        ({"matchExpressions": ["malformed"]}, True),
+    ],
+)
+def test_network_selectors_fail_closed(selector: object, matches: bool) -> None:
+    assert network.selector_matches(selector, {"owner": "mine"}) is matches
+
+
+def test_foreign_network_policy_is_rejected_before_waiting_for_denial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = network_plan()
+    current = kubernetes._KubernetesSession(
+        cluster(), kubernetes._Limits.from_policy(enabled()), 3, plan
+    )
+    calls: list[str] = []
+
+    async def probe(
+        self: kubernetes._KubernetesSession, boundary: Boundary
+    ) -> tuple[int | None, str]:
+        calls.append("probe")
+        return None, network.REACHABLE
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        calls.append(operation)
+        if operation == "NetworkPolicy creation":
+            policy = plan.policy(
+                name=NAME,
+                namespace=config.namespace,
+                labels={},
+                selector={kubernetes._EXECUTION_LABEL: EXECUTION},
+                owner_uid=POD_UID,
+            )
+            _set(("metadata", "uid"), "owned-policy")(policy)
+            return json.dumps(policy).encode(), b"", 0
+        assert operation == "NetworkPolicy listing"
+        return (
+            json.dumps(
+                {
+                    "items": [
+                        {"metadata": {"uid": "owned-policy"}},
+                        {
+                            "metadata": {"uid": "foreign", "name": "allow"},
+                            "spec": {"podSelector": {}},
+                        },
+                    ]
+                }
+            ).encode(),
+            b"",
+            0,
+        )
+
+    monkeypatch.setattr(kubernetes._KubernetesSession, "_probe_state", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    with pytest.raises(SandboxCapabilityError, match="additive"):
+        asyncio.run(current._enforce_network(BOUNDARY, plan))
+    assert calls == ["probe", "NetworkPolicy creation", "NetworkPolicy listing"]
+
+
+@pytest.mark.parametrize(
+    "states",
+    [
+        [(125, "")],
+        [(None, network.REACHABLE), (125, network.REACHABLE)],
+        [(None, network.REACHABLE), (0, network.REACHABLE)],
+    ],
+)
+def test_failed_network_probe_never_releases_workload(
+    states: list[tuple[int | None, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = network_plan()
+    current = kubernetes._KubernetesSession(
+        cluster(), kubernetes._Limits.from_policy(enabled()), 3, plan
+    )
+    observations = iter(states)
+
+    async def probe(
+        self: kubernetes._KubernetesSession, boundary: Boundary
+    ) -> tuple[int | None, str]:
+        return next(observations)
+
+    async def invoke(
+        config: kubernetes._Cluster,
+        operation: str,
+        *args: str,
+        stdin: bytes | None = None,
+        **kwargs: object,
+    ) -> tuple[bytes, bytes, int]:
+        assert stdin is not None
+        policy = json.loads(stdin)
+        policy["metadata"]["uid"] = "policy-uid"
+        return json.dumps(policy).encode(), b"", 0
+
+    async def reject(
+        self: kubernetes._KubernetesSession, policy_uid: str, labels: dict[str, str]
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(kubernetes._KubernetesSession, "_probe_state", probe)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "_reject_additive_policies", reject)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    with pytest.raises(SandboxCapabilityError, match="network probe"):
+        asyncio.run(current._enforce_network(BOUNDARY, plan))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("namespace", "other"),
+        ("name", "other"),
+        ("ownerReferences", [{"apiVersion": "v1", "kind": "Secret", "name": NAME, "uid": POD_UID}]),
+        ("ownerReferences", []),
+        ("uid", None),
+    ],
+)
+def test_network_policy_ownership_mutation_fails_before_workload_release(
+    field: str, value: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = network_plan()
+    current = kubernetes._KubernetesSession(
+        cluster(), kubernetes._Limits.from_policy(enabled()), 3, plan
+    )
+
+    async def probe(
+        self: kubernetes._KubernetesSession, boundary: Boundary
+    ) -> tuple[int | None, str]:
+        return None, network.REACHABLE
+
+    async def invoke(
+        config: kubernetes._Cluster,
+        operation: str,
+        *args: str,
+        stdin: bytes | None = None,
+        **kwargs: object,
+    ) -> tuple[bytes, bytes, int]:
+        assert operation == "NetworkPolicy creation"
+        assert stdin is not None
+        policy = json.loads(stdin)
+        policy["metadata"]["uid"] = "policy-uid"
+        policy["metadata"][field] = value
+        return json.dumps(policy).encode(), b"", 0
+
+    monkeypatch.setattr(kubernetes._KubernetesSession, "_probe_state", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    with pytest.raises(SandboxCapabilityError, match="bind"):
+        asyncio.run(current._enforce_network(BOUNDARY, plan))
+
+
+def test_network_probe_manifest_is_validated_with_the_pod() -> None:
+    current = kubernetes._KubernetesSession(
+        cluster(),
+        kubernetes._Limits.from_policy(enabled(memory_bytes=2**26, cpu_cores=0.25)),
+        3,
+        network_plan(),
+    )
+    pod = admitted(current, REQUEST)
+    current._validate(BOUNDARY, pod, REQUEST)
+    _set(("metadata", "labels", "admission-label"), "foreign-policy-target")(pod)
+    with pytest.raises(SandboxCapabilityError, match="labels"):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+@pytest.mark.parametrize("value", [None, [], [{"name": "other"}]])
+def test_missing_or_changed_network_init_container_fails_closed(value: object) -> None:
+    current = kubernetes._KubernetesSession(
+        cluster(),
+        kubernetes._Limits.from_policy(enabled(memory_bytes=2**26, cpu_cores=0.25)),
+        3,
+        network_plan(),
+    )
+    pod = admitted(current, REQUEST)
+    _set(("spec", "initContainers"), value)(pod)
+    with pytest.raises(SandboxCapabilityError, match="network probe"):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_network_policy_release_uses_uid_and_reconciles_uncertain_creation(
+    known: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = session()
+    current._network_requested.add(POD_UID)
+    if known:
+        current._network_uids[POD_UID] = "policy-uid"
+    existing = True
+    calls: list[str] = []
+
+    async def invoke(
+        config: kubernetes._Cluster,
+        operation: str,
+        *args: str,
+        stdin: bytes | None = None,
+        **kwargs: object,
+    ) -> tuple[bytes, bytes, int]:
+        nonlocal existing
+        calls.append(operation)
+        if operation == "NetworkPolicy deletion":
+            assert stdin is not None
+            assert json.loads(stdin)["preconditions"] == {"uid": "policy-uid"}
+            assert (
+                f"--raw=/apis/networking.k8s.io/v1/namespaces/{config.namespace}/networkpolicies/{NAME}"
+                in args
+            )
+            existing = False
+            return b"{}", b"", 0
+        assert operation == "NetworkPolicy reconciliation"
+        policy = network_plan().policy(
+            name=NAME,
+            namespace=config.namespace,
+            labels={kubernetes._OWNER_LABEL: SANDBOX, kubernetes._EXECUTION_LABEL: EXECUTION},
+            selector={},
+            owner_uid=POD_UID,
+        )
+        _set(("metadata", "uid"), "policy-uid")(policy)
+        return json.dumps(policy).encode() if existing else b"", b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    asyncio.run(current._release_network(BOUNDARY))
+    assert calls == [
+        "NetworkPolicy reconciliation",
+        "NetworkPolicy deletion",
+        "NetworkPolicy reconciliation",
+    ]
+    assert not current._network_requested
+    assert not current._network_uids
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_network_policy_cleanup_never_deletes_a_foreign_policy(
+    known: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = session()
+    current._network_requested.add(POD_UID)
+    if known:
+        current._network_uids[POD_UID] = "original-policy-uid"
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        assert operation == "NetworkPolicy reconciliation"
+        return json.dumps({"metadata": {"uid": "replacement", "labels": {}}}).encode(), b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    if known:
+        asyncio.run(current._release_network(BOUNDARY))
+        assert not current._network_requested
+    else:
+        with pytest.raises(SandboxBackendError, match="ownership"):
+            asyncio.run(current._release_network(BOUNDARY))
+        assert POD_UID in current._network_requested
 
 
 @pytest.mark.parametrize(
@@ -331,6 +698,7 @@ TAMPERING = {
     "owner": _set(("metadata", "labels", kubernetes._OWNER_LABEL), "x"),
     "restart": _set(("spec", "restartPolicy"), "Always"),
     "token": _set(("spec", "automountServiceAccountToken"), True),
+    "service account": _set(("spec", "serviceAccountName"), "builder"),
     "links": _set(("spec", "enableServiceLinks"), True),
     "host network": _set(("spec", "hostNetwork"), True),
     "host pid": _set(("spec", "hostPID"), True),
@@ -378,6 +746,65 @@ def test_weakened_admission_is_rejected(mutation: Callable[[dict[str, object]], 
     mutation(pod)
     with pytest.raises((SandboxCapabilityError, SandboxBackendError)):
         current._validate(BOUNDARY, pod, REQUEST)
+
+
+def placed_session() -> kubernetes._KubernetesSession:
+    placed = dataclasses.replace(
+        cluster(),
+        service_account="sandbox-runner",
+        node_selector=(("isolattice.io/pool", "sandbox"), ("kubernetes.io/os", "linux")),
+    )
+    return kubernetes._KubernetesSession(placed, kubernetes._Limits(), 3)
+
+
+def test_service_account_and_node_selector_are_requested_and_verified() -> None:
+    current = placed_session()
+    pod = admitted(current, REQUEST)
+    spec = pod["spec"]
+    assert isinstance(spec, dict)
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["nodeSelector"] == {"isolattice.io/pool": "sandbox", "kubernetes.io/os": "linux"}
+    spec["serviceAccountName"] = "sandbox-runner"
+    spec["nodeSelector"]["topology.kubernetes.io/zone"] = "a"
+    current._validate(BOUNDARY, pod, REQUEST)
+    for mutate in (
+        _set(("spec", "serviceAccountName"), "default"),
+        _set(("spec", "nodeSelector"), {"kubernetes.io/os": "linux"}),
+        _set(("spec", "nodeSelector", "isolattice.io/pool"), "other"),
+    ):
+        changed = copy.deepcopy(pod)
+        mutate(changed)
+        with pytest.raises((SandboxCapabilityError, SandboxBackendError)):
+            current._validate(BOUNDARY, changed, REQUEST)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_account": "Bad_Name"},
+        {"service_account": ""},
+        {"node_selector": {"bad key!": "x"}},
+        {"node_selector": {"pool": "-bad"}},
+        {"node_selector": {"Example.COM/pool": "x"}},
+        {"node_selector": {"pool": "x" * 64}},
+    ],
+)
+def test_invalid_placement_configuration_is_rejected(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"service_account|node_selector"):
+        KubernetesBackend(
+            kubeconfig="kubeconfig", context="kind-test", namespace="ns", image="alpine", **kwargs
+        )
+
+
+def test_node_selector_must_be_a_mapping() -> None:
+    with pytest.raises(TypeError):
+        KubernetesBackend(
+            kubeconfig="k",
+            context="c",
+            namespace="ns",
+            image="alpine",
+            node_selector=[("pool", "x")],  # pyrefly: ignore[bad-argument-type]
+        )
 
 
 def test_unlimited_pod_must_have_no_volumes() -> None:
@@ -487,3 +914,529 @@ def test_deletion_is_uid_preconditioned(
     body = json.loads(kwargs["stdin"])  # pyrefly: ignore[bad-argument-type]
     assert body["preconditions"] == {"uid": POD_UID}
     assert body["gracePeriodSeconds"] == 1
+
+
+def owned_listing(*pods: tuple[str, str, str]) -> bytes:
+    return json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {
+                        "uid": uid,
+                        "name": name,
+                        "labels": {
+                            kubernetes._OWNER_LABEL: SANDBOX,
+                            kubernetes._EXECUTION_LABEL: execution,
+                        },
+                    }
+                }
+                for uid, name, execution in pods
+            ]
+        }
+    ).encode()
+
+
+def test_reconcile_terminates_only_provably_owned_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = "d" * 32
+    listing = owned_listing(
+        (POD_UID, NAME, EXECUTION),
+        ("1f0e0d0c-0b0a-4908-8706-050403020100", "renamed", other),
+    )
+    selectors: list[str] = []
+    terminated: list[Boundary] = []
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(
+        _: object, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        assert operation == "owned Pod listing"
+        selectors.extend(arg for arg in args if arg.startswith("--selector="))
+        return listing, b"", 0
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> object:
+        terminated.append(boundary)
+        return "report"
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
+    with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
+        asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    assert selectors == [f"--selector={kubernetes._OWNER_LABEL}={SANDBOX}"]
+    assert terminated == [Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)]
+
+
+def test_reconcile_returns_every_report_and_rejects_bad_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(*args: object, **kwargs: object) -> tuple[bytes, bytes, int]:
+        return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> object:
+        return boundary.name
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
+    assert asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination)) == (NAME,)
+    with pytest.raises(ValueError, match="sandbox_id"):
+        asyncio.run(backend().reconcile("not-a-sandbox", SandboxPolicy().termination))
+
+
+JOB_POD_UID = "2f0e0d0c-0b0a-4908-8706-050403020100"
+JOB_POD = f"{NAME}-x7k2p"
+
+
+def job_cluster() -> kubernetes._Cluster:
+    return dataclasses.replace(cluster(), jobs=True)
+
+
+def job_session(**kwargs: object) -> kubernetes._KubernetesSession:
+    limits = kubernetes._Limits.from_policy(enabled(**kwargs))
+    return kubernetes._KubernetesSession(job_cluster(), limits, 3)
+
+
+def admitted_job(current: kubernetes._KubernetesSession) -> dict[str, Any]:
+    job = json.loads(json.dumps(current._manifest(REQUEST, NAME, SANDBOX, EXECUTION)))
+    job["metadata"]["uid"] = POD_UID
+    job["spec"]["completionMode"] = "NonIndexed"
+    job["spec"]["suspend"] = False
+    job["spec"]["selector"] = {"matchLabels": {kubernetes._JOB_UID_LABEL: POD_UID}}
+    return job
+
+
+def job_pod(
+    *,
+    uid: str = JOB_POD_UID,
+    name: str = JOB_POD,
+    owner: object = None,
+    state: object = None,
+) -> dict[str, Any]:
+    return {
+        "metadata": {
+            "name": name,
+            "uid": uid,
+            "namespace": "isolattice-test",
+            "labels": {
+                kubernetes._OWNER_LABEL: SANDBOX,
+                kubernetes._EXECUTION_LABEL: EXECUTION,
+                kubernetes._JOB_UID_LABEL: POD_UID,
+                kubernetes._LEGACY_JOB_UID_LABEL: POD_UID,
+                kubernetes._JOB_NAME_LABEL: NAME,
+                kubernetes._LEGACY_JOB_NAME_LABEL: NAME,
+            },
+            "ownerReferences": owner
+            if owner is not None
+            else [
+                {
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": NAME,
+                    "uid": POD_UID,
+                    "controller": True,
+                }
+            ],
+        },
+        "status": {"containerStatuses": state},
+    }
+
+
+def test_workload_must_be_pod_or_job() -> None:
+    with pytest.raises(ValueError, match="workload"):
+        KubernetesBackend(
+            kubeconfig="kubeconfig",
+            context="kind-test",
+            namespace="isolattice-test",
+            image="alpine",
+            workload="deployment",  # pyrefly: ignore[bad-argument-type]
+        )
+
+
+@pytest.mark.parametrize(("version", "available"), [("v1.26.9", False), ("v1.27.0", True)])
+def test_job_mode_requires_job_identity_labels(
+    version: str, available: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def invoke(
+        _: object, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "server discovery":
+            return json.dumps({"serverVersion": {"gitVersion": version}}).encode(), b"", 0
+        body = {"metadata": {"name": "isolattice-test"}, "status": {"phase": "Active"}}
+        return json.dumps(body).encode(), b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    jobs = KubernetesBackend(
+        kubeconfig="kubeconfig",
+        context="kind-test",
+        namespace="isolattice-test",
+        image="alpine",
+        executable="kubectl",
+        workload="job",
+    )
+    report = asyncio.run(jobs.discover())
+    assert report.available is available
+    if available:
+        detail = report.capabilities[Capability.VERIFIED_TERMINATION].detail
+        assert "Job" in detail
+    else:
+        assert "1.27" in (report.error or "")
+
+
+def test_job_manifest_runs_one_attempt_of_the_verified_pod() -> None:
+    current = job_session()
+    job: dict[str, Any] = current._manifest(REQUEST, NAME, SANDBOX, EXECUTION)
+    pod: dict[str, Any] = session()._manifest(REQUEST, NAME, SANDBOX, EXECUTION)
+    assert job["apiVersion"] == "batch/v1"
+    assert job["kind"] == "Job"
+    assert job["metadata"] == pod["metadata"]
+    spec = job["spec"]
+    assert isinstance(spec, dict)
+    assert {key: spec[key] for key in ("backoffLimit", "completions", "parallelism")} == {
+        "backoffLimit": 0,
+        "completions": 1,
+        "parallelism": 1,
+    }
+    assert spec["template"] == {
+        "metadata": {"labels": pod["metadata"]["labels"]},
+        "spec": pod["spec"],
+    }  # pyrefly: ignore[bad-index]
+    current._validate_job(BOUNDARY, admitted_job(current))
+
+
+JOB_TAMPERING = {
+    "name": _set(("metadata", "name"), "other"),
+    "namespace": _set(("metadata", "namespace"), "default"),
+    "owner": _set(("metadata", "labels", kubernetes._OWNER_LABEL), "x"),
+    "retries": _set(("spec", "backoffLimit"), 6),
+    "completions": _set(("spec", "completions"), 2),
+    "parallelism": _set(("spec", "parallelism"), 2),
+    "suspended": _set(("spec", "suspend"), True),
+    "manual selector": _set(("spec", "manualSelector"), True),
+    "indexed": _set(("spec", "completionMode"), "Indexed"),
+    "pod failure policy": _set(("spec", "podFailurePolicy"), {"rules": []}),
+    "per index": _set(("spec", "backoffLimitPerIndex"), 1),
+    "success policy": _set(("spec", "successPolicy"), {"rules": []}),
+    "selector": _set(("spec", "selector", "matchLabels"), {"app": "x"}),
+    "expressions": _set(("spec", "selector", "matchExpressions"), [{"key": "a"}]),
+}
+
+
+@pytest.mark.parametrize("mutation", JOB_TAMPERING.values(), ids=JOB_TAMPERING.keys())
+def test_weakened_job_admission_is_rejected(
+    mutation: Callable[[dict[str, object]], None],
+) -> None:
+    current = job_session()
+    job = admitted_job(current)
+    mutation(job)
+    with pytest.raises(SandboxCapabilityError):
+        current._validate_job(BOUNDARY, job)
+
+
+def admitted_job_pod(current: kubernetes._KubernetesSession) -> dict[str, Any]:
+    """The admitted Pod a Job controller creates from the session's template."""
+    twin = kubernetes._KubernetesSession(
+        cluster(), current._limits, current._grace_seconds, current._network
+    )
+    pod = admitted(twin, REQUEST)
+    pod["metadata"] = job_pod()["metadata"]
+    current._pods[POD_UID] = (JOB_POD, JOB_POD_UID)
+    return pod
+
+
+def network_job_session() -> kubernetes._KubernetesSession:
+    return kubernetes._KubernetesSession(job_cluster(), kubernetes._Limits(), 3, network_plan())
+
+
+@pytest.mark.parametrize(
+    "current", [job_session(), network_job_session()], ids=["plain", "network"]
+)
+def test_job_pod_is_validated_with_its_controller_labels(
+    current: kubernetes._KubernetesSession,
+) -> None:
+    current._validate(BOUNDARY, admitted_job_pod(current), REQUEST)
+    assert current._labels[POD_UID][kubernetes._JOB_UID_LABEL] == POD_UID
+    pod = admitted_job_pod(current)
+    pod["metadata"]["name"] = NAME  # The Job's name, not its recorded Pod's.
+    with pytest.raises(SandboxCapabilityError, match="identity"):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+@pytest.mark.parametrize("mutation", TAMPERING.values(), ids=TAMPERING.keys())
+def test_weakened_job_pod_admission_is_rejected(
+    mutation: Callable[[dict[str, object]], None],
+) -> None:
+    current = kubernetes._KubernetesSession(job_cluster(), limited_session()._limits, 3)
+    pod = admitted_job_pod(current)
+    if mutation is TAMPERING["name"]:
+        pod["metadata"]["name"] = "other"
+    else:
+        mutation(pod)
+    with pytest.raises((SandboxCapabilityError, SandboxBackendError)):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {kubernetes._JOB_UID_LABEL: "ffffffff-0b0a-4908-8706-050403020100"},
+        {kubernetes._LEGACY_JOB_NAME_LABEL: "other"},
+        {"app": "web"},
+    ],
+)
+def test_network_mode_rejects_foreign_job_pod_labels(labels: dict[str, str]) -> None:
+    current = network_job_session()
+    pod = admitted_job_pod(current)
+    pod["metadata"]["labels"].update(labels)
+    with pytest.raises(SandboxCapabilityError, match="labels"):
+        current._validate(BOUNDARY, pod, REQUEST)
+
+
+def listing(*items: dict[str, Any]) -> bytes:
+    return json.dumps({"items": list(items)}).encode()
+
+
+FOREIGN = "ffffffff-0b0a-4908-8706-050403020100"
+
+
+@pytest.mark.parametrize(
+    "pod",
+    [
+        job_pod(owner=[]),
+        job_pod(owner=[{"kind": "Job", "uid": POD_UID}]),
+        job_pod(owner=[{"kind": "Job", "uid": FOREIGN, "controller": True}]),
+        job_pod(owner=[{"kind": "ReplicaSet", "uid": POD_UID, "controller": True}]),
+        job_pod(
+            owner=[
+                {"kind": "Job", "uid": POD_UID, "controller": True},
+                {"kind": "Job", "uid": POD_UID, "controller": True},
+            ]
+        ),
+        job_pod(uid="not-a-uid"),
+        job_pod(name="Not_A_Name"),
+    ],
+)
+def test_job_pods_without_provable_ownership_are_refused(
+    pod: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def invoke(*args: object, **kwargs: object) -> tuple[bytes, bytes, int]:
+        return listing(pod), b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    with pytest.raises(SandboxBackendError, match="ownership"):
+        asyncio.run(job_session()._job_pods(BOUNDARY))
+
+
+def job_object(uid: str = POD_UID) -> dict[str, Any]:
+    return {
+        "metadata": {
+            "name": NAME,
+            "uid": uid,
+            "namespace": "isolattice-test",
+            "labels": {kubernetes._OWNER_LABEL: SANDBOX, kubernetes._EXECUTION_LABEL: EXECUTION},
+        }
+    }
+
+
+def job_api(
+    monkeypatch: pytest.MonkeyPatch,
+    pods: list[list[dict[str, Any]]],
+    job: dict[str, Any] | None,
+    calls: list[tuple[str, tuple[str, ...], Any]] | None = None,
+) -> None:
+    """Fake API: each Pod listing returns the next state; deletions are recorded."""
+    states = iter(pods)
+    last: list[dict[str, Any]] = []
+
+    async def invoke(
+        _: object, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        nonlocal last
+        if calls is not None:
+            calls.append((operation, args, kwargs.get("stdin")))
+        if operation == "Job Pod listing":
+            assert args[-2] == f"--selector={kubernetes._JOB_UID_LABEL}={POD_UID}"
+            last = next(states, last)
+            return listing(*last), b"", 0
+        if operation == "Job inspection":
+            return (json.dumps(job).encode() if job is not None else b""), b"", 0
+        return b"", b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+
+
+def test_await_job_pod_records_the_single_controller_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kubernetes.asyncio, "sleep", _no_sleep)
+    job_api(monkeypatch, [[], [job_pod()]], job_object())
+    current = job_session()
+    pod = asyncio.run(current._await_job_pod(BOUNDARY))
+    assert pod["metadata"]["uid"] == JOB_POD_UID  # pyrefly: ignore[bad-index]
+    assert current._pod_ref(BOUNDARY) == (JOB_POD, JOB_POD_UID)
+    assert current._pod_name(BOUNDARY) == JOB_POD
+
+
+async def _no_sleep(_: float) -> None:
+    return None
+
+
+@pytest.mark.parametrize(
+    ("pods", "job", "error", "match"),
+    [
+        (
+            [[job_pod(), job_pod(uid=FOREIGN, name=f"{NAME}-zzzzz")]],
+            job_object(),
+            SandboxCapabilityError,
+            "several Pods",
+        ),
+        ([[]], None, kubernetes.SandboxExecutionError, "disappeared"),
+        ([[]], job_object(FOREIGN), kubernetes.SandboxExecutionError, "disappeared"),
+    ],
+)
+def test_await_job_pod_fails_closed(
+    pods: list[list[dict[str, Any]]],
+    job: dict[str, Any] | None,
+    error: type[Exception],
+    match: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_api(monkeypatch, pods, job)
+    current = job_session()
+    with pytest.raises(error, match=match):
+        asyncio.run(current._await_job_pod(BOUNDARY))
+    assert current._pod_ref(BOUNDARY) is None
+
+
+def test_await_job_pod_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    job_api(monkeypatch, [[]], job_object())
+    current = kubernetes._KubernetesSession(
+        dataclasses.replace(job_cluster(), startup_timeout=0.05), kubernetes._Limits(), 3
+    )
+    with pytest.raises(kubernetes.SandboxExecutionError, match="startup timeout"):
+        asyncio.run(current._await_job_pod(BOUNDARY))
+
+
+def test_unknown_job_pod_is_never_inspected_or_attached(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def invoke(*args: object, **kwargs: object) -> tuple[bytes, bytes, int]:
+        raise AssertionError("no API call is needed without a recorded Pod")
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    current = job_session()
+    assert asyncio.run(current._inspect(BOUNDARY)) is None
+    with pytest.raises(SandboxBackendError, match="no verified Pod"):
+        current._pod_name(BOUNDARY)
+
+
+RUNNING = [{"name": "workload", "state": {"running": {}}}]
+EXITED = [{"name": "workload", "state": {"terminated": {"exitCode": 4}}}]
+
+
+@pytest.mark.parametrize(
+    ("pods", "job", "state", "code"),
+    [
+        ([], None, BoundaryState.ABSENT, None),
+        ([], job_object(FOREIGN), BoundaryState.ABSENT, None),
+        ([], job_object(), BoundaryState.CREATED, None),
+        ([job_pod(state=RUNNING)], None, BoundaryState.RUNNING, None),
+        ([job_pod(state=EXITED)], job_object(), BoundaryState.EXITED, 4),
+        (
+            [job_pod(), job_pod(uid=FOREIGN, name=f"{NAME}-zzzzz")],
+            job_object(),
+            BoundaryState.UNKNOWN,
+            None,
+        ),
+    ],
+)
+def test_job_driver_observes_the_job_and_its_pods(
+    pods: list[dict[str, Any]],
+    job: dict[str, Any] | None,
+    state: BoundaryState,
+    code: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_api(monkeypatch, [pods], job)
+    driver = kubernetes._KubernetesDriver(job_cluster(), job_session(), BOUNDARY)
+    observation = asyncio.run(driver.observe())
+    assert observation.state is state
+    assert observation.exit_code == code
+    assert asyncio.run(driver.exists()) is (bool(pods) or state is BoundaryState.CREATED)
+
+
+def test_job_deletion_removes_the_job_before_each_owned_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, tuple[str, ...], Any]] = []
+    job_api(monkeypatch, [[job_pod()]], job_object(), calls)
+    driver = kubernetes._KubernetesDriver(job_cluster(), job_session(), BOUNDARY)
+    asyncio.run(driver.signal(force=True))
+    deletions = [
+        (op, args, json.loads(body)) for op, args, body in calls if op.endswith("deletion")
+    ]  # pyrefly: ignore[bad-argument-type]
+    assert [(op, args[1]) for op, args, _ in deletions] == [
+        ("Job deletion", f"--raw=/apis/batch/v1/namespaces/isolattice-test/jobs/{NAME}"),
+        ("Pod deletion", f"--raw=/api/v1/namespaces/isolattice-test/pods/{JOB_POD}"),
+    ]
+    job_body, pod_body = (body for _, _, body in deletions)
+    assert job_body["preconditions"] == {"uid": POD_UID}
+    assert job_body["propagationPolicy"] == "Foreground"
+    assert pod_body["preconditions"] == {"uid": JOB_POD_UID}
+    assert job_body["gracePeriodSeconds"] == pod_body["gracePeriodSeconds"] == 1
+
+
+def test_job_network_policy_is_owned_by_the_job() -> None:
+    policy: dict[str, Any] = network_plan().policy(
+        name=NAME,
+        namespace="isolattice-test",
+        labels={},
+        selector={kubernetes._EXECUTION_LABEL: EXECUTION},
+        owner_uid=POD_UID,
+        owner_kind="Job",
+        owner_api_version="batch/v1",
+    )
+    assert policy["metadata"]["ownerReferences"] == [
+        {"apiVersion": "batch/v1", "kind": "Job", "name": NAME, "uid": POD_UID}
+    ]
+
+
+def test_reconcile_releases_jobs_first_and_skips_their_pods(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    standalone = "3f0e0d0c-0b0a-4908-8706-050403020100"
+    other = "d" * 32
+    controlled = job_pod()
+    controlled["metadata"]["name"] = f"isolattice-{EXECUTION}-x7k2p"
+    terminated: list[tuple[bool, Boundary]] = []
+    operations: list[str] = []
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return job_cluster()
+
+    async def invoke(
+        _: object, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        operations.append(operation)
+        if operation == "owned Job listing":
+            return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
+        assert operation == "owned Pod listing"
+        pods = json.loads(owned_listing((standalone, f"isolattice-{other}", other)))["items"]
+        return listing(controlled, *pods), b"", 0
+
+    async def terminate(
+        self: kubernetes._KubernetesSession, boundary: Boundary, *args: object
+    ) -> object:
+        terminated.append((self._cluster.jobs, boundary))
+        return boundary.name
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
+    reports = asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    assert operations == ["owned Job listing", "owned Pod listing"]
+    assert reports == (NAME, f"isolattice-{other}")
+    assert terminated == [
+        (True, Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)),
+        (False, Boundary(standalone, f"isolattice-{other}", SANDBOX, other, start_requested=True)),
+    ]

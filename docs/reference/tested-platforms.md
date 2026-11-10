@@ -44,6 +44,7 @@ labelled as its own is left behind.
 | Live Docker Engine | Ubuntu | `DockerBackend` against the runner's Docker Engine |
 | Live Kubernetes | Ubuntu | `KubernetesBackend` against a single-node kind cluster |
 | Live Linux namespaces | Ubuntu 24.04 | `LinuxNamespaceBackend` in a delegated systemd scope: namespaces, cgroup v2 limits, seccomp and Landlock |
+| Live macOS Seatbelt | macOS 15 and 26, Apple silicon and Intel | `MacOSSeatbeltBackend`: filesystem, network, process and signal denials, executable checks, timeouts, graceful and forced termination, an orphaned workload, a crashed caller, workspace snapshots and the example |
 | Live Windows | Windows Server 2025, Python 3.12 and 3.14 | `WindowsJobBackend`, the ACL grants, and every `WindowsAppContainerBackend` case, including the check for leftover AppContainer profiles |
 
 The SSH job covers the default Podman profile. Checkpoints, resource limits and S3
@@ -65,21 +66,25 @@ run in the main Podman job.
 Maintainers also run the live suites on Windows 11 with Podman Desktop (a Podman
 machine reached over SSH, rootless and rootful), Podman's Docker-compatible API,
 a kind cluster and WSL 2 with a delegated systemd scope.
+The local kind v0.33.0 / Kubernetes v1.37.0 cluster on rootful Podman with kindnet exercised owned
+NetworkPolicies: unrestricted reachability as a control, deny-all, a TCP CIDR/port
+allowlist, foreign additive-policy rejection and Pod/policy cleanup. These new
+network cases have not been run in hosted CI; no CI run was triggered for them.
+The remote service suite (`tests/integration/test_remote_podman.py` and the
+`podman_remote.py` example) ran twice against the rootless Podman machine:
+execution through `RemoteServer`, lease expiry, and reconciliation after the server
+process was killed. It has not been run in hosted CI yet.
 
 ## Not covered
 
-- **Native macOS sandboxing.** There is no macOS backend, so macOS jobs run only the
-  core suite. Hosted macOS runners can't start a Podman machine because they don't
-  support nested virtualization. On a Mac, use a container backend with a local
-  Podman machine or a remote engine.
+- **Container backends on macOS.** Hosted macOS runners can't start a Podman machine
+  because they don't support nested virtualization; the container backends are
+  tested on Linux, where they enforce the same boundary.
 - **Restricted low-integrity tokens on hosted Windows.** Hosted runners either
   disable User Account Control or can't initialize a low-integrity process. The
   backend reports the token as unavailable and refuses the policy; it doesn't fall
   back.
-- **The Isolattice remote service.** The
-  [remote backend protocol](../architecture/15-remote-backend-protocol.md) is
-  proposed. Remote engines through Podman, Docker or Kubernetes connections are
-  supported and tested.
+- **The remote service in hosted CI.** It is verified locally only; see above.
 
 ## Related
 

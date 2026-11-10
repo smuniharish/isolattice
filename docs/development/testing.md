@@ -29,8 +29,10 @@ the native suites are selected by platform instead of a marker.
 
 The unit suite covers runtime models, the async runtime, termination,
 artifacts, fault injection, extension points, the S3 store against an in-memory client,
+the remote service over loopback (`test_remote.py`, including mutual TLS),
 and the backend contracts (Podman, Docker, Kubernetes, Linux, Windows Job Object,
-AppContainer) with recorded engine responses. It also tests the repository
+AppContainer) with recorded engine responses. BSD jobs skip the remote tests when
+their OS-packaged aiohttp predates the `remote` extra's floor. It also tests the repository
 tooling: `scripts/validate_repository.py`, `scripts/check_live_skips.py` and the
 example inventory.
 
@@ -109,8 +111,10 @@ uv run pytest -m podman
 
 Use a trusted image containing `/bin/sh` and BusyBox utilities (for example
 Alpine). The `podman` marker covers `test_podman_backend.py`,
-`test_podman_resources.py`, `test_podman_instance.py` and
-`test_podman_container_snapshot.py`. Configure all three profiles to run every
+`test_podman_resources.py`, `test_podman_instance.py`,
+`test_podman_container_snapshot.py` and `test_remote_podman.py`, which runs the
+remote service over the default profile: execution, lease expiry and reconciliation
+after the server process is killed. Configure all three profiles to run every
 case, including every Podman example script. On a WSL-based Podman machine,
 [scripts/podman-machine/Install-IsolatticeRootless.ps1](https://github.com/smuniharish/isolattice/blob/main/scripts/podman-machine/Install-IsolatticeRootless.ps1)
 installs a rootless service with delegated controllers and registers a
@@ -155,11 +159,16 @@ uv run pytest -m s3
 ```
 
 [tests/integration/test_s3_store.py](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_s3_store.py)
-runs the `check_artifact_store` conformance check, a multipart round trip, and a
-wrong-credentials check that must fail closed without leaking the secret. Its
-tamper-detection test round-trips a Podman workspace snapshot, so it also needs
-the default Podman profile. Every test writes below a unique key prefix and
-deletes it afterwards. The maintainer verified the suite against RustFS 1.0.4
+runs the `check_artifact_store` conformance check, a multipart round trip,
+concurrent no-overwrite publication, stale-ETag rejection, existing-object
+compatibility, and a wrong-credentials check that must fail closed without leaking
+the secret. Its
+tamper-detection tests round-trip both unsigned and Ed25519-signed Podman
+workspace snapshots, so they also need the default Podman profile and the
+`signing` extra. Every test writes below a unique key prefix and deletes it
+afterwards, including any incomplete multipart uploads. The credentials therefore
+need permission to list and delete objects and to list and abort multipart uploads
+in the test bucket. The maintainer verified the suite against RustFS 1.0.4
 running in rootless Podman.
 
 ### Linux namespaces

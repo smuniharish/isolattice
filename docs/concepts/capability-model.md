@@ -36,6 +36,7 @@ what its technology can do in general. `Sandbox.discover()` returns one
 | `WORKSPACE` | A persistent workspace shared by an instance's executions. |
 | `SNAPSHOTS` | Workspace snapshots can be published and restored. |
 | `CHECKPOINTS` | A running execution can be checkpointed and restored. |
+| `PAUSE` | A running execution can be frozen as a whole and resumed. |
 
 Evidence is specific. For example, the Podman backend reports
 `NETWORK_ISOLATION` as `LIMITED` ("only an engine-created network namespace with

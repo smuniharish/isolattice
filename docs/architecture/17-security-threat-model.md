@@ -27,15 +27,18 @@
 | Privilege escalation | uid 65534, all capabilities dropped, `no_new_privs`, seccomp; Linux adds Landlock; AppContainer uses a lowbox token | Kernel vulnerabilities; Windows Job Object is not a security boundary |
 | Network access | `network=NONE` enforced where supported; other settings require explicit `ENABLED` | Kubernetes and Windows Job Object do not isolate the network |
 | Resource exhaustion | Memory, CPU and process limits, instance budgets, scratch caps, bounded output and queues, deadlines | Limits vary by backend; host-wide contention remains |
-| Malicious archives | Size and member limits, path and type validation, `tarfile.data_filter`, manifest and SHA-256 verification, no overwrite | A store that serves different bytes than it accepted is detected, not prevented |
+| Malicious archives | Size and member limits, path and type validation, `tarfile.data_filter`, manifest and SHA-256 verification, optional caller-trusted Ed25519 signatures, no overwrite | Signatures authenticate manifest contents, not authorization or confidentiality; a trusted signer can sign malicious artifacts |
 | Secret leakage | Environment starts empty; events and reports never contain argv, environment values, stdin or output; S3 credentials hidden from `repr` | Workloads can print what they are given |
 | Cleanup lost on cancellation or crash | Owned cleanup tasks, hard `cleanup_deadline`, late cleanup tracking, labelled resources for operator reconciliation | A killed host process cannot clean up; labels allow manual cleanup |
 
 ## Out of scope
 
 Hypervisor-grade isolation, side channels, a compromised kernel, engine, cluster or
-artifact store, privileged containers, host mounts and custom runtimes. The macOS and
-remote backends are proposed and have no threat model of their own yet.
+artifact store, privileged containers, host mounts and custom runtimes. The macOS
+Seatbelt backend runs workloads as the calling user on the shared host kernel; see
+[macOS](../backends/macos.md). The remote service
+adds a trusted server and an authenticated, owner-scoped client channel; see the
+[remote backend protocol](15-remote-backend-protocol.md#trust-model).
 
 See the [security model](../concepts/security-model.md), the
 [guarantees](../security/guarantees.md), the

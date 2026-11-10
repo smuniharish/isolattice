@@ -10,7 +10,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
@@ -22,6 +22,7 @@ from ..errors import (
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxError,
     SandboxExecutionError,
     TerminationVerificationError,
 )
@@ -39,7 +40,15 @@ from ..models import (
     _positive_number,
 )
 from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
-from ._cli import CommandError, CommandResult, json_object, mapping, reap_client, run_command
+from ._cli import (
+    CommandError,
+    CommandResult,
+    json_object,
+    mapping,
+    reap_client,
+    reconcilable_id,
+    run_command,
+)
 from ._podman_log_filter import parse_timestamp
 
 if TYPE_CHECKING:
@@ -274,6 +283,27 @@ def _identifier(value: object, context: str) -> str:
     return value
 
 
+def _can_pause(engine: _Engine) -> bool:
+    # Rootless engines can freeze a container only through the cgroup v2 freezer.
+    return engine.cgroup_version == "v2" or not engine.rootless
+
+
+def _pause_evidence(available: bool, engine: _Engine | None) -> CapabilityEvidence:
+    if not available or engine is None:
+        return CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "engine identity has not been established"
+        )
+    if not _can_pause(engine):
+        return CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "rootless Podman needs cgroup v2 to freeze a container"
+        )
+    return CapabilityEvidence(
+        CapabilityState.SUPPORTED,
+        "the container cgroup is frozen and the paused state is inspected; a paused "
+        "container is resumed before termination",
+    )
+
+
 def _report(
     available: bool, error: str | None = None, *, engine: _Engine | None = None
 ) -> BackendReport:
@@ -291,6 +321,10 @@ def _report(
         ),
         Capability.NETWORK_ISOLATION: CapabilityEvidence(
             limited, "only an engine-created network namespace with networking disabled"
+        ),
+        Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "network mode none has no egress filtering; an allowlist cannot be enforced",
         ),
         Capability.PROCESS_ISOLATION: CapabilityEvidence(
             limited, "private container PID namespace; hostile-workload qualification incomplete"
@@ -312,6 +346,7 @@ def _report(
             "and pause-consistent root-filesystem exports restored as owned images",
         ),
         Capability.CHECKPOINTS: _checkpoint_evidence(available, engine),
+        Capability.PAUSE: _pause_evidence(available, engine),
         Capability.INSTANCE_LIMITS: _instance_evidence(available, engine, controllers),
         Capability.DISK_LIMIT: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
@@ -573,7 +608,9 @@ class PodmanBackend(Backend):
                     f"required capability {capability.value} needs an explicit budget"
                 )
         skipped = {*resource_budgets, Capability.CHECKPOINTS}
-        _require_supported(policy, _report(True), skipped | {Capability.INSTANCE_LIMITS})
+        _require_supported(
+            policy, _report(True), skipped | {Capability.INSTANCE_LIMITS, Capability.PAUSE}
+        )
         engine = await self._probe()
         _require_supported(policy, _report(True, engine=engine), skipped)
         needed = limits.controllers | (budget.controllers if budget is not None else frozenset())
@@ -612,6 +649,81 @@ class PodmanBackend(Backend):
                 cleanup.error,
             )
         return session
+
+    @override
+    async def reconcile(
+        self, sandbox_id: str, policy: TerminationPolicy
+    ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconcilable_id(sandbox_id)
+        engine = await self._probe()
+        session = _PodmanSession(engine, sandbox_id=sandbox_id)
+        session._pod_name = f"isolattice-{sandbox_id}"
+        session._volume = f"isolattice-{sandbox_id}-workspace"
+        session._import_attempted = True
+        found: set[str] = set()
+        for selector in (f"label={_OWNER_LABEL}={sandbox_id}", f"name=^isolattice-{sandbox_id}-"):
+            listing = await _invoke(
+                engine,
+                "owned container listing",
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--quiet",
+                "--filter",
+                selector,
+            )
+            found.update(
+                _identifier(line, "owned container listing")
+                for line in listing.stdout.decode("ascii", "replace").split()
+            )
+        reports: list[TerminationReport] = []
+        failures: list[BaseException] = []
+        for identifier in sorted(found):
+            try:
+                boundary = await self._reconciled_boundary(engine, identifier, sandbox_id)
+                if boundary is not None:
+                    reports.append(await session.terminate(boundary, policy, asyncio.Event()))
+            except BaseException as error:
+                failures.append(error)
+        try:
+            await session.close()
+        except BaseException as error:
+            failures.append(error)
+        raise_combined("Podman reconciliation failed", *failures)
+        return tuple(reports)
+
+    @staticmethod
+    async def _reconciled_boundary(
+        engine: _Engine, identifier: str, sandbox_id: str
+    ) -> Boundary | None:
+        """Rebuild an owned boundary; a container that vanished needs no reconciliation."""
+        exists = await _invoke(
+            engine, "container existence check", "container", "exists", identifier, accepted=(0, 1)
+        )
+        if exists.returncode == 1:
+            return None
+        inspect = await _invoke(
+            engine, "container reconciliation", "container", "inspect", identifier,
+            "--format", "{{json .}}",
+        )  # fmt: skip
+        data = _object(inspect.stdout, "container reconciliation")
+        labels = _mapping(_mapping(data.get("Config"), "container config").get("Labels"), "labels")
+        execution = labels.get(_EXECUTION_LABEL)
+        name = data.get("Name")
+        if not isinstance(name, str) or not name.startswith(f"isolattice-{sandbox_id}-"):
+            # A restored container of another sandbox keeps the checkpointed labels.
+            return None
+        if (
+            labels.get(_OWNER_LABEL) != sandbox_id
+            or not isinstance(execution, str)
+            or name != f"isolattice-{sandbox_id}-{execution}"
+        ):
+            raise SandboxBackendError(
+                f"cannot prove ownership of container {identifier[:12]} by identity; "
+                "reconcile it manually"
+            )
+        # Starting is treated as requested so termination also prevents a delayed start.
+        return Boundary(identifier, name, sandbox_id, execution, start_requested=True)
 
 
 async def _probe_checkpoint(engine: _Engine, sandbox_id: str) -> None:
@@ -850,6 +962,7 @@ class _PodmanSession(BackendSession):
         self._volume: str | None = None
         self._volume_ready = False
         self._marks: dict[str, int | None] = {}
+        self._paused: set[str] = set()
         self._closed = False
 
     @property
@@ -1588,6 +1701,36 @@ class _PodmanSession(BackendSession):
             resume.interrupted,
         )
 
+    @override
+    async def pause_boundary(self, boundary: Boundary) -> None:
+        if not _can_pause(self._engine):
+            raise SandboxCapabilityError(_pause_evidence(True, self._engine).detail)
+        data = await self._inspect(boundary)
+        if _mapping(data.get("State"), "container state").get("Status") != "running":
+            raise SandboxExecutionError("only a running Podman container can be paused")
+        # Recorded first so termination resumes a container whose pause was interrupted.
+        self._paused.add(boundary.boundary_id)
+        try:
+            await _invoke(self._engine, "container pause", "pause", boundary.boundary_id)
+            data = await self._inspect(boundary)
+            if _mapping(data.get("State"), "container state").get("Status") != "paused":
+                raise SandboxBackendError("Podman did not pause the container")
+        except BaseException as error:
+            resume = await settle(asyncio.create_task(self._resume(boundary)))
+            if resume.error is None:
+                self._paused.discard(boundary.boundary_id)
+            raise_with_cleanup(
+                "Podman pause and resume failed", error, resume.error, resume.interrupted
+            )
+
+    @override
+    async def resume_boundary(self, boundary: Boundary) -> None:
+        await self._resume(boundary)
+        data = await self._inspect(boundary)
+        if _mapping(data.get("State"), "container state").get("Status") == "paused":
+            raise SandboxBackendError("Podman did not resume the container")
+        self._paused.discard(boundary.boundary_id)
+
     async def _resume(self, boundary: Boundary) -> None:
         try:
             await _invoke(self._engine, "container unpause", "unpause", boundary.boundary_id)
@@ -1665,8 +1808,29 @@ class _PodmanSession(BackendSession):
         policy: TerminationPolicy,
         force_requested: asyncio.Event,
     ) -> TerminationReport:
-        return await terminate_boundary(
-            _PodmanDriver(self._engine, self, boundary), policy, force_requested
+        thaw: BaseException | None = None
+        if boundary.boundary_id in self._paused:
+            # A frozen workload cannot handle SIGTERM, so graceful termination needs a resume.
+            try:
+                await self._resume(boundary)
+                self._paused.discard(boundary.boundary_id)
+            except SandboxError as error:
+                thaw = error
+        try:
+            report = await terminate_boundary(
+                _PodmanDriver(self._engine, self, boundary), policy, force_requested
+            )
+        except BaseException as error:
+            raise_with_cleanup("Podman resume and termination failed", error, thaw)
+        self._paused.discard(boundary.boundary_id)
+        if thaw is None:
+            return report
+        return replace(
+            report,
+            notes=(
+                *report.notes,
+                f"the paused container could not be resumed first ({type(thaw).__name__})",
+            ),
         )
 
 

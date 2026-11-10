@@ -32,17 +32,27 @@
   cgroup namespaces; read-only pivoted root; uid 65534 without capabilities;
   `no_new_privs`, seccomp and Landlock; delegated cgroup v2 budgets; verified
   `cgroup.kill` termination. Verified live on WSL 2.
+- `MacOSSeatbeltBackend`: a trusted launcher applies a deny-default Seatbelt
+  profile with `sandbox_init`, denying network access, process creation, Mach
+  services and access outside the read-only paths, scratch directory and
+  workspace. Each execution is one process identified by PID and start time,
+  supervised with kqueue and killed when the caller exits; discovery re-verifies
+  every denial. Verified live on macOS 15 and 26, Apple silicon and Intel.
 - `WindowsAppContainerBackend`: a per-instance LPAC profile, a
   private ACL-protected directory, nested instance and execution Job Objects,
   optional read-only grants and workspace snapshots. Verified live denial of
   network, user files, registry writes, host processes, scheduled tasks and WMI.
 - `DockerBackend` for one explicit Docker API endpoint: read-only
   root, no network, UID 65534, no capabilities, verified cgroup limits and
-  owned removal. Verified through Podman's Docker-compatible API and Docker
-  Engine 29.9.3 running in `docker:dind`.
+  owned removal. Verified against Docker Engine and Podman's Docker-compatible
+  API.
 - `KubernetesBackend`: owned Pods in an explicit namespace,
   restricted security contexts, kernel-verified memory/CPU limits and
-  UID-preconditioned deletion. Requires `network=ENABLED`; verified on kind.
+  UID-preconditioned deletion. Optional owned NetworkPolicies with an in-Pod
+  startup canary enforce deny-all or CIDR/protocol/port egress allowlists.
+  The CNI and cluster policy administration remain trusted; verified on kind.
+- Separate `SandboxPolicy.startup_timeout` bounds boundary allocation and verified
+  startup; the workload execution deadline begins after backend launch.
 - `WindowsJobBackend(restricted_token=True)`: low-integrity restricted token
   with Administrators deny-only and no privileges; hardening, not isolation.
 - Podman container root snapshots: pause-consistent export of a running
@@ -51,15 +61,56 @@
 - `SandboxPolicy.scratch_inodes` caps the scratch tmpfs inode count on the Linux
   namespace backend and Docker Engine; Podman, Docker API via Podman and
   Kubernetes reject it.
+- Optional `isolattice[otel]` integration records lifecycle event counts through an
+  injected OpenTelemetry meter without exporting IDs, event details or workload data.
+- Optional `isolattice[fastapi]` extra supports a live-tested FastAPI lifespan
+  example with an injected backend and a fixed, non-user-controlled command.
+- Optional `isolattice[signing]` extra signs snapshot and checkpoint manifests
+  with caller-owned Ed25519 keys; restoring signed artifacts requires an
+  explicitly trusted verifier.
 - Hosted CI runs the core suite on Ubuntu, Windows and macOS (x64 and arm64,
   Python 3.12 to 3.15), ten Linux distributions and three BSDs, plus live jobs
   for Podman (rootless, rootful, CRIU, SSH), Docker Engine, kind, Linux
-  namespaces and Windows Job Object and AppContainer.
+  namespaces, macOS Seatbelt and Windows Job Object and AppContainer.
 - Every backend is selected by constructing it and passing it to
   `Sandbox(backend=...)`. Containers, Pods, namespaces and AppContainers share
   the host or node kernel, so kernel, engine, runtime or cluster exploits are
   out of scope; Windows Job Objects are containment only, not a security
   boundary.
-- macOS and remote backends, Kubernetes Jobs, RBAC and volumes, workspace disk
+- Optional `isolattice[remote]` service: `RemoteServer` serves one backend to
+  token-authenticated, owner-scoped `RemoteBackend` clients over HTTP and a
+  WebSocket, with TLS required beyond loopback and optional mutual TLS. Sessions
+  have server-side leases, idempotent creation journaled in SQLite and
+  reconciliation of owned resources after a crash through `Backend.reconcile`
+  (Podman, Docker and Kubernetes). Clients place sessions by free capacity and
+  fail over only on definitive rejection. Verified live over rootless Podman.
+- Remote placement strategies: least-loaded, priority, round-robin,
+  lowest-latency and caller-supplied `PlacementStrategy` implementations.
+- Kubernetes: an explicit `service_account` (its token is never mounted),
+  `node_selector` placement and an operator RBAC manifest.
+- Observability: a hash-chained, HMAC-keyed JSON Lines audit log with
+  `verify_audit_log`, bounded `RecordingEventSink` retention, fan-out and
+  redacting event sinks, `SecretRedactor` and `RegexRedactor` for captured and
+  streamed output, and `Sandbox.diagnostics()`.
+- `ExecutionHandle.pause()` and `resume()` freeze and thaw a whole boundary
+  through the Linux cgroup freezer and the Podman and Docker engine pause
+  (cgroup v2 or rootful), reported as `Capability.PAUSE`. Termination resumes a
+  paused boundary before stopping it.
+- Docker Engine workspaces and snapshots: an owned local `/workspace` volume
+  re-verified in every container, an opt-in writable root, workspace export and
+  import through a never-started hardened helper container with ownership and
+  modes normalized, and pause-consistent root snapshots restored as owned
+  images. Closing removes the helper, volume and image and verifies each is gone.
+  Podman's Docker-compatible API refuses them. Verified live on Docker Engine.
+- Custom remote authenticators: `RemoteServer` refuses an owner that is not a 1
+  to 128 character string and fails closed when an `Authenticator` raises;
+  `isolattice.testing.check_authenticator` checks implementations, and example 14
+  runs a signed expiring-token authenticator against rootless Podman.
+- Kubernetes Jobs: `KubernetesBackend(workload="job")` runs each execution as a
+  single-attempt `batch/v1` Job whose admitted controls and controller-owned Pod
+  are verified, releases the Job (foreground, by UID) before its Pods, owns the
+  NetworkPolicy by the Job, and reconciles orphaned Jobs first. The operator RBAC
+  manifest grants Job access. Verified live on kind under the operator identity.
+- Kubernetes volumes, migration of running workloads, workspace disk
   quotas and rootless instance budgets or checkpoints are not implemented.
 - Node-based Markdown tooling is installed globally rather than in the repository.

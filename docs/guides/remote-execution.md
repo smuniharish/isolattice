@@ -1,57 +1,168 @@
 # Remote execution
 
-!!! note "Remote engines are supported; the Isolattice remote service is proposed"
-    Podman, Docker and Kubernetes backends can drive an engine or cluster on another
-    machine today, and CI tests the Podman `ssh://` path on every push. A dedicated
-    Isolattice remote service, with leases, failover and orphan reconciliation, is a
-    **proposed** design with no implementation.
+Isolattice can run workloads on another machine in two ways:
 
-## What exists today
+- **Remote engine.** Point `PodmanBackend`, `DockerBackend` or `KubernetesBackend`
+  at an engine on another host. The Isolattice runtime stays on your host. See the
+  [remote backend page](../backends/remote.md#remote-engines).
+- **Remote service.** Run `RemoteServer` next to the engine and connect with
+  `RemoteBackend`. The server owns enforcement, leases and cleanup, and reconciles
+  its sessions after a crash. This guide covers the service.
 
-Every implemented backend runs workloads through an engine or operating system that
-the Python process reaches directly:
+Install the extra on both hosts:
 
-- The Linux namespace and Windows backends run on the same host as your code.
-- `PodmanBackend`, `DockerBackend` and `KubernetesBackend` drive an engine client
-  (`podman`, `docker`, `kubectl`). That client can talk to an engine on
-  another machine through its own connection mechanism: a Podman `ssh://`
-  connection, a Docker host URL or a kubeconfig context. The Isolattice runtime,
-  its termination verification and its artifact staging stay on the client host.
-  See the [remote engines](../backends/remote.md) page.
+```bash
+pip install "isolattice[remote]"
+```
 
-These backends share the host or node kernel, so kernel, engine and cluster
-exploits are out of scope wherever the engine runs.
+## Run a server
 
-Using an engine connection to a remote host is not the proposed Isolattice remote
-service. There are no leases, no endpoint failover and no orphan reconciliation across
-hosts; if the client host disappears, cleanup depends on the engine (for example the
-Kubernetes `activeDeadlineSeconds` backstop) and operator reconciliation by label.
+The server serves exactly one backend. Bind beyond loopback only with TLS; the
+constructor refuses otherwise. Keep the journal on durable storage, because a
+restarted server reconciles the sessions it lists.
 
-## The proposed design
+```python
+import asyncio
+import os
+import ssl
 
-The [remote backend protocol](../architecture/15-remote-backend-protocol.md) describes
-a possible future backend that would delegate execution to an Isolattice service on
-another host. In outline, it covers:
+from isolattice import PodmanBackend
+from isolattice.remote import RemoteServer, TokenAuthenticator
 
-- an authenticated service that owns enforcement, with operator-configured trusted
-  endpoints, credentials and accepted capability evidence;
-- idempotent creation and execution requests, where a lost response is UNKNOWN until
-  reconciled rather than a reason to run again elsewhere;
-- server-owned leases, so a client that disappears cannot orphan workloads
-  indefinitely, and server-side reconciliation of orphaned boundaries;
-- endpoint scheduling and failover filtered by required guarantees, health and
-  capacity;
-- bounded, resumable event and output streams with explicit sequence gaps.
 
-The design is subject to architecture review and approval before any implementation.
-See also the [remote backend page](../backends/remote.md) and the
-[comparison with remote execution services](../comparisons/remote-execution-vs-isolattice.md).
+async def serve() -> None:
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain("server.pem", "server-key.pem")
+    context.load_verify_locations("clients-ca.pem")
+    context.verify_mode = ssl.CERT_REQUIRED  # mutual TLS
 
-## What to do instead
+    server = RemoteServer(
+        PodmanBackend(connection="podman-rootless", image="docker.io/library/alpine:3.22"),
+        TokenAuthenticator({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"}),
+        journal="/var/lib/isolattice/remote.sqlite3",
+        host="0.0.0.0",
+        port=8443,
+        ssl_context=context,
+        max_sessions=32,
+        lease_seconds=30,
+    )
+    async with server:
+        await asyncio.Event().wait()
 
-| Goal | Option today |
+
+asyncio.run(serve())
+```
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `journal` | required | SQLite file for idempotent operations and owned sessions |
+| `host`, `port` | `127.0.0.1`, `0` | Bind address; `0` picks a free port, see `server.url` |
+| `ssl_context` | `None` | Required beyond loopback; require client certificates in it for mTLS |
+| `admission` | `None` | A `RemoteAdmission` that rejects policies per owner |
+| `max_sessions` | `16` | Open sessions; further creates are rejected with HTTP 503 |
+| `lease_seconds` | `30` | 3 to 3600; a session without a heartbeat for this long is terminated |
+| `termination` | `TerminationPolicy()` | Used for lease expiry, shutdown and reconciliation |
+
+To authenticate another way, for example with signed expiring tokens or an
+identity provider, subclass `isolattice.remote.Authenticator`, return the owner
+(a 1 to 128 character string) or `None` from `authenticate`, and check it with
+`isolattice.testing.check_authenticator`. The server refuses any other owner value,
+and an authenticator that raises fails the request without creating a session; see
+[example 14](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_remote_authenticator.py).
+
+Leaving the context terminates and closes every session. `server.unreconciled`
+lists sessions whose resources could not be verified released, with the reason; the
+`/v1/health` endpoint reports their count.
+
+## Connect a client
+
+```python
+from isolattice import ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice.remote import RemoteBackend, RemoteEndpoint
+
+endpoint = RemoteEndpoint(
+    "https://runner.example:8443",
+    token,
+    ca_file="server-ca.pem",
+    client_certificate="client.pem",
+    client_key="client-key.pem",
+)
+async with (
+    Sandbox(backend=RemoteBackend([endpoint])) as sandbox,
+    await sandbox.create(policy=SandboxPolicy()) as instance,
+):
+    result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
+```
+
+`RemoteBackend` accepts several endpoints. Before each session it probes every
+endpoint's health and drops unreachable, non-accepting or full ones. An injectable
+`PlacementStrategy` then orders the rest, and the backend tries the next endpoint
+only when one definitively rejects the session for capacity or capability.
+
+| Strategy | Order |
 | --- | --- |
-| Run workloads on a bigger machine | Point `PodmanBackend` or `DockerBackend` at a remote engine connection |
-| Run workloads in a cluster | Use `KubernetesBackend`; see [Kubernetes integration](kubernetes-integration.md) |
-| Share snapshots between hosts | Use `S3ArtifactStore`; see [custom integrations](custom-integrations.md#s3-client-options) |
-| Audit engine commands | Wrap the engine client with a [custom command runner](custom-integrations.md#custom-command-runner) |
+| `LeastLoadedPlacement()` (default) | Most free capacity first |
+| `PriorityPlacement({url: priority})` | Highest priority first, then most free capacity; unlisted URLs have priority 0 |
+| `RoundRobinPlacement()` | Rotates the first choice through the configured endpoints, skipping unhealthy ones |
+| `LowestLatencyPlacement()` | Fastest measured health probe first |
+
+```python
+from isolattice.remote import PriorityPlacement, RemoteBackend
+
+backend = RemoteBackend(
+    [primary, standby],
+    placement=PriorityPlacement({"https://primary.example:8443": 10}),
+)
+```
+
+Implement `PlacementStrategy.order` to supply your own. It must return a
+permutation of its candidates and must not perform I/O; `RemoteBackend` rejects any
+other result with `SandboxBackendError`. `isolattice.testing.check_placement_strategy`
+verifies an implementation. Placement never weakens a policy: every endpoint
+must still admit and enforce it. `request_timeout` (1 to 600 seconds, default 30)
+bounds each control request. `attach_python` selects the interpreter that runs the
+attach helper; it must import `isolattice` and `aiohttp`.
+
+The runnable [remote example](https://github.com/smuniharish/isolattice/tree/main/examples/11-remote-execution)
+starts a loopback server over rootless Podman and runs a command through it.
+
+## Authentication and admission
+
+Owners partition every session; a token for one owner cannot see, attach to or
+terminate another owner's sessions. Implement the `Authenticator` ABC to map tokens
+from your own identity system, and `RemoteAdmission` to restrict policies:
+
+```python
+from isolattice import NetworkAccess, SandboxCapabilityError, SandboxPolicy
+from isolattice.remote import RemoteAdmission
+
+
+class NoNetwork(RemoteAdmission):
+    async def admit(self, owner: str, policy: SandboxPolicy) -> None:
+        if policy.network is not NetworkAccess.NONE:
+            raise SandboxCapabilityError(f"{owner} may not request network access")
+```
+
+## Failure semantics
+
+| Failure | Result |
+| --- | --- |
+| Lost response to session creation | The client retries with the same idempotency key until `startup_timeout`; the server replays the stored response |
+| Acceptance still unknown | `SandboxBackendError`, no failover; an accepted session is released by lease expiry |
+| Client host disappears | Heartbeats stop; the server terminates the session when the lease expires |
+| Attach WebSocket drops | The execution fails with `SandboxBackendError` and its boundary is terminated; it is never reported as a clean exit |
+| Server process crashes | The restarted server answers interrupted operations with HTTP 503 and reconciles open sessions by owned labels |
+| Termination cannot be verified | `TerminationVerificationError` with the server's report |
+
+## Limitations
+
+- Snapshots and checkpoints are not carried by the protocol. Run them on the server
+  host; a policy that requires them is rejected.
+- Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
+  Kubernetes. Other server backends report such sessions as unreconciled.
+- Running workloads never move between endpoints.
+- The server is trusted to enforce what it reports. Its backend's threat model still
+  applies: container, Pod and namespace backends share the server's kernel.
+
+See the [remote backend protocol](../architecture/15-remote-backend-protocol.md) and
+the [comparison with remote execution services](../comparisons/remote-execution-vs-isolattice.md).

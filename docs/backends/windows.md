@@ -107,6 +107,7 @@ workspace directory. `SandboxInstance.snapshot(key)` and
 | `ENVIRONMENT_ISOLATION` | LIMITED | Host environment not inherited; `SYSTEMROOT`, `LOCALAPPDATA`, `TEMP`, `TMP` set |
 | `RESOURCE_LIMITS` | LIMITED | No disk or network budgets |
 | `CHECKPOINTS` | UNSUPPORTED | Windows provides no process checkpoint facility |
+| `PAUSE` | UNSUPPORTED | Job Objects have no documented freeze operation |
 | `DISK_LIMIT` | UNSUPPORTED | The instance directory has no quota |
 
 ### Limitations
@@ -214,6 +215,7 @@ under a weaker token.
 | `FILESYSTEM_ISOLATION`, `PROCESS_ISOLATION` | UNSUPPORTED, or LIMITED with `restricted_token=True` | Same user; low integrity only blocks writes to medium-integrity objects |
 | `NETWORK_ISOLATION` | UNSUPPORTED | Job Objects cannot restrict networking |
 | `SNAPSHOTS`, `WORKSPACE`, `CHECKPOINTS` | UNSUPPORTED | Not implemented |
+| `PAUSE` | UNSUPPORTED | Job Objects have no documented freeze operation |
 | `INSTANCE_LIMITS` | UNSUPPORTED | No aggregate instance budget |
 | `DISK_LIMIT` | UNSUPPORTED | Job Objects cannot cap disk usage |
 

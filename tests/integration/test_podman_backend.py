@@ -299,6 +299,20 @@ EXAMPLE_CASES = [
         "podman",
     ),
     (
+        "05-process-lifecycle",
+        "podman_pause_resume.py",
+        (
+            "Paused: True",
+            "Output while paused: 0 lines",
+            "Resumed and progressing: True",
+            "Terminated while paused: terminated",
+            "Owned container released: True",
+            "Pause events recorded: True",
+            "Resume events recorded: True",
+        ),
+        "podman",
+    ),
+    (
         "04-resource-management",
         "podman_limits.py",
         (
@@ -328,6 +342,17 @@ EXAMPLE_CASES = [
             "Second execution reads: state from run 1",
             "New instance reads: state from run 1",
             "Owned volumes removed: True",
+        ),
+        "podman",
+    ),
+    (
+        "12-snapshots",
+        "podman_signed_snapshot.py",
+        (
+            "Signature algorithm: Ed25519",
+            "Signature key ID: example-ephemeral-key",
+            "Restored data: signed-state",
+            "Trusted signer verified: True",
         ),
         "podman",
     ),
@@ -384,6 +409,20 @@ EXAMPLE_CASES = [
         "podman",
     ),
     (
+        "14-customization",
+        "podman_remote_authenticator.py",
+        (
+            "Authenticator conformance: passed",
+            "Remote output: signed:hello",
+            "Termination: terminated",
+            "Expired token rejected: True",
+            "Forged token rejected: True",
+            "Open sessions: 0",
+            "Unreconciled sessions: 0",
+        ),
+        "podman",
+    ),
+    (
         "15-observability",
         "podman_event_sink.py",
         (
@@ -391,6 +430,49 @@ EXAMPLE_CASES = [
             "Event: execution.finished",
             "Event: sandbox.closed",
             "Workload output in events: False",
+        ),
+        "podman",
+    ),
+    (
+        "11-remote-execution",
+        "podman_remote.py",
+        (
+            "Remote output: remote:hello",
+            "Remote output: remote:again",
+            "Remote exit code: 0",
+            "Termination: terminated",
+            "Servers used in turn: [0, 1]",
+            "Unreconciled sessions: 0",
+        ),
+        "podman",
+    ),
+    (
+        "15-observability",
+        "podman_otel_metrics.py",
+        ("Lifecycle event count: 4", "Only event-kind metric attributes: True"),
+        "podman",
+    ),
+    (
+        "15-observability",
+        "podman_audit_log.py",
+        (
+            "Active instances: 1",
+            "Streamed output: token=[REDACTED]",
+            "Captured output: token=[REDACTED]",
+            "Healthy after close: True",
+            "Verified audit records: 4",
+            "Token in audit log: False",
+        ),
+        "podman",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_fastapi.py",
+        (
+            "FastAPI status: 200",
+            "Sandbox output: fastapi-lifespan",
+            "Termination: terminated",
+            "Lifespan cleanup: completed",
         ),
         "podman",
     ),
@@ -429,7 +511,19 @@ def test_runnable_examples(
     connection, image, allow_rootful = example_config
     root = Path(__file__).resolve().parents[2]
     script = root / "examples" / directory / filename
-    executable = str(Path(sys.base_prefix) / "python.exe") if os.name == "nt" else sys.executable
+    executable = (
+        sys.executable
+        if filename
+        in {
+            "podman_otel_metrics.py",
+            "podman_fastapi.py",
+            "podman_signed_snapshot.py",
+            "podman_remote.py",
+            "podman_remote_authenticator.py",
+        }
+        or os.name != "nt"
+        else str(Path(sys.base_prefix) / "python.exe")
+    )
     environment = dict(os.environ, PYTHONPATH=str(root / "src"))
     options = ("--allow-rootful",) if allow_rootful else ()
     code, stdout, stderr = asyncio.run(

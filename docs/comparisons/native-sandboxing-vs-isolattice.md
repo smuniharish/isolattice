@@ -3,7 +3,8 @@
 Native sandbox tools apply operating-system primitives directly: on Linux,
 [bubblewrap](https://github.com/containers/bubblewrap),
 [nsjail](https://github.com/google/nsjail), Firejail or `systemd-run` with cgroup
-properties; on Windows, AppContainer and Job Objects through the Win32 API. Isolattice's
+properties; on macOS, `sandbox-exec` with a Seatbelt profile; on Windows, AppContainer and Job Objects
+through the Win32 API. Isolattice's
 native backends use the same kinds of primitives, wrapped in a typed async API with
 capability discovery and verified termination.
 
@@ -21,6 +22,7 @@ capability discovery and verified termination.
 | | Native tools (bubblewrap, nsjail, Win32) | Isolattice native backends |
 | --- | --- | --- |
 | Linux primitives | Namespaces, seccomp, cgroups as configured | User, PID, mount, network, IPC, UTS namespaces; delegated cgroup v2; Landlock and seccomp where available |
+| macOS primitives | Any Seatbelt profile | A fixed deny-default Seatbelt profile; one process per execution |
 | Windows primitives | Anything the API allows | AppContainer (LPAC by default) plus Job Objects, or Job Object only |
 | Configuration | Very flexible | Fixed profile, policy-driven |
 | Discovery | Manual | `sandbox.discover()` with per-capability evidence |
@@ -39,6 +41,6 @@ policy = SandboxPolicy(memory_bytes=256 * 1024 * 1024)
 
 `cgroup_root` must be a delegated cgroup v2 directory you own. The Windows Job backend
 is not a security boundary; prefer AppContainer. See the
-[Linux](../backends/linux.md) and [Windows](../backends/windows.md) backend pages and
-[platform limitations](../security/platform-limitations.md). A macOS backend is
-proposed and does not exist yet.
+[Linux](../backends/linux.md), [macOS](../backends/macos.md) and
+[Windows](../backends/windows.md) backend pages and
+[platform limitations](../security/platform-limitations.md).

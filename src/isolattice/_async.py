@@ -3,8 +3,50 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from typing import NoReturn
+
+from .errors import SandboxBackendError
+
+_EXIT_POLL_INTERVAL = 0.1
+_ATTACH_EXIT_GRACE = 2.0
+_ATTACH_REAP_TIMEOUT = 5.0
+
+
+async def root_exit(process: asyncio.subprocess.Process) -> int:
+    """Return the exit code of ``process`` once it exits, even if its pipes stay open."""
+    # Python 3.12 resolves wait() only after every pipe closes, so descendants holding
+    # inherited pipes would hide the root's exit; returncode is set at exit everywhere.
+    waiter = asyncio.ensure_future(process.wait())
+    try:
+        while True:
+            done, _ = await asyncio.wait((waiter,), timeout=_EXIT_POLL_INTERVAL)
+            if done:
+                return waiter.result()
+            if (code := process.returncode) is not None:
+                return code
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+
+
+async def reap_attach(process: asyncio.subprocess.Process) -> None:
+    """Wait briefly for an attach client to exit, then kill and reap it."""
+    if process.returncode is not None:
+        return
+    try:
+        async with asyncio.timeout(_ATTACH_EXIT_GRACE):
+            await process.wait()
+        return
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    try:
+        async with asyncio.timeout(_ATTACH_REAP_TIMEOUT):
+            await process.wait()
+    except TimeoutError as error:
+        raise SandboxBackendError("the owned backend attach client could not be reaped") from error
 
 
 @dataclass(slots=True)

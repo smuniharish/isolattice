@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -13,10 +14,12 @@ from ..errors import SandboxBackendError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from ..commands import CommandRunner
 
 MAX_CONTROL_OUTPUT = 1024 * 1024
+_SANDBOX_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +160,120 @@ async def run_command(
     return CommandResult(stdout, stderr, returncode)
 
 
+_TRANSFER_CHUNK = 1024 * 1024
+
+
+async def transfer_command(
+    runner: CommandRunner,
+    argv: Sequence[str],
+    *,
+    product: str,
+    operation: str,
+    timeout: float,  # noqa: ASYNC109 - also bounds killing the client
+    max_bytes: int,
+    source: Path | None = None,
+    destination: Path | None = None,
+) -> None:
+    """Stream a host file into a client's stdin or its stdout into a new host file.
+
+    ``destination`` is created exclusively and capped at ``max_bytes``; output is
+    withheld from errors because it may contain workload data.
+    """
+    deadline = asyncio.get_running_loop().time() + timeout
+    try:
+        async with asyncio.timeout_at(deadline):
+            process = await runner.spawn(argv, stdin=source is not None)
+    except TimeoutError as spawn_error:
+        raise CommandError(
+            f"{product} client startup for {operation} exceeded its deadline; "
+            "engine outcome may be unknown",
+            possibly_accepted=True,
+        ) from spawn_error
+    except OSError as spawn_error:
+        raise CommandError(
+            f"could not start {product} for {operation}: {type(spawn_error).__name__}",
+            possibly_accepted=False,
+        ) from spawn_error
+    if process.stdout is None or process.stderr is None:
+        await reap_client(process, product)
+        raise CommandError(
+            f"{product} client for {operation} was started without output pipes",
+            possibly_accepted=True,
+        )
+    stdout = process.stdout
+
+    async def receive() -> None:
+        if destination is None:
+            await _read_limited(stdout, product)
+            return
+        handle = await asyncio.to_thread(destination.open, "xb")
+        try:
+            total = 0
+            while chunk := await stdout.read(_TRANSFER_CHUNK):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise SandboxBackendError(f"{product} {operation} exceeded its size limit")
+                await asyncio.to_thread(handle.write, chunk)
+        finally:
+            handle.close()
+
+    async def feed() -> None:
+        if source is None:
+            return
+        writer = process.stdin
+        assert writer is not None
+        handle = await asyncio.to_thread(source.open, "rb")
+        try:
+            while chunk := await asyncio.to_thread(handle.read, _TRANSFER_CHUNK):
+                writer.write(chunk)
+                await writer.drain()
+        finally:
+            handle.close()
+        writer.close()
+        await writer.wait_closed()
+
+    tasks = (
+        asyncio.create_task(receive()),
+        asyncio.create_task(_read_limited(process.stderr, product)),
+        asyncio.create_task(process.wait()),
+        asyncio.create_task(feed()),
+    )
+    error: BaseException | None = None
+    returncode: int | None = None
+    try:
+        async with asyncio.timeout_at(deadline):
+            _, _, returncode, _ = await asyncio.gather(*tasks)
+    except TimeoutError as cause:
+        error = CommandError(
+            f"{product} {operation} exceeded its deadline; engine outcome may be unknown",
+            possibly_accepted=True,
+        )
+        error.__cause__ = cause
+    except BaseException as cause:
+        error = cause
+    if error is not None:
+        for task in tasks:
+            task.cancel()
+
+        async def cleanup_client() -> None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await reap_client(process, product)
+
+        cleanup = await settle(asyncio.create_task(cleanup_client()))
+        raise_with_cleanup(
+            f"{product} client failure and cleanup failure",
+            error,
+            cleanup.error,
+            cleanup.interrupted,
+        )
+    if returncode != 0:
+        raise CommandError(
+            f"{product} {operation} failed with exit code {returncode}; "
+            "backend output is withheld because it may contain workload data",
+            possibly_accepted=True,
+        )
+
+
 def json_object(data: bytes, product: str, operation: str) -> dict[str, object]:
     try:
         parsed: object = json.loads(data)
@@ -178,3 +295,10 @@ def string_list(value: object) -> list[str] | None:
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return value
     return None
+
+
+def reconcilable_id(sandbox_id: object) -> str:
+    """Return a sandbox ID safe to use in owner-label selectors and resource names."""
+    if not isinstance(sandbox_id, str) or _SANDBOX_ID.fullmatch(sandbox_id) is None:
+        raise ValueError("sandbox_id must be 32 lowercase hexadecimal characters")
+    return sandbox_id

@@ -34,8 +34,9 @@ application.
 | Podman, rootless or rootful | `PodmanBackend` |
 | Docker Engine API | `DockerBackend` |
 | Kubernetes namespace | `KubernetesBackend` |
-| macOS host | `PodmanBackend` (Podman machine or remote engine), `DockerBackend` or `KubernetesBackend`; native backend proposed |
-| Remote engine | `PodmanBackend` over an `ssh://` connection, `DockerBackend` with a remote host, or `KubernetesBackend`; Isolattice remote service proposed |
+| macOS host | `MacOSSeatbeltBackend`, or `PodmanBackend` (Podman machine or remote engine), `DockerBackend` or `KubernetesBackend` |
+| Remote engine | `PodmanBackend` over an `ssh://` connection, `DockerBackend` with a remote host, or `KubernetesBackend` |
+| Remote service | `RemoteBackend` with one or more `RemoteEndpoint` values |
 
 ## Rootful engines
 

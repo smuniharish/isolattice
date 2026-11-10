@@ -106,7 +106,10 @@ async with (
 - `WindowsJobBackend` refuses the defaults on purpose: it needs
   `network=NetworkAccess.ENABLED` and `read_only_root=False`, which acknowledge
   that it cannot restrict either. `KubernetesBackend` needs
-  `network=NetworkAccess.ENABLED` because Pods always join the cluster network.
+  `network=NetworkAccess.ENABLED` unless `network_probe_image` is configured.
+  With an enforcing CNI and dedicated namespace it supports `NONE` and CIDR,
+  protocol and port `ALLOWLIST` rules, gated by an in-Pod canary; CNI and cluster
+  policy administration remain trusted.
 - `DockerBackend` was verified against Podman's Docker-compatible API and Docker
   Engine in `docker:dind`, not on a native Docker host.
 - Snapshots and checkpoints need `Sandbox(artifact_store=...)`.

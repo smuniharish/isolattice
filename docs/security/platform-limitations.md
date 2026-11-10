@@ -13,7 +13,8 @@
   a [VM or microVM](../comparisons/vm-and-microvm-vs-isolattice.md) when that matters.
 - **Trusted infrastructure.** The engine, cluster, kernel and their configuration are
   trusted. A compromised engine can report a consistent lie.
-- **No allowlisted networking.** `NetworkAccess.ALLOWLIST` is not supported anywhere.
+- **Allowlisted networking.** `NetworkAccess.ALLOWLIST` is implemented only for
+  Kubernetes with a configured probe image and a trusted enforcing CNI.
 - **Visible arguments.** Command arguments and explicit environment values are visible
   to the engine owner or namespace readers. Do not pass long-lived secrets this way.
 
@@ -47,8 +48,10 @@ See the [Docker backend](../backends/docker.md).
 
 ## Kubernetes
 
-- Pods always join the cluster network. Policies must use `network=NetworkAccess.ENABLED`;
-  NetworkPolicy enforcement depends on the CNI plug-in and is not verified.
+- Pods always join the cluster network. Without `network_probe_image`, policies
+  must use `network=NetworkAccess.ENABLED`. With it, owned NetworkPolicies and an
+  in-Pod canary gate `NONE` and `ALLOWLIST`; the CNI and cluster-scoped policy
+  administration remain trusted. Use a dedicated namespace.
 - No per-execution process limit (Kubernetes offers only a node-wide per-Pod PID limit).
 - The image environment, `HOSTNAME` and `KUBERNETES_SERVICE_*` variables are always
   present. Output also stays in node container logs until the Pod is deleted.
@@ -93,7 +96,6 @@ See the [Windows backends](../backends/windows.md).
 
 ## Not implemented
 
-- **Native macOS backend:** none; Seatbelt is being evaluated. macOS hosts use the
-  container backends. See [macOS](../backends/macos.md).
-- **Isolattice remote service:** proposed only. Remote engines through Podman, Docker
-  or Kubernetes connections are supported. See [remote](../backends/remote.md).
+- **Isolattice remote service:** snapshots and checkpoints are not carried, crash
+  reconciliation needs a backend with `reconcile` (Podman, Docker, Kubernetes), and
+  clients trust the server to enforce what it reports. See [remote](../backends/remote.md).

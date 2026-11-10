@@ -5,8 +5,8 @@ Isolattice expresses network access with one field, `SandboxPolicy.network`, set
 
 !!! warning "Shared-kernel backends"
     Container, namespace and AppContainer backends share the host or node kernel,
-    so kernel and engine exploits are out of scope, and no backend filters traffic
-    by destination.
+    so kernel and engine exploits are out of scope. Kubernetes destination
+    filtering trusts the CNI and cluster policy administration.
 
 ## Values
 
@@ -14,7 +14,7 @@ Isolattice expresses network access with one field, `SandboxPolicy.network`, set
 | --- | --- |
 | `NetworkAccess.NONE` (default) | The workload gets no external network. A private loopback may remain. |
 | `NetworkAccess.ENABLED` | The workload uses the network the backend provides, unfiltered. |
-| `NetworkAccess.ALLOWLIST` | Destination allowlists. No backend implements this, so every backend rejects it. |
+| `NetworkAccess.ALLOWLIST` | CIDR/protocol/port egress rules in `egress_allowlist`; Kubernetes only, with a probe image. |
 
 ## Per-backend support
 
@@ -25,7 +25,7 @@ Isolattice expresses network access with one field, `SandboxPolicy.network`, set
 | Windows AppContainer | `NONE` | SUPPORTED | No network capability SIDs are granted |
 | Podman | `NONE` | LIMITED | `--network=none`, verified by container inspection |
 | Docker API | `NONE` | LIMITED | `--network none`, verified by container inspection |
-| Kubernetes | `ENABLED` | UNSUPPORTED | Pod networking; `NetworkPolicy` enforcement depends on the CNI plug-in |
+| Kubernetes | `ENABLED`; also `NONE`, `ALLOWLIST` with probe image | LIMITED with probe image; otherwise UNSUPPORTED | Owned NetworkPolicy and in-Pod canary; CNI is trusted |
 
 A mismatched value raises `SandboxCapabilityError` from `Sandbox.create()`. Nothing
 falls back to a weaker mode.
@@ -65,8 +65,8 @@ async def describe_network(sandbox: Sandbox) -> None:
 
 ## Backends that need network access enabled
 
-The Windows Job Object and Kubernetes backends cannot remove the network, so their
-policies must say so:
+The Windows Job Object backend, and Kubernetes without `network_probe_image`,
+require explicitly enabled networking:
 
 ```python
 from isolattice import NetworkAccess, SandboxPolicy
@@ -74,9 +74,30 @@ from isolattice import NetworkAccess, SandboxPolicy
 policy = SandboxPolicy(network=NetworkAccess.ENABLED)
 ```
 
-This is an honest declaration, not a feature. On Kubernetes, add a `NetworkPolicy`
-to the namespace yourself; Isolattice cannot verify that the CNI plug-in enforces it.
-See [Kubernetes integration](kubernetes-integration.md).
+## Kubernetes allowlists
+
+Configure `KubernetesBackend(network_probe_image=...)` with a node-local image
+providing `/bin/sh` and `nc`, then pass CIDR rules:
+
+```python
+from isolattice import EgressRule, NetworkAccess, SandboxPolicy, TransportProtocol
+
+policy = SandboxPolicy(
+    network=NetworkAccess.ALLOWLIST,
+    egress_allowlist=(EgressRule("1.1.1.1/32", ports=(443,), protocol=TransportProtocol.TCP),),
+)
+```
+
+Isolattice denies ingress and permits only the listed egress destinations. Empty
+ports mean every port of the specified protocol. DNS is not implicitly allowed,
+and hostnames are not resolved. A probe must observe the API service reachable
+before the policy and denied afterwards before workload release.
+
+Use a dedicated namespace; matching foreign policies are rejected because allow
+rules are additive. The CNI, namespace writers and cluster-scoped policy remain
+trusted. The canary does not prove every destination/protocol is filtered, so
+deny-all evidence is LIMITED. See the [backend limitations](../backends/kubernetes.md#limitations)
+and [Kubernetes integration](kubernetes-integration.md).
 
 ## Related pages
 

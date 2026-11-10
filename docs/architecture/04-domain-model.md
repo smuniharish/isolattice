@@ -15,7 +15,7 @@
 | Result | `ExecutionResult`, `OutputChunk` | Exit code, bounded captures, truncation flags, duration and the termination report |
 | Capability | `Capability`, `CapabilityState`, `CapabilityEvidence`, `BackendReport` | What a backend reports it can enforce, with evidence and limitations |
 | Termination | `TerminationReport`, `Observation`, `BoundaryState` | What cleanup observed and whether resources were released |
-| Artifact | `ArtifactManifest`, `ArtifactKind` | A workspace snapshot, execution checkpoint or container snapshot and its digest |
+| Artifact | `ArtifactManifest`, `ArtifactKind`, `ArtifactSignature` | A workspace snapshot, execution checkpoint or container snapshot with integrity metadata and optional signed authenticity |
 | Event | `SandboxEvent`, `EventKind` | A redacted lifecycle record for operators |
 
 ## Identity

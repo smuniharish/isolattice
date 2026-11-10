@@ -16,17 +16,14 @@ for example one created inside ``systemd-run --user --scope -p Delegate=yes``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ctypes
 import errno
 import json
 import math
 import os
 import platform
-import shutil
 import signal
 import sys
-import tarfile
 import tempfile
 import time
 import uuid
@@ -34,8 +31,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
+from .._async import raise_with_cleanup, settle
 from ..backend import Backend, BackendSession, Boundary
-from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
+from ..errors import (
+    SandboxBackendError,
+    SandboxCapabilityError,
+    SandboxError,
+    SandboxExecutionError,
+)
 from ..models import (
     BackendReport,
     Capability,
@@ -49,6 +52,15 @@ from ..models import (
     TerminationReport,
 )
 from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ._native import (
+    export_tree,
+    import_tree,
+    read_status,
+    reap,
+    remove_tree,
+    require_supported,
+    resolve_interpreter,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -71,9 +83,10 @@ _CGROUP_MOUNT = Path("/sys/fs/cgroup")
 _CPU_PERIOD = 100_000
 _MIN_CPU_QUOTA = 1_000
 _DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-_MAX_STATUS_BYTES = 4096
 _MAX_CONFIG_BYTES = 1024 * 1024
 _SANDBOX_PATHS = ("/proc", "/dev", "/tmp", "/workspace")
+_FREEZE_TIMEOUT = 5.0
+_FREEZE_POLL = 0.01
 
 
 def _landlock_abi() -> int:
@@ -115,6 +128,27 @@ def _populated(cgroup: Path) -> bool:
         if key == "populated":
             return value.strip() == "1"
     raise SandboxBackendError("cgroup.events has no populated field")
+
+
+def _frozen(cgroup: Path) -> bool:
+    for line in _read(cgroup / "cgroup.events").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "frozen":
+            return value.strip() == "1"
+    raise SandboxBackendError("cgroup.events has no frozen field")
+
+
+async def _set_frozen(cgroup: Path, frozen: bool) -> None:
+    await asyncio.to_thread(_write, cgroup / "cgroup.freeze", "1" if frozen else "0")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _FREEZE_TIMEOUT
+    while await asyncio.to_thread(_frozen, cgroup) is not frozen:
+        if loop.time() >= deadline:
+            action = "freeze" if frozen else "thaw"
+            raise SandboxBackendError(
+                f"the execution cgroup did not {action} within {_FREEZE_TIMEOUT}s"
+            )
+        await asyncio.sleep(_FREEZE_POLL)
 
 
 def _cpu_max(cores: float) -> str:
@@ -237,6 +271,10 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
             "writes to /tmp and /workspace",
         ),
         Capability.NETWORK_ISOLATION: CapabilityEvidence(state(CapabilityState.SUPPORTED), network),
+        Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "a private network namespace has no egress filtering; an allowlist cannot be enforced",
+        ),
         Capability.PROCESS_ISOLATION: CapabilityEvidence(
             state(CapabilityState.SUPPORTED),
             "private PID, IPC, UTS and cgroup namespaces; uid 65534 in a nested user "
@@ -280,6 +318,11 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
             state(CapabilityState.SUPPORTED),
             "private host directory bind-mounted at /workspace for every execution",
         ),
+        Capability.PAUSE: CapabilityEvidence(
+            state(CapabilityState.SUPPORTED),
+            "cgroup.freeze on the owned execution leaf, verified by frozen in cgroup.events; "
+            "a frozen leaf is thawed before termination",
+        ),
     }
     return BackendReport(
         name=BACKEND_NAME,
@@ -294,16 +337,6 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
         ),
         error=host.problem or error,
     )
-
-
-def _require_supported(policy: SandboxPolicy, report: BackendReport) -> None:
-    for capability in policy.required_capabilities:
-        evidence = report.capabilities[capability]
-        if evidence.state is not CapabilityState.SUPPORTED:
-            raise SandboxCapabilityError(
-                f"required capability {capability.value} is {evidence.state.value}: "
-                f"{evidence.detail}"
-            )
 
 
 async def _spawn_helper(
@@ -344,53 +377,6 @@ async def _spawn_helper(
             os.close(write_status)
         return process, read_status
     raise SandboxExecutionError("the Linux namespace backend requires Linux")
-
-
-def _interpreter(value: str | os.PathLike[str] | None) -> str:
-    if value is None:
-        if not sys.executable:
-            raise ValueError("helper_interpreter is required when sys.executable is unknown")
-        return sys.executable
-    if not isinstance(value, (str, os.PathLike)):
-        raise TypeError("helper_interpreter must be a path")
-    path = os.fspath(value)
-    if not PurePosixPath(path).is_absolute() or "\0" in path:
-        raise ValueError("helper_interpreter must be an absolute interpreter path")
-    return path
-
-
-async def _read_status(descriptor: int, timeout: float) -> bytes:  # noqa: ASYNC109
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=_MAX_STATUS_BYTES + 1)
-    pipe = os.fdopen(descriptor, "rb", buffering=0)
-    try:
-        transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), pipe
-        )
-    except BaseException:
-        pipe.close()
-        raise
-    try:
-        async with asyncio.timeout(timeout):
-            data = bytearray()
-            while chunk := await reader.read(_MAX_STATUS_BYTES):
-                data += chunk
-                if len(data) > _MAX_STATUS_BYTES:
-                    break
-            return bytes(data[:_MAX_STATUS_BYTES])
-    finally:
-        transport.close()
-
-
-async def _reap(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-    try:
-        async with asyncio.timeout(5):
-            await process.wait()
-    except TimeoutError as error:
-        raise SandboxBackendError("the Linux launcher could not be reaped") from error
 
 
 class LinuxNamespaceBackend(Backend):
@@ -435,7 +421,7 @@ class LinuxNamespaceBackend(Backend):
         self._read_only_paths = tuple(paths)
         self._state_directory = None if state_directory is None else Path(state_directory)
         self._startup_timeout = float(startup_timeout)
-        self._helper_interpreter = _interpreter(helper_interpreter)
+        self._helper_interpreter = resolve_interpreter(helper_interpreter)
 
     def _exposed_paths(self) -> list[str]:
         return [path for path in self._read_only_paths if os.path.lexists(path)]
@@ -476,11 +462,11 @@ class LinuxNamespaceBackend(Backend):
                 stdin=asyncio.subprocess.DEVNULL,
             )
             try:
-                message = await _read_status(status, self._startup_timeout)
+                message = await read_status(status, self._startup_timeout)
                 async with asyncio.timeout(self._startup_timeout):
                     code = await process.wait()
             finally:
-                await _reap(process)
+                await reap(process, "Linux")
             if message or code != 0:
                 detail = message.decode("utf-8", "replace") or f"exit status {code}"
                 raise SandboxCapabilityError(f"the namespace probe failed: {detail}")
@@ -491,7 +477,7 @@ class LinuxNamespaceBackend(Backend):
                 f"the namespace probe could not run: {type(error).__name__}"
             ) from error
         finally:
-            await asyncio.to_thread(_remove_tree, state)
+            await asyncio.to_thread(remove_tree, state)
             if leaf.exists():
                 await asyncio.to_thread(_kill_and_remove, leaf)
 
@@ -523,7 +509,7 @@ class LinuxNamespaceBackend(Backend):
                     f"required capability {capability.value} needs an explicit budget"
                 )
         report = _report(host)
-        _require_supported(policy, report)
+        require_supported(policy, report)
         needed = limits.controllers() | (set() if budget is None else budget.controllers())
         missing = needed - host.controllers
         if missing:
@@ -555,19 +541,6 @@ class LinuxNamespaceBackend(Backend):
                 ) from error
             raise
         return session
-
-
-def _remove_tree(path: Path) -> None:
-    # Workloads own their workspace and may remove owner permissions; restore them first.
-    if not path.exists():
-        return
-    path.chmod(0o700)
-    for current, directories, _ in path.walk():
-        for name in directories:
-            child = current / name
-            if not child.is_symlink():
-                child.chmod(0o700)
-    shutil.rmtree(path)
 
 
 def _kill_and_remove(cgroup: Path) -> None:
@@ -617,6 +590,7 @@ class _LinuxSession(BackendSession):
         self._workspace: Path | None = None
         self._leaves: dict[str, Path] = {}
         self._descendants_terminated: set[str] = set()
+        self._paused: set[str] = set()
 
     @property
     @override
@@ -720,12 +694,12 @@ class _LinuxSession(BackendSession):
             else asyncio.subprocess.DEVNULL,
         )
         try:
-            message = await _read_status(status, self._startup_timeout)
+            message = await read_status(status, self._startup_timeout)
         except BaseException:
-            await _reap(process)
+            await reap(process, "Linux")
             raise
         if message:
-            await _reap(process)
+            await reap(process, "Linux")
             raise SandboxExecutionError(message.decode("utf-8", "replace"))
         return process
 
@@ -740,6 +714,30 @@ class _LinuxSession(BackendSession):
     async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
         return client_exit_code
 
+    def _owned_leaf(self, boundary: Boundary) -> Path:
+        leaf = self._leaves.get(boundary.boundary_id)
+        if leaf is None:
+            raise SandboxBackendError("the boundary is not owned by this Linux session")
+        return leaf
+
+    @override
+    async def pause_boundary(self, boundary: Boundary) -> None:
+        leaf = self._owned_leaf(boundary)
+        # Recorded first so termination thaws a leaf whose freeze was interrupted.
+        self._paused.add(boundary.boundary_id)
+        try:
+            await _set_frozen(leaf, True)
+        except BaseException as error:
+            thaw = await settle(asyncio.create_task(_set_frozen(leaf, False)))
+            if thaw.error is None:
+                self._paused.discard(boundary.boundary_id)
+            raise_with_cleanup("Linux freeze and thaw failed", error, thaw.error, thaw.interrupted)
+
+    @override
+    async def resume_boundary(self, boundary: Boundary) -> None:
+        await _set_frozen(self._owned_leaf(boundary), False)
+        self._paused.discard(boundary.boundary_id)
+
     @override
     async def terminate(
         self,
@@ -750,10 +748,24 @@ class _LinuxSession(BackendSession):
         leaf = self._leaves.get(boundary.boundary_id)
         if leaf is None:
             raise SandboxBackendError("the boundary is not owned by this Linux session")
+        thaw: BaseException | None = None
+        if boundary.boundary_id in self._paused:
+            # Frozen tasks cannot handle SIGTERM, so graceful termination thaws first.
+            try:
+                await _set_frozen(leaf, False)
+                self._paused.discard(boundary.boundary_id)
+            except SandboxError as error:
+                thaw = error
         driver = _CgroupDriver(boundary, leaf)
-        report = await terminate_boundary(driver, policy, force_requested)
+        try:
+            report = await terminate_boundary(driver, policy, force_requested)
+        except BaseException as error:
+            raise_with_cleanup("Linux thaw and termination failed", error, thaw)
         del self._leaves[boundary.boundary_id]
+        self._paused.discard(boundary.boundary_id)
         notes = list(report.notes)
+        if thaw is not None:
+            notes.append(f"the frozen cgroup could not be thawed first ({type(thaw).__name__})")
         if boundary.boundary_id in self._descendants_terminated:
             self._descendants_terminated.discard(boundary.boundary_id)
             notes.append("descendant processes that outlived the root workload were killed")
@@ -781,7 +793,7 @@ class _LinuxSession(BackendSession):
                 failures.append(f"instance cgroup removal failed: {type(error).__name__}")
         if self._state is not None:
             try:
-                await asyncio.to_thread(_remove_tree, self._state)
+                await asyncio.to_thread(remove_tree, self._state)
                 self._state = None
                 self._workspace = None
             except OSError as error:
@@ -796,41 +808,11 @@ class _LinuxSession(BackendSession):
 
     @override
     async def export_workspace(self, destination: Path) -> None:
-        workspace = self._require_workspace()
-
-        def anonymize(member: tarfile.TarInfo) -> tarfile.TarInfo:
-            member.uid = member.gid = 0
-            member.uname = member.gname = ""
-            return member
-
-        def export() -> None:
-            with tarfile.open(destination, mode="x:", format=tarfile.PAX_FORMAT) as bundle:
-                for entry in sorted(workspace.iterdir()):
-                    bundle.add(entry, arcname=entry.name, filter=anonymize)
-
-        try:
-            await asyncio.to_thread(export)
-        except (OSError, tarfile.TarError) as error:
-            raise SandboxBackendError(
-                f"the workspace could not be exported: {type(error).__name__}"
-            ) from error
+        await export_tree(self._require_workspace(), destination)
 
     @override
     async def import_workspace(self, source: Path) -> None:
-        workspace = self._require_workspace()
-
-        def restore() -> None:
-            if any(workspace.iterdir()):
-                raise SandboxBackendError("the workspace must be empty before a restore")
-            with tarfile.open(source, mode="r:") as bundle:
-                bundle.extractall(workspace, filter="data")
-
-        try:
-            await asyncio.to_thread(restore)
-        except (OSError, tarfile.TarError) as error:
-            raise SandboxBackendError(
-                f"the workspace could not be restored: {type(error).__name__}"
-            ) from error
+        await import_tree(self._require_workspace(), source)
 
 
 class _CgroupDriver(TerminationDriver):

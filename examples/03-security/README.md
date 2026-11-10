@@ -37,8 +37,11 @@ A security example in this repository must:
   `SandboxCapabilityError` instead of running with weaker isolation.
 
 Network behavior differs by backend: Podman, Docker, Linux and AppContainer require
-`network=NetworkAccess.NONE`; Kubernetes and Windows Job require
-`NetworkAccess.ENABLED`; no backend supports `NetworkAccess.ALLOWLIST`.
+`network=NetworkAccess.NONE`; Windows Job requires `NetworkAccess.ENABLED`.
+Kubernetes requires `NetworkAccess.ENABLED` unless it is configured with
+`network_probe_image`, which adds verified NetworkPolicy enforcement for `NONE` and
+`ALLOWLIST` (see the [Kubernetes example](../10-kubernetes/README.md)). No other
+backend supports `NetworkAccess.ALLOWLIST`.
 
 ## Cleanup
 

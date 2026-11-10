@@ -112,9 +112,7 @@ def test_allow_rootful_must_be_a_bool() -> None:
 @pytest.mark.parametrize(
     "policy",
     [
-        SandboxPolicy(workspace=True),
         SandboxPolicy(instance_budget=ResourceBudget(memory_bytes=2**26)),
-        SandboxPolicy(read_only_root=False),
         SandboxPolicy(required_capabilities=(Capability.MEMORY_LIMIT,)),
         SandboxPolicy(memory_bytes=1024),
     ],

@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 from isolattice import (
     ArtifactKind,
     ArtifactManifest,
+    ArtifactSignature,
     ExecutionRequest,
     SandboxPolicy,
     TerminationPolicy,
@@ -105,6 +106,14 @@ def test_manifest_fields_are_validated() -> None:
         _manifest(sha256="A" * 64)
     with pytest.raises(ValueError, match="sha256"):
         _manifest(sha256=1)
+    with pytest.raises(ValueError, match="signature key_id"):
+        ArtifactSignature("Ed25519", "", b"signature")
+    with pytest.raises(ValueError, match="signature key_id"):
+        ArtifactSignature("Ed25519", "untrusted\nkey", b"signature")
+    with pytest.raises(ValueError, match="signature algorithm"):
+        ArtifactSignature("Ed25519\n", "trusted", b"signature")
+    with pytest.raises(TypeError, match="signature value"):
+        ArtifactSignature("Ed25519", "trusted", "signature")  # pyrefly: ignore[bad-argument-type]
 
 
 def test_manifest_json_is_bounded_and_strict() -> None:
@@ -123,6 +132,29 @@ def test_manifest_json_is_bounded_and_strict() -> None:
         ArtifactManifest.from_json(json.dumps(record | {"size": "1"}).encode())
     with pytest.raises(ValueError, match="ArtifactKind"):
         ArtifactManifest.from_json(json.dumps(record | {"kind": "other"}).encode())
+    with pytest.raises(ValueError, match="signature"):
+        ArtifactManifest.from_json(
+            json.dumps(
+                record
+                | {
+                    "signature": {
+                        "algorithm": "Ed25519",
+                        "key_id": "trusted",
+                        "value": "not-base64",
+                    }
+                }
+            ).encode()
+        )
+    with pytest.raises(ValueError, match="signature"):
+        ArtifactManifest.from_json(json.dumps(record | {"signature": None}).encode())
+
+
+def test_signed_manifest_round_trip_and_payload_excludes_signature() -> None:
+    signature = ArtifactSignature("Ed25519", "trusted", b"proof")
+    manifest = _manifest(signature=signature)
+    decoded = ArtifactManifest.from_json(manifest.to_json())
+    assert decoded == manifest
+    assert decoded.signing_payload() == _manifest().signing_payload()
 
 
 def test_policy_and_request_types_are_validated() -> None:

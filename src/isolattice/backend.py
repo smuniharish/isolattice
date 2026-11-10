@@ -172,6 +172,29 @@ class BackendSession(ABC):
         """
         raise SandboxCapabilityError("this backend session does not support checkpoints")
 
+    async def pause_boundary(self, boundary: Boundary) -> None:
+        """Freeze every process of a running boundary and verify that it is frozen.
+
+        If pausing fails or is cancelled, the implementation must try to leave the
+        boundary running and report both failures. :meth:`terminate` must still end
+        a paused boundary, resuming it first when graceful termination needs that.
+
+        Raises:
+            SandboxCapabilityError: The session does not support pausing.
+        """
+        raise SandboxCapabilityError("this backend session does not support pause and resume")
+
+    async def resume_boundary(self, boundary: Boundary) -> None:
+        """Thaw a boundary frozen by :meth:`pause_boundary` and verify that it runs.
+
+        Resuming a boundary that is already running must succeed, so a resume whose
+        outcome was uncertain can be retried.
+
+        Raises:
+            SandboxCapabilityError: The session does not support pausing.
+        """
+        raise SandboxCapabilityError("this backend session does not support pause and resume")
+
     async def snapshot_boundary(self, boundary: Boundary, destination: Path) -> None:
         """Write a quiesced root-filesystem tar of a running boundary, leaving it running.
 
@@ -203,3 +226,27 @@ class Backend(ABC):
         Raises:
             SandboxCapabilityError: A required guarantee cannot be enforced.
         """
+
+    async def reconcile(
+        self, sandbox_id: str, policy: TerminationPolicy
+    ) -> tuple[TerminationReport, ...]:
+        """Terminate and release every resource still owned by a lost session.
+
+        Services that outlive one process, such as the remote server after a restart,
+        call this for sessions whose :class:`BackendSession` object was lost. Resources
+        are found by ownership identity, never by a name alone; a sandbox that owns
+        nothing returns an empty tuple, so reconciliation is repeatable.
+
+        Args:
+            sandbox_id: The 32-character lowercase hexadecimal ID passed to
+                :meth:`prepare` for the lost session.
+            policy: Termination attempts and deadlines for each owned boundary.
+
+        Returns:
+            One verified report per boundary that still existed.
+
+        Raises:
+            SandboxCapabilityError: This backend cannot find a lost session's resources.
+            TerminationVerificationError: A resource could not be verified released.
+        """
+        raise SandboxCapabilityError(f"{type(self).__name__} cannot reconcile lost sessions")

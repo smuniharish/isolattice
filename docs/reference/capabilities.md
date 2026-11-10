@@ -29,6 +29,7 @@ required `CHECKPOINTS` at LIMITED because it then runs a live CRIU probe.
 | --- | --- | --- | --- |
 | `FILESYSTEM_ISOLATION` | `filesystem_isolation` | The workload sees only an intended filesystem view | - |
 | `NETWORK_ISOLATION` | `network_isolation` | No external network | `network=NONE` |
+| `NETWORK_ALLOWLIST` | `network_allowlist` | CIDR/protocol/port egress restrictions | `network=ALLOWLIST` and `egress_allowlist` |
 | `PROCESS_ISOLATION` | `process_isolation` | Host processes are invisible and unreachable | - |
 | `VERIFIED_TERMINATION` | `verified_termination` | Emptiness and release of the boundary are observed | - |
 | `ENVIRONMENT_ISOLATION` | `environment_isolation` | The host environment is not inherited | - |
@@ -41,6 +42,7 @@ required `CHECKPOINTS` at LIMITED because it then runs a live CRIU probe.
 | `INSTANCE_LIMITS` | `instance_limits` | One budget shared by an instance | `instance_budget` |
 | `DISK_LIMIT` | `disk_limit` | Size cap on `/tmp` scratch | `scratch_bytes` |
 | `WORKSPACE` | `workspace` | Persistent per-instance workspace | `workspace=True` |
+| `PAUSE` | `pause` | A running execution can be frozen and resumed | - |
 
 Requiring `SNAPSHOTS`, `INSTANCE_LIMITS`, `DISK_LIMIT` or `WORKSPACE` without its
 setting raises `ValueError` when the `SandboxPolicy` is constructed. Requiring
@@ -55,7 +57,8 @@ engine features listed in the notes.
 | Capability | Linux namespaces | Windows Job | Windows AppContainer | Podman | Docker API | Kubernetes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `FILESYSTEM_ISOLATION` | S | U (L with `restricted_token`) | L | L | L | L |
-| `NETWORK_ISOLATION` | S | U | S | L | L | U |
+| `NETWORK_ISOLATION` | S | U | S | L | L | L with probe image; otherwise U |
+| `NETWORK_ALLOWLIST` | U | U | U | U | U | S with probe image; otherwise U |
 | `PROCESS_ISOLATION` | S | U (L with `restricted_token`) | L | L | L | L |
 | `VERIFIED_TERMINATION` | S | L | L | L | L | L |
 | `ENVIRONMENT_ISOLATION` | S | L | L | L | L | L |
@@ -63,11 +66,12 @@ engine features listed in the notes.
 | `MEMORY_LIMIT` | S | S | S | S | S | S |
 | `CPU_LIMIT` | S | S | S | S | S | S |
 | `PROCESS_LIMIT` | S | S | S | S | S | U |
-| `SNAPSHOTS` | S | U | S | S | U | U |
+| `SNAPSHOTS` | S | U | S | S | S | U |
 | `CHECKPOINTS` | U | U | U | L (rootful) | U | U |
 | `INSTANCE_LIMITS` | S | U | S | S (rootful) | U | U |
 | `DISK_LIMIT` | S | U | U | S | L | L |
-| `WORKSPACE` | S | U | S | S | U | U |
+| `WORKSPACE` | S | U | S | S | S | U |
+| `PAUSE` | S | U | U | S | S | U |
 
 Notes:
 
@@ -75,17 +79,21 @@ Notes:
   controllers below `cgroup_root`; `RESOURCE_LIMITS` is U without any.
 - **Podman:** `MEMORY_LIMIT`, `CPU_LIMIT` and `PROCESS_LIMIT` need the matching
   delegated controller on cgroup v2. `CHECKPOINTS` and `INSTANCE_LIMITS` are U on
-  rootless engines.
-- **Docker API:** budget rows need cgroup v2. It has been exercised only against
+  rootless engines. `PAUSE` needs cgroup v2 or a rootful engine.
+- **Docker API:** budget rows and rootless `PAUSE` need cgroup v2. `SNAPSHOTS` is L
+  rootless on cgroup v1 (no root snapshots). `WORKSPACE` and `SNAPSHOTS` are U on
   Podman's Docker-compatible API.
+- **Kubernetes:** network restrictions require a dedicated namespace, enforcing CNI
+  and `network_probe_image`; execution starts only after the canary observes denial.
+  Cluster-scoped policy and CNI/NAT semantics remain trusted.
 - An unavailable backend reports every capability as U.
 
 Per-backend evidence details are on the [Linux](../backends/linux.md),
 [Windows](../backends/windows.md), [Podman](../backends/podman.md),
-[Docker](../backends/docker.md) and [Kubernetes](../backends/kubernetes.md) pages. On
-[macOS](../backends/macos.md) and against [remote engines](../backends/remote.md), use
-those container backends; a native macOS backend and an Isolattice remote service are
-proposed and not implemented.
+[Docker](../backends/docker.md), [Kubernetes](../backends/kubernetes.md) and
+[macOS](../backends/macos.md) pages. A [remote service](../backends/remote.md) reports the
+server backend's capabilities with snapshots, checkpoints and pause unsupported, and
+`RemoteBackend` reports the weakest state across its endpoints.
 
 ## Example
 

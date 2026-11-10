@@ -106,6 +106,7 @@ delegated. Discovery and preparation run the whole hardening chain once as a pro
 | `SNAPSHOTS`, `WORKSPACE` | SUPPORTED | Cold tar snapshots of a private host directory at `/workspace` |
 | `DISK_LIMIT` | SUPPORTED | Size-capped `/tmp` only; workspaces have no quota |
 | `CHECKPOINTS` | UNSUPPORTED | CRIU needs privileges this backend does not have |
+| `PAUSE` | SUPPORTED | `cgroup.freeze` on the execution's leaf cgroup, confirmed through `cgroup.events` |
 
 SUPPORTED here is evidence from the probe on this host, not a qualification for hostile
 code.

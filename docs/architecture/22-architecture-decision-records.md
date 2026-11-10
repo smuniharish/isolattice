@@ -48,7 +48,7 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-010 | Implemented | Workload output is separate from redacted events; bounded queues and captures with truncation flags |
 | ADR-011 | Implemented | Podman and Docker are distinct backends; Kubernetes is an independent Pod backend |
 | ADR-012 | Superseded by ADR-018 | Use an async Kubernetes client library |
-| ADR-013 | Proposed | Remote execution with server leases and durable idempotency; no transparent failover after acceptance |
+| ADR-013 | Implemented | Remote execution with server leases and durable idempotency; no transparent failover after acceptance |
 | ADR-014 | Implemented | Cold workspace snapshots, container snapshots and live checkpoints are distinct kinds and formats |
 | ADR-015 | Implemented | Explicit Podman connection and image; one owned container per execution |
 | ADR-016 | Implemented | Rootless by default; rootful engines need `allow_rootful=True`, never automatic fallback; limits verified inside the boundary before exec |
@@ -57,16 +57,47 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-019 | Implemented | Native backends use the standard library and `ctypes` with trusted launchers: Linux namespaces with a delegated cgroup, Windows Job Objects and AppContainers |
 | ADR-020 | Implemented | Artifacts are sealed with SHA-256 manifests, never overwritten and verified after every fetch; S3 support is the optional `s3` extra using aiobotocore |
 | ADR-021 | Implemented | Lifecycle events go to one synchronous, non-blocking `EventSink`; sink failures never change outcomes |
-| ADR-022 | Proposed | Native macOS backend; requires an authoritative containment and termination identity |
-| ADR-023 | Proposed | Framework integrations and OpenTelemetry or metrics exporters |
+| ADR-022 | Implemented | Native macOS backend: a trusted launcher applies a deny-default Seatbelt profile with `sandbox_init`; process creation is denied, so the boundary is one process identified by PID and start time, supervised with kqueue and killed through a caller lifeline |
+| ADR-023 | Proposed | Framework integrations |
+| ADR-024 | Implemented | Optional OpenTelemetry lifecycle event counter through an injected meter; finite event-kind attribute only |
+| ADR-025 | Implemented | FastAPI integration uses its async lifespan and an injected backend; no FastAPI dependency in the core |
+| ADR-026 | Implemented | Optional Ed25519 artifact signatures use injected async signer/verifier ABCs and caller-owned trust configuration |
+| ADR-027 | Implemented | Kubernetes network restrictions use owned NetworkPolicies and an in-Pod canary before workload release; CNI and policy administration remain trusted |
+| ADR-028 | Implemented | Boundary allocation and verified startup have a separate policy deadline; execution time begins after backend launch |
+
+ADR-024 uses the OpenTelemetry Metrics API rather than coupling Isolattice to an
+exporter or collector. The application owns provider, reader and exporter
+configuration; the event sink records only the finite event kind to avoid
+high-cardinality identifiers and workload data. The optional `otel` extra supplies
+the API and SDK. Contract and SDK tests plus a live Podman example validate the
+adapter; they do not qualify a telemetry pipeline or guarantee delivery. A custom
+event sink remains injectable, so downstream packages can use their own telemetry
+pipeline without replacing Isolattice internals.
+
+ADR-025 keeps the integration in a runnable example rather than adding a
+framework-specific adapter to the core. The ASGI lifespan owns `Sandbox` and
+`SandboxInstance`; the backend is supplied by the application, and the example
+executes only a fixed command. A live Podman test exercises request handling,
+verified termination and lifespan cleanup. It is not a network-facing
+code-execution service.
+
+ADR-026 keeps signing optional and separates integrity from authenticity.
+Isolattice never generates or persists keys: callers inject a signer and explicitly
+pin verifier objects by key ID. Signed manifests are always verified before
+restore; `require_signed_artifacts=True` also rejects unsigned manifests and
+requires signing on publication. Ed25519 is provided by the optional `signing`
+extra, while downstream packages can implement the ABCs for their key systems.
+Unit tamper tests and a live Podman snapshot example validate the flow; they do
+not qualify signer authorization, key custody, rotation or artifact
+confidentiality.
 
 ## Open questions
 
-1. macOS containment and termination identity; unsupported until proven.
-2. Remote authentication, tenant scope, durable ownership and lease clocks.
-3. Security qualification criteria for any backend before hostile workloads.
-4. Windows broker and service exposure for AppContainer and restricted tokens.
-5. Kubernetes node and container runtime verification beyond in-Pod kernel checks.
-6. Artifact authenticity and encryption beyond SHA-256 integrity, and the CRIU
+1. Security qualification criteria, including independent adversarial review,
+   before any claim about hostile workloads.
+2. Windows broker and service exposure for AppContainer and restricted tokens.
+3. Kubernetes node and container runtime verification beyond in-Pod probes and
+   API-object deletion.
+4. Artifact signer authorization and key rotation, confidentiality, and the CRIU
    restore compatibility matrix.
-7. Public contract versioning for extension points.
+5. Public contract versioning for extension points.
