@@ -354,6 +354,141 @@ class ExecutionRequest:
         if self.timeout is not None:
             _positive_number(self.timeout, "timeout")
 
+    @classmethod
+    def shell(
+        cls,
+        script: str,
+        *args: str,
+        interpreter: str = "/bin/sh",
+        stdin: bytes | None = None,
+        environment: Mapping[str, str] | None = None,
+        cwd: str = "/",
+        timeout: float | None = None,
+    ) -> ExecutionRequest:
+        """Run ``script`` with a shell inside the sandbox, never on the host.
+
+        The script is passed as one ``-c`` argument and each of ``args`` as a
+        positional parameter (``$1``, ``$2``...), so arguments are never re-parsed
+        by the shell; ``$0`` is ``isolattice-script``.
+
+        Args:
+            script: Nonempty shell source.
+            *args: Positional parameters for the script.
+            interpreter: Shell executable inside the sandbox.
+            stdin: Optional standard input.
+            environment: Explicit environment variables.
+            cwd: Absolute working directory inside the sandbox.
+            timeout: Optional per-execution timeout in seconds.
+
+        Returns:
+            The request.
+
+        Raises:
+            TypeError: If ``script`` is not a string.
+            ValueError: If ``script`` is empty or any value is invalid.
+        """
+        return cls(
+            argv=(interpreter, "-c", _script(script), "isolattice-script", *args),
+            stdin=stdin,
+            environment={} if environment is None else environment,
+            cwd=cwd,
+            timeout=timeout,
+        )
+
+    @classmethod
+    def python(
+        cls,
+        source: str,
+        *args: str,
+        interpreter: str = "python3",
+        stdin: bytes | None = None,
+        environment: Mapping[str, str] | None = None,
+        cwd: str = "/",
+        timeout: float | None = None,
+    ) -> ExecutionRequest:
+        """Run Python ``source`` with an interpreter inside the sandbox.
+
+        The interpreter runs in isolated mode (``-I``), so ``PYTHON*`` variables,
+        the user site directory and the working directory are not added to the
+        import path. ``sys.argv`` is ``["-c", *args]``.
+
+        Args:
+            source: Nonempty Python source.
+            *args: Arguments exposed as ``sys.argv[1:]``.
+            interpreter: Python executable inside the sandbox.
+            stdin: Optional standard input.
+            environment: Explicit environment variables.
+            cwd: Absolute working directory inside the sandbox.
+            timeout: Optional per-execution timeout in seconds.
+
+        Returns:
+            The request.
+
+        Raises:
+            TypeError: If ``source`` is not a string.
+            ValueError: If ``source`` is empty or any value is invalid.
+        """
+        return cls(
+            argv=(interpreter, "-I", "-c", _script(source), *args),
+            stdin=stdin,
+            environment={} if environment is None else environment,
+            cwd=cwd,
+            timeout=timeout,
+        )
+
+
+def _script(source: object) -> str:
+    if not isinstance(source, str):
+        raise TypeError("script source must be a string")
+    if not source.strip():
+        raise ValueError("script source must not be empty")
+    return source
+
+
+def inherit_environment(
+    *names: str,
+    source: Mapping[str, str],
+    required: bool = True,
+) -> dict[str, str]:
+    """Copy only the explicitly named variables from ``source``.
+
+    Isolattice never passes the host environment to a workload; use this to build an
+    ``ExecutionRequest.environment`` from an explicit allowlist, for example
+    ``inherit_environment("LANG", "TZ", source=os.environ)``. Patterns and wildcards
+    are not accepted.
+
+    Args:
+        *names: Variable names to copy, in portable identifier syntax.
+        source: The mapping to copy from, typically ``os.environ``.
+        required: Raise if a named variable is missing; when false it is skipped.
+
+    Returns:
+        A new dictionary holding the named variables that are present.
+
+    Raises:
+        TypeError: If ``source`` is not a mapping.
+        ValueError: If a name is invalid or repeated, or a required one is missing.
+    """
+    if not isinstance(source, Mapping):
+        raise TypeError("source must be a mapping")
+    if type(required) is not bool:
+        raise TypeError("required must be a bool")
+    if not names:
+        raise ValueError("name at least one variable to inherit")
+    if len(set(names)) != len(names):
+        raise ValueError("inherited variable names must not repeat")
+    inherited: dict[str, str] = {}
+    for name in names:
+        if not isinstance(name, str) or _ENVIRONMENT_NAME.fullmatch(name) is None:
+            raise ValueError("inherited variable names must use portable identifier syntax")
+        value = source.get(name)
+        if value is None:
+            if required:
+                raise ValueError(f"required variable {name} is not set")
+            continue
+        inherited[name] = value
+    return inherited
+
 
 @dataclass(frozen=True, slots=True)
 class OutputChunk:

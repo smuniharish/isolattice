@@ -289,6 +289,16 @@ EXAMPLE_CASES = [
     ),
     (
         "02-execution",
+        "podman_scripts.py",
+        (
+            "Script output: args=two words|$(touch /tmp/pwned) mode=demo",
+            "Arguments passed without shell re-parsing: True",
+            "Non-allowlisted host variable forwarded: False",
+        ),
+        "podman",
+    ),
+    (
+        "02-execution",
         "podman_io.py",
         (
             "stdin/environment/cwd: verified",
@@ -454,6 +464,18 @@ EXAMPLE_CASES = [
     ),
     (
         "15-observability",
+        "podman_otel_tracing.py",
+        (
+            "Spans: isolattice.execution, isolattice.execution, isolattice.sandbox",
+            "Execution spans nested under the sandbox span: True",
+            "Timed-out execution span error type: SandboxTimeoutError",
+            "Execution durations by outcome: {'failed': 1, 'finished': 1}",
+            "Workload output or argv exported: False",
+        ),
+        "podman",
+    ),
+    (
+        "15-observability",
         "podman_audit_log.py",
         (
             "Active instances: 1",
@@ -516,6 +538,7 @@ def test_runnable_examples(
         if filename
         in {
             "podman_otel_metrics.py",
+            "podman_otel_tracing.py",
             "podman_fastapi.py",
             "podman_signed_snapshot.py",
             "podman_remote.py",
