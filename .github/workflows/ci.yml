@@ -256,14 +256,15 @@ jobs:
         # uv and uv_build publish no BSD binaries, so the suite runs from the source tree
         # (pytest adds src to the path) with native wheels taken from the OS packages.
         # Hypothesis publishes no BSD wheels and its sdist needs Rust, so it comes from
-        # the OS package too.
+        # the OS package too. The Jupyter packages serve only a live Podman example and
+        # pull in Rust-built rpds-py, so they are not installed.
         run: |
           cat > "$GITHUB_WORKSPACE/.bsd-test.sh" <<EOF
           set -eux
           $PACKAGES
           $PYTHON -m venv --system-site-packages --without-pip /tmp/venv
           /tmp/venv/bin/python -m pip install --upgrade pip
-          /tmp/venv/bin/python -c 'import sqlite3, tomllib; p = tomllib.load(open("pyproject.toml", "rb")); print("\n".join([r for r in p["dependency-groups"]["test"] if not r.startswith("hypothesis")] + p["project"]["optional-dependencies"]["s3"]))' > /tmp/requirements.txt
+          /tmp/venv/bin/python -c 'import sqlite3, tomllib; p = tomllib.load(open("pyproject.toml", "rb")); print("\n".join([r for r in p["dependency-groups"]["test"] if not r.startswith(("hypothesis", "ipykernel", "nbclient", "nbformat"))] + p["project"]["optional-dependencies"]["s3"]))' > /tmp/requirements.txt
           /tmp/venv/bin/python -m pip install -r /tmp/requirements.txt
           /tmp/venv/bin/python -m pip install --no-deps .bsd-dist/*.whl
           /tmp/venv/bin/python -c 'import hypothesis; print("hypothesis", hypothesis.__version__)'
