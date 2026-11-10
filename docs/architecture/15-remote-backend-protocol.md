@@ -108,8 +108,8 @@ environment before restoring. Transfers are bounded at 16 GiB.
   until the server closes its WebSocket.
 - Moves need compatible engines on both servers (see the
   [checkpoint architecture](14-checkpoint-architecture.md)), and established TCP
-  connections are closed by the move. The live test uses two servers over one
-  engine, so it is not cross-host evidence.
+  connections are closed by the move (crun) or prevent it (runc). The live test
+  uses two servers over one engine, so it is not cross-host evidence.
 
 See the [remote backend page](../backends/remote.md) and the
 [remote execution guide](../guides/remote-execution.md).

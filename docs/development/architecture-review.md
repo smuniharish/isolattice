@@ -105,8 +105,8 @@ status and evidence. Important remaining limits include:
 - Checkpoints use CRIU on explicitly rootful Podman only. They restore whole
   process trees with inherited descriptors and tmpfs files, and refuse an
   incompatible recorded environment, but the CRIU version is not compared.
-  Established TCP connections are closed on restore, and nothing restores into a
-  live process.
+  Established TCP connections are closed on restore with crun and refused at
+  checkpoint with runc, and nothing restores into a live process.
 - Capability preferences, evidence freshness, health and per-owner instance
   limits, and per-tenant quotas through `ResourceController` are admission
   controls; quotas count what policies permit, not measured use.

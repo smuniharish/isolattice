@@ -30,8 +30,10 @@ termination report.
 
 CRIU captures the whole process tree in the container: memory, registers,
 threads, inherited file descriptors and files on the container's tmpfs.
-Established TCP connections are dumped but closed on restore; their peers see a
-reset.
+With crun, established TCP connections are dumped but closed on restore; their
+peers see a reset. runc's restore cannot close them, so the backend does not ask
+CRIU to dump them there: checkpointing a workload that holds one fails closed, and
+runc leaves a restored container's loopback interface down.
 
 The runtime seals an `EXECUTION_CHECKPOINT` manifest with format
 `backend-checkpoint` and publishes it to the artifact store. The manifest records

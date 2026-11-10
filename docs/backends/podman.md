@@ -189,10 +189,12 @@ execution and its whole process tree (it keeps running unless
 `leave_running=False`) and `SandboxInstance.restore(key)` resumes it in another
 instance. The manifest records the Podman, kernel, OCI runtime and image versions,
 and restore refuses an incompatible engine; CRIU versions are not compared.
-Established TCP connections are closed on restore (`--tcp-close`). Checkpoints
-cannot be combined with workspaces, instance budgets, a writable root, bind mounts
-or enabled networking. Archives contain workload memory; treat them as sensitive,
-trusted restore inputs.
+With crun, established TCP connections are closed on restore (`--tcp-close`).
+runc's restore cannot close them, so on runc a checkpoint of a workload holding an
+established TCP connection fails with `SandboxBackendError`, and a restored
+workload's loopback interface is down. Checkpoints cannot be combined with
+workspaces, instance budgets, a writable root, bind mounts or enabled networking.
+Archives contain workload memory; treat them as sensitive, trusted restore inputs.
 
 ```python
 from isolattice import Capability, ExecutionRequest, Sandbox, SandboxPolicy

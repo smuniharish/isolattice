@@ -162,7 +162,8 @@ class NoNetwork(RemoteAdmission):
 - Checkpoints are carried, bounded at 16 GiB. To move a running workload, call
   `checkpoint(key, leave_running=False)` in a session on one server and
   `restore(key)` in a session on another; the receiving server refuses an
-  incompatible recorded environment. Established TCP connections are closed.
+  incompatible recorded environment. Established TCP connections are closed with
+  crun and make the checkpoint fail with runc (see [checkpoints](checkpoints.md)).
 - Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
   Kubernetes. Other server backends report such sessions as unreconciled.
 - Running workloads never move implicitly: failover applies only to new sessions.

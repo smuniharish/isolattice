@@ -68,6 +68,8 @@ _EXIT_SETTLE_SECONDS = 5.0
 _EXIT_SETTLE_INTERVAL = 0.05
 _MAX_LOG_BYTES = 64 * 1024 * 1024
 _REQUIRED_NAMESPACES = frozenset({"pid", "network", "ipc", "uts", "mount", "cgroup"})
+# OCI runtimes whose restore accepts --tcp-close (runc's does not).
+_TCP_CLOSE_RUNTIMES = frozenset({"crun"})
 _RESTORED_MOUNTS = frozenset(
     {
         "/proc",
@@ -1658,16 +1660,18 @@ class _PodmanSession(BackendSession):
         observation = await _PodmanDriver(self._engine, self, boundary).observe()
         if observation.state is not BoundaryState.RUNNING:
             raise SandboxExecutionError("only a running Podman container can be checkpointed")
+        tcp = await self._closes_tcp_on_restore()
         # Uncompressed so the runtime can scan the archive for configured secrets.
-        # CRIU refuses to dump an established TCP connection without this flag; restore
-        # closes such connections because Podman cannot keep them under a new name.
+        # CRIU refuses to dump an established TCP connection without --tcp-established;
+        # it is passed only where restore can close such connections (--tcp-close),
+        # because Podman cannot keep them under a new name. Elsewhere the dump fails.
         await _invoke(
             self._engine,
             "container checkpoint",
             "container",
             "checkpoint",
             *(("--leave-running",) if leave_running else ()),
-            "--tcp-established",
+            *(("--tcp-established",) if tcp else ()),
             "--compress",
             "none",
             "--export",
@@ -1677,6 +1681,12 @@ class _PodmanSession(BackendSession):
         )
         if not await asyncio.to_thread(destination.is_file):
             raise SandboxBackendError("Podman did not write the checkpoint archive")
+
+    async def _closes_tcp_on_restore(self) -> bool:
+        """Whether the engine's OCI runtime accepts Podman's ``--tcp-close`` restore option."""
+        runtime = (await self.artifact_environment())["oci.runtime"]
+        # Podman reports a runtime configured by path as that path.
+        return runtime.rsplit("/", 1)[-1] in _TCP_CLOSE_RUNTIMES
 
     @override
     async def restore_boundary(
@@ -1688,6 +1698,7 @@ class _PodmanSession(BackendSession):
     ) -> Boundary:
         self._require_checkpoints()
         mark = await asyncio.to_thread(_inspect_checkpoint, source)
+        tcp = await self._closes_tcp_on_restore()
         name = f"isolattice-{sandbox_id}-{execution_id}"
         try:
             result = await _invoke(
@@ -1695,7 +1706,7 @@ class _PodmanSession(BackendSession):
                 "container restore",
                 "container",
                 "restore",
-                "--tcp-close",
+                *(("--tcp-close",) if tcp else ()),
                 "--import",
                 str(source),
                 "--name",
