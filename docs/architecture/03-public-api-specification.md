@@ -20,6 +20,7 @@ architectural contract.
 | Group | Names |
 | --- | --- |
 | Runtime | `Sandbox`, `SandboxInstance`, `ExecutionHandle` |
+| Pools and supervision | `SandboxPool`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
 | Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `ExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
@@ -80,6 +81,23 @@ ExecutionHandle
   async resume() -> None
   async checkpoint(key: str) -> ArtifactManifest
   async snapshot_container(key: str) -> ArtifactManifest
+
+SandboxPool(sandbox: Sandbox, *, size: int, policy: SandboxPolicy | None = None,
+            max_pending: int = 1024)
+  state: str                              # property
+  instances: int                          # property
+  async __aenter__() / __aexit__()
+  async open() -> None
+  async run(request: ExecutionRequest) -> ExecutionResult
+  async map(requests: Iterable[ExecutionRequest]) -> list[ExecutionResult]
+  async close() -> None
+
+RestartPolicy(*, max_restarts: int = 3, initial_delay: float = 0.5,
+              max_delay: float = 30, multiplier: float = 2,
+              restart_exit_codes: frozenset[int] | None = None,
+              restart_on_timeout: bool = True)
+async run_supervised(runner: SandboxInstance | SandboxPool, request: ExecutionRequest, *,
+                     restart: RestartPolicy | None = None) -> SupervisedResult
 ```
 
 `Sandbox` defaults `event_sink` to `LoggingEventSink()` and `policy` to

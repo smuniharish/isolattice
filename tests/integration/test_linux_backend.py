@@ -370,6 +370,81 @@ def test_descendants_die_with_the_root(backend: LinuxNamespaceBackend) -> None:
     asyncio.run(check())
 
 
+DAEMON = """import os, time
+ready, signal_ready = os.pipe()
+if os.fork():
+    os.close(signal_ready)
+    os.read(ready, 1)
+    os._exit(0)
+os.setsid()
+if os.fork():
+    os._exit(0)
+print("daemon", flush=True)
+os.write(signal_ready, b"x")
+time.sleep(300)
+"""
+
+RESPAWNER = """import os, signal, subprocess, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+while True:
+    child = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; sleep 300"])
+    print(child.pid, flush=True)
+    time.sleep(0.2)
+    child.kill()
+    child.wait()
+"""
+
+POOL = """import multiprocessing, os, time
+
+def worker(_):
+    time.sleep(0.2)
+    return os.getpid()
+
+with multiprocessing.get_context("fork").Pool(3) as pool:
+    print(len(set(pool.map(worker, range(12), chunksize=1))), flush=True)
+    time.sleep(300)
+"""
+
+
+def test_daemonized_respawning_and_pooled_descendants_are_contained(
+    backend: LinuxNamespaceBackend,
+) -> None:
+    async def first_line(
+        instance: SandboxInstance, request: ExecutionRequest
+    ) -> tuple[bytes, TerminationReport | None]:
+        handle = await instance.start(request)
+        output = handle.output()
+        line = (await anext(output)).data
+        report = await handle.cancel()
+        await output.aclose()
+        return line, report
+
+    async def check() -> None:
+        async with Sandbox(backend=backend) as sandbox:
+            async with await sandbox.create(policy=policy()) as instance:
+                daemon = await instance.run(python(DAEMON))
+                assert daemon.exit_code == 0, daemon.stderr
+                assert daemon.termination.state == "terminated"
+                assert daemon.termination.resources_released
+                assert daemon.stdout == b"daemon\n", "the double-forked daemon must have run"
+
+                line, respawned = await first_line(instance, python(RESPAWNER))
+                assert int(line.split()[0]) > 1
+                assert respawned is not None
+                assert respawned.state == "terminated"
+                assert respawned.resources_released
+                assert any("cgroup.kill" in note for note in respawned.notes), respawned.notes
+
+                line, pooled = await first_line(instance, python(POOL))
+                assert int(line) >= 2, line
+                assert pooled is not None
+                assert pooled.state == "terminated"
+                assert pooled.resources_released
+            assert owned_children(backend._cgroup_root.as_posix()) == []
+
+    asyncio.run(check())
+
+
 def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with Sandbox(backend=backend) as sandbox:

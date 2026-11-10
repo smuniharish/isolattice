@@ -65,6 +65,15 @@
   requests whose extra arguments are positional parameters, and
   `inherit_environment()` forwards an explicit allowlist of host variables. Verified
   live over rootless Podman and the Windows Job Object backend.
+- `SandboxPool` runs requests on a bounded set of instances with ordered `map()`,
+  bounded waiters and replacement of unhealthy instances, and `run_supervised()`
+  restarts crashed or timed-out workloads under a `RestartPolicy` only after verified
+  termination, emitting `execution.restarting`. Verified live over rootless Podman.
+- Detached, daemonized and respawning descendants and `multiprocessing` pools are
+  shown to die with the boundary in live tests on the Linux namespace, Windows Job
+  Object and Podman backends. The Linux backend now exposes `/dev/shm` as a link to
+  the sandbox's bounded private `/tmp`, so POSIX semaphores and `multiprocessing`
+  work inside it.
 - Optional `isolattice[otel]` integration records lifecycle event counts, execution
   durations by outcome and sandbox lifetimes through an injected OpenTelemetry meter
   without exporting IDs, event details or workload data, and

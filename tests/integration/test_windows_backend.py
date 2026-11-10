@@ -227,6 +227,106 @@ def test_descendants_are_terminated_after_the_root_exits(tmp_path: Path) -> None
     asyncio.run(check())
 
 
+DETACHED = (
+    "import subprocess, sys\n"
+    "flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+    " creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,"
+    " stderr=subprocess.DEVNULL, close_fds=True)\n"
+    "print(child.pid, flush=True)\n"
+)
+
+RESPAWNER = (
+    "import subprocess, sys, time\n"
+    "while True:\n"
+    "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+    "    print(child.pid, flush=True)\n"
+    "    time.sleep(0.2)\n"
+    "    child.kill()\n"
+    "    child.wait()\n"
+)
+
+POOL = """import multiprocessing, os, sys, time
+
+
+def worker(_: int) -> int:
+    time.sleep(0.2)
+    return os.getpid()
+
+
+if __name__ == "__main__":
+    multiprocessing.set_executable(sys.executable)
+    with multiprocessing.get_context("spawn").Pool(3) as pool:
+        pids = sorted(set(pool.map(worker, range(12), chunksize=1)))
+        print(*pids, flush=True)
+        time.sleep(60)
+"""
+
+
+def test_detached_descendant_is_terminated_with_the_job(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with (
+            Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            result = await instance.run(python(DETACHED))
+        assert result.exit_code == 0, result.stderr
+        assert result.termination.state == "terminated"
+        assert result.termination.resources_released
+        assert wait_exited(int(result.stdout.strip()))
+
+    asyncio.run(check())
+
+
+def test_respawning_supervisor_and_its_children_are_terminated(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with (
+            Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            handle = await instance.start(python(RESPAWNER))
+            output = handle.output()
+            buffer = b""
+            async for chunk in output:
+                buffer += chunk.data
+                if buffer.count(b"\n") >= 3:
+                    break
+            report = await handle.cancel()
+            await output.aclose()
+        assert report is not None
+        assert report.state == "terminated"
+        assert report.resources_released
+        pids = [int(line) for line in buffer.split()]
+        assert len(set(pids)) >= 3
+        assert all(wait_exited(pid) for pid in pids)
+
+    asyncio.run(check())
+
+
+def test_multiprocessing_pool_workers_are_terminated(tmp_path: Path) -> None:
+    script = tmp_path / "pool_workload.py"
+    script.write_text(POOL, encoding="utf-8")
+
+    async def check() -> None:
+        async with (
+            Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            handle = await instance.start(ExecutionRequest(argv=(PYTHON, str(script))))
+            output = handle.output()
+            line = (await anext(output)).data
+            report = await handle.cancel()
+            await output.aclose()
+        assert report is not None
+        assert report.state == "terminated"
+        assert report.resources_released
+        workers = [int(pid) for pid in line.split()]
+        assert len(workers) >= 2, line
+        assert all(wait_exited(pid) for pid in workers)
+
+    asyncio.run(check())
+
+
 def test_breakaway_from_the_job_is_denied(tmp_path: Path) -> None:
     code = (
         "import subprocess, sys\n"

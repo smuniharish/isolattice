@@ -12,6 +12,7 @@ extras. The reference is generated from source docstrings.
 | [Backend extension](extension.md) | `Backend`, `BackendSession`, `Boundary`, `TerminationDriver` and `CommandRunner` for custom backends. |
 | [Artifact storage](storage.md) | `ArtifactStore`, `LocalArtifactStore`, `S3ArtifactStore` and artifact signing ABCs. |
 | [Artifact signing](signing.md) | Optional Ed25519 signing and caller-configured manifest verification. |
+| [Pools and supervision](supervision.md) | `SandboxPool`, `RestartPolicy` and `run_supervised`: bounded instance pools and verified restart supervision. |
 | [Events](events.md) | `SandboxEvent`, `EventKind` and pluggable `EventSink` implementations. |
 | [OpenTelemetry metrics](otel.md) | Optional `isolattice.otel` lifecycle event counter. |
 | [Errors](errors.md) | The structured exception hierarchy. |

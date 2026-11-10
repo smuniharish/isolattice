@@ -70,7 +70,8 @@ asyncio.run(main())
 A helper builds the boundary before the workload starts:
 
 - a pivoted read-only root with only `read_only_paths`, a private `/proc`, minimal
-  `/dev`, a private `/tmp` tmpfs and the optional `/workspace`;
+  `/dev` (with `/dev/shm` linked to `/tmp`, so POSIX semaphores and `multiprocessing`
+  share its bounded scratch), a private `/tmp` tmpfs and the optional `/workspace`;
 - UID/GID 65534 in a nested user namespace, every capability dropped, `no_new_privs`,
   a seccomp deny list (namespace creation, mount, BPF, perf, io_uring, keyring, kernel
   modules, clocks and similar) and Landlock writes limited to `/tmp` and `/workspace`;

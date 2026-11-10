@@ -58,9 +58,9 @@ categories:
     examples: examples/05-process-lifecycle/README.md
     security: docs/security/process-escape-prevention.md
     planned_tests: [state-transitions, identity-reuse, descendant-tree, respawn-stability]
-    implemented: [run-pause-resume-complete, stop-kill-close, grace-force, children-grandchildren, orphan-prevention, boundary-generation, ownership, stable-termination]
-    tests: [tests/unit/test_termination.py, tests/unit/test_properties.py, tests/unit/test_pause_resume.py, tests/integration/test_podman_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/05-process-lifecycle/podman_pause_resume.py, examples/06-async-and-cancellation/podman_stream_cancel.py, examples/04-resource-management/windows_job_limits.py]
+    implemented: [run-pause-resume-complete, stop-kill-close, grace-force, children-grandchildren, fork-spawn, detached-background, multiprocessing-pools, supervisor-respawn, orphan-prevention, boundary-generation, ownership, stable-termination]
+    tests: [tests/unit/test_termination.py, tests/unit/test_properties.py, tests/unit/test_pause_resume.py, tests/unit/test_supervision.py, tests/integration/test_podman_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/05-process-lifecycle/podman_pause_resume.py, examples/05-process-lifecycle/podman_pool_supervisor.py, examples/06-async-and-cancellation/podman_stream_cancel.py, examples/04-resource-management/windows_job_limits.py]
   - id: async
     category: 6
     status: partial
