@@ -825,6 +825,13 @@ class _AppContainerSession(BackendSession):
             raise SandboxCapabilityError("the AppContainer probe timed out") from error
         finally:
             await _reap(process)
+        # Job members such as cmd.exe's console host can outlive the reaped launcher briefly.
+        deadline = asyncio.get_running_loop().time() + self._startup_timeout
+        while job.active_processes():
+            if asyncio.get_running_loop().time() >= deadline:
+                job.terminate()
+                raise SandboxCapabilityError("the AppContainer probe left processes in its job")
+            await asyncio.sleep(0.05)
         return process.returncode or 0
 
     def _configuration(
