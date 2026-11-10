@@ -114,6 +114,7 @@ nav = [
     { "Backend extension" = "api/extension.md" },
     { "Artifact storage" = "api/storage.md" },
     { "Artifact signing" = "api/signing.md" },
+    { "Pools and supervision" = "api/supervision.md" },
     { "Events" = "api/events.md" },
     { "OpenTelemetry metrics and tracing" = "api/otel.md" },
     { "Audit, redaction and diagnostics" = "api/observability.md" },

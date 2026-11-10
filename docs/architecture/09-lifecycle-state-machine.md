@@ -60,6 +60,21 @@ it first, because engines refuse to stop paused containers and frozen tasks cann
 handle a graceful signal; a failed resume is kept as a report note, or grouped with
 the termination error.
 
+## Pools and supervision
+
+`SandboxPool` owns `size` instances and leases each to one execution at a time. A
+pool moves through `new`, `opening`, `open`, `closing` and `closed`, or `failed`
+when it can no longer replace a retired instance. An instance is returned to the
+pool only when it is `ready` with no cleanup failure, unobserved execution or
+pending late cleanup; otherwise the pool closes it, records any failure for
+`close()` and creates a replacement.
+
+`run_supervised()` treats an attempt as restartable only when its termination
+report is `terminated` with resources released, the exit code (or timeout) matches
+the `RestartPolicy`, and the restart budget remains. It emits
+`execution.restarting` before the back-off delay, which it waits outside any pool
+lease. Uncertain termination and cleanup failures are raised immediately.
+
 ## Cleanup deadline
 
 `TerminationPolicy.cleanup_deadline` starts when cleanup begins. When it expires,

@@ -233,7 +233,7 @@ def test_tracing_nests_execution_spans_under_the_sandbox_span() -> None:
         assert span.status.status_code is StatusCode.UNSET
         for event in span.events:
             assert not event.attributes
-        assert "secret-key" not in str(span.to_json())
+        assert "secret-key" not in span.to_json()
 
 
 def test_tracing_marks_failures_and_uncertain_termination_as_errors() -> None:

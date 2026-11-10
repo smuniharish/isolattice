@@ -251,6 +251,8 @@ if sys.platform == "linux":
             ("stdin", "/proc/self/fd/0"),
             ("stdout", "/proc/self/fd/1"),
             ("stderr", "/proc/self/fd/2"),
+            # POSIX shared memory and semaphores share the bounded private scratch tmpfs.
+            ("shm", "/tmp"),
         ):
             os.symlink(target, f"{devices}/{name}")
         _mount(None, devices, None, _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _MS_NOSUID | _MS_NOEXEC)

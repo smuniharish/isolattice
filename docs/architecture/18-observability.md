@@ -28,6 +28,7 @@ SandboxEvent(kind: EventKind, sandbox_id: str, backend: str,
 | `EXECUTION_FAILED` | `execution.failed` | `error` (exception type) | |
 | `EXECUTION_PAUSED` | `execution.paused` | | |
 | `EXECUTION_RESUMED` | `execution.resumed` | | |
+| `EXECUTION_RESTARTING` | `execution.restarting` | `restart`, `exit_code`, `timed_out`, `delay_ms` | |
 | `TERMINATION_UNKNOWN` | `termination.unknown` | `phase` | Yes |
 | `LATE_CLEANUP_FINISHED` | `late-cleanup.finished` | `released` | Yes |
 | `LATE_CLEANUP_FAILED` | `late-cleanup.failed` | `error` (exception type) | Yes |

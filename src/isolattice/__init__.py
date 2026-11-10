@@ -63,6 +63,13 @@ from .observability import (
 from .runtime import ExecutionHandle, Sandbox, SandboxInstance
 from .s3 import S3ArtifactStore, S3Credentials
 from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier, LocalArtifactStore
+from .supervision import (
+    FailedAttempt,
+    RestartPolicy,
+    SandboxPool,
+    SupervisedResult,
+    run_supervised,
+)
 from .termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
 
 try:
@@ -96,6 +103,7 @@ __all__ = [
     "ExecutionHandle",
     "ExecutionRequest",
     "ExecutionResult",
+    "FailedAttempt",
     "FanOutEventSink",
     "InstanceDiagnostics",
     "KubernetesBackend",
@@ -112,6 +120,7 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "ResourceBudget",
+    "RestartPolicy",
     "S3ArtifactStore",
     "S3Credentials",
     "Sandbox",
@@ -124,11 +133,13 @@ __all__ = [
     "SandboxExecutionError",
     "SandboxInstance",
     "SandboxPolicy",
+    "SandboxPool",
     "SandboxStateError",
     "SandboxTerminationError",
     "SandboxTimeoutError",
     "SecretRedactor",
     "SubprocessRunner",
+    "SupervisedResult",
     "TerminationDriver",
     "TerminationPolicy",
     "TerminationReport",
@@ -138,6 +149,7 @@ __all__ = [
     "WindowsJobBackend",
     "__version__",
     "inherit_environment",
+    "run_supervised",
     "terminate_boundary",
     "validate_artifact_key",
     "verify_audit_log",

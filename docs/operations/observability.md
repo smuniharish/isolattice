@@ -24,6 +24,7 @@ object is attached as `record.isolattice_event` for structured handlers.
 | `SANDBOX_CLEANUP_FAILED` | Closing an instance failed. |
 | `EXECUTION_STARTED`, `EXECUTION_FINISHED`, `EXECUTION_FAILED` | An execution starts, finishes or fails. |
 | `EXECUTION_PAUSED`, `EXECUTION_RESUMED` | An execution was frozen or resumed. |
+| `EXECUTION_RESTARTING` | `run_supervised()` is about to restart a verified failed attempt. |
 | `TERMINATION_UNKNOWN` | Termination could not be verified within the deadline. |
 | `LATE_CLEANUP_FINISHED`, `LATE_CLEANUP_FAILED` | Cleanup that continued after its deadline ended. |
 | `ARTIFACT_PUBLISHED`, `ARTIFACT_RESTORED` | A snapshot or checkpoint was stored or restored. |

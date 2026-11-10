@@ -30,6 +30,7 @@ class EventKind(StrEnum):
     ARTIFACT_RESTORED = "artifact.restored"
     EXECUTION_PAUSED = "execution.paused"
     EXECUTION_RESUMED = "execution.resumed"
+    EXECUTION_RESTARTING = "execution.restarting"
 
 
 _WARNINGS = frozenset(

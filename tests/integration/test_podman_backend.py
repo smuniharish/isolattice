@@ -265,6 +265,54 @@ def test_real_timeout_reports_verified_cleanup(podman_config: tuple[str, str]) -
     asyncio.run(check())
 
 
+DETACHED_AND_RESPAWNING = (
+    "setsid sh -c 'trap \"\" TERM; while :; do sleep 300 & wait; done' "
+    "</dev/null >/dev/null 2>&1 & "
+    "trap '' TERM; (while :; do sleep 300 & wait; done) & echo READY; wait"
+)
+
+
+def test_real_detached_and_respawning_descendants_are_removed(
+    podman_config: tuple[str, str],
+) -> None:
+    connection, image = podman_config
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            handle = await instance.start(
+                ExecutionRequest(argv=("/bin/sh", "-c", DETACHED_AND_RESPAWNING))
+            )
+            stream = handle.output()
+            try:
+                async with asyncio.timeout(45):
+                    while b"READY" not in (await anext(stream)).data:
+                        pass
+            finally:
+                await stream.aclose()
+            assert handle._boundary is not None
+            boundary = handle._boundary.boundary_id
+            code, top, _ = await command(
+                "podman", f"--connection={connection}", "top", boundary, "pid", "args"
+            )
+            assert code == 0
+            assert "setsid" in top.decode() or top.decode().count("sleep 300") >= 2, top
+            report = await handle.cancel()
+            assert report is not None
+            assert report.state == "terminated"
+            assert report.resources_released
+            code, _, _ = await command(
+                "podman", f"--connection={connection}", "container", "exists", boundary
+            )
+            assert code == 1
+
+    asyncio.run(check())
+
+
 def test_unavailable_explicit_connection_does_not_fall_back(podman_config: tuple[str, str]) -> None:
     _, image = podman_config
 
@@ -319,6 +367,20 @@ EXAMPLE_CASES = [
             "Owned container released: True",
             "Pause events recorded: True",
             "Resume events recorded: True",
+        ),
+        "podman",
+    ),
+    (
+        "05-process-lifecycle",
+        "podman_pool_supervisor.py",
+        (
+            "Pool size: 2",
+            "Results in request order: True",
+            "Every pooled execution released: True",
+            "Supervised output: succeeded on attempt 3",
+            "Restarts: 2",
+            "Failed exit codes: [75, 75]",
+            "Restart events recorded: 2",
         ),
         "podman",
     ),

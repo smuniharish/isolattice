@@ -34,7 +34,7 @@ hostile multi-tenant code.
 | 2 | Execution | argv, shell and Python script requests, cwd, explicit environment, allowlisted inheritance (`inherit_environment`), stdin, stdout/stderr streaming, backpressure, capture limits, exit codes, execution events, concurrent execution | `podman_hello.py`, `podman_io.py`, `podman_scripts.py`, `podman_stream_cancel.py`, `podman_event_sink.py` |
 | 3 | Security | isolated root, read-only and writable paths, path restrictions, no network, environment isolation, process visibility, privileges | `podman_hello.py`, `linux_namespaces.py`, `windows_appcontainer.py` |
 | 4 | Resources | CPU, memory, scratch disk bytes and inodes, process count, wall time, aggregate (instance) accounting | `podman_limits.py`, `podman_instance_budget.py`, `windows_job_limits.py` |
-| 5 | Lifecycle | run/pause/resume/complete (pause on Linux, Podman and Docker), stop/kill/close, grace/force, children and grandchildren, orphan prevention, boundary generation, ownership, stable termination | `podman_pause_resume.py`, `podman_stream_cancel.py`, `windows_job_limits.py` |
+| 5 | Lifecycle | run/pause/resume/complete (pause on Linux, Podman and Docker), stop/kill/close, grace/force, children and grandchildren, fork/spawn, detached and daemonized descendants, `multiprocessing` pools and respawning supervisors contained by the boundary (live on Linux, Windows and Podman), `SandboxPool` and `run_supervised` restart supervision, orphan prevention, boundary generation, ownership, stable termination | `podman_pause_resume.py`, `podman_pool_supervisor.py`, `podman_stream_cancel.py`, `windows_job_limits.py` |
 | 6 | Async | async-only, concurrent sandboxes, cancellation (cooperative startup, repeated), timeout, bounded cleanup, failure cleanup, error groups | `podman_stream_cancel.py` |
 | 7 | Capabilities | discovery, supported/limited/unsupported, explicit selection, backend failure | `podman_capabilities.py`, `windows_job_capabilities.py` |
 | 8 | Native | Linux namespaces/cgroups/Landlock/seccomp, macOS Seatbelt, Windows Job Objects, AppContainer tokens and ACLs, restricted low-integrity token | `windows_job_limits.py`, `windows_job_capabilities.py`, `linux_namespaces.py`, `macos_seatbelt.py`, `windows_appcontainer.py`, `windows_restricted_token.py` |
@@ -66,7 +66,6 @@ These have no implementation. The ledger lists `tests: []` for them.
 
 Also proposed, inside otherwise partial or ledger-proposed categories:
 
-  (category 15). Users can write an `EventSink` today.
 - Starlette-specific, Jupyter, ML, data-processing, LLM and background-worker
   integrations beyond the FastAPI lifespan example (category 16).
 - Kubernetes persistent volumes (category 10).

@@ -32,6 +32,7 @@ Events never carry argv, environment, stdin or output. Artifact keys do appear i
 | `EXECUTION_FAILED` | `execution.failed` | An execution raised, timed out or was cancelled | yes | `error`: exception class name, such as `SandboxTimeoutError` or `CancelledError` | no |
 | `EXECUTION_PAUSED` | `execution.paused` | `ExecutionHandle.pause()` froze the boundary | yes | - | no |
 | `EXECUTION_RESUMED` | `execution.resumed` | `ExecutionHandle.resume()` thawed the boundary | yes | - | no |
+| `EXECUTION_RESTARTING` | `execution.restarting` | `run_supervised()` will restart after a verified attempt | the restarted attempt; absent after a timeout | `restart` (1-based), `exit_code` (`None` after a timeout), `timed_out`, `delay_ms` | no |
 | `TERMINATION_UNKNOWN` | `termination.unknown` | `cleanup_deadline` expired; the caller gets `TerminationVerificationError` and a late cleanup continues | yes | `phase` | yes |
 | `LATE_CLEANUP_FINISHED` | `late-cleanup.finished` | A late cleanup ended | no | `released`: whether the boundary was verified released | yes |
 | `LATE_CLEANUP_FAILED` | `late-cleanup.failed` | A late cleanup raised or was cancelled | no | `error`: exception class name | yes |

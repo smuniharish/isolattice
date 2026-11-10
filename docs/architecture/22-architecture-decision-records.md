@@ -64,6 +64,7 @@ before implementation; see the [architecture review](../development/architecture
 | ADR-026 | Implemented | Optional Ed25519 artifact signatures use injected async signer/verifier ABCs and caller-owned trust configuration |
 | ADR-027 | Implemented | Kubernetes network restrictions use owned NetworkPolicies and an in-Pod canary before workload release; CNI and policy administration remain trusted |
 | ADR-028 | Implemented | Boundary allocation and verified startup have a separate policy deadline; execution time begins after backend launch |
+| ADR-029 | Implemented | Pools and restart supervision are composed from instances in the core; an instance is reused and a workload restarted only after verified termination |
 
 ADR-024 uses the OpenTelemetry Metrics API rather than coupling Isolattice to an
 exporter or collector. The application owns provider, reader and exporter
