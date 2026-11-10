@@ -7,10 +7,11 @@ a backend; the runtime owns ordering, deadlines, output streaming and cleanup.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .contracts import ExtensionPoint
 from .errors import SandboxCapabilityError
 
 if TYPE_CHECKING:
@@ -51,7 +52,7 @@ class Boundary:
     restore_source: Path | None = None
 
 
-class BackendSession(ABC):
+class BackendSession(ExtensionPoint):
     """Trusted, cancellation-safe handoff of registered resources to the runtime.
 
     Creation must register accepted allocations or report uncertain ownership,
@@ -212,7 +213,7 @@ class BackendSession(ABC):
         raise SandboxCapabilityError("this backend session does not support container snapshots")
 
 
-class Backend(ABC):
+class Backend(ExtensionPoint):
     """Discovers its capabilities and prepares policy-enforcing sessions."""
 
     @abstractmethod

@@ -166,9 +166,9 @@ categories:
     examples: examples/14-customization/README.md
     security: docs/security/best-practices.md
     planned_tests: [plugin-trust, incompatible-contract, forbidden-validator-bypass, handler-failure]
-    implemented: [backend, event-handler, command-runner, snapshot-storage, checkpoint-storage, remote-authenticator]
-    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/14-customization/podman_custom_extensions.py, examples/14-customization/podman_remote_authenticator.py]
+    implemented: [backend, policy, capability-provider, resolver, event-handler, command-runner, logger, metrics-exporter, snapshot-storage, checkpoint-storage, remote-authenticator, configuration-provider, trusted-plugin-registration, contract-versioning]
+    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_remote.py, tests/unit/test_customization.py, tests/unit/test_otel_metrics.py, tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/14-customization/podman_custom_extensions.py, examples/14-customization/podman_remote_authenticator.py, examples/14-customization/podman_policy_configuration.py]
   - id: observability
     category: 15
     status: partial

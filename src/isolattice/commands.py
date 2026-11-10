@@ -10,8 +10,10 @@ started process is itself the containment identity.
 from __future__ import annotations
 
 import asyncio
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from typing import TYPE_CHECKING, override
+
+from .contracts import ExtensionPoint
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -21,7 +23,7 @@ __all__ = ["CommandRunner", "SubprocessRunner"]
 STREAM_LIMIT = 65536
 
 
-class CommandRunner(ABC):
+class CommandRunner(ExtensionPoint):
     """Starts engine client processes for container backends.
 
     The returned process must have piped stdout and stderr and, when ``stdin`` is

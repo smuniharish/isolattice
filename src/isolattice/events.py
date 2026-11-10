@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime
 import logging
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import override
+
+from .contracts import ExtensionPoint
 
 __all__ = ["EventKind", "EventSink", "LoggingEventSink", "SandboxEvent"]
 
@@ -75,7 +77,7 @@ class SandboxEvent:
         return self.kind in _WARNINGS
 
 
-class EventSink(ABC):
+class EventSink(ExtensionPoint):
     """Receives lifecycle events synchronously from the event loop.
 
     ``emit`` must not block or perform I/O that can stall; buffer and export

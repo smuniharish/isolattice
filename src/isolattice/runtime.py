@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -23,6 +23,7 @@ from ._async import (
     wait_until,
 )
 from .backend import Backend, BackendSession, Boundary
+from .configuration import PolicyValidator, run_validators
 from .errors import (
     SandboxArtifactError,
     SandboxBackendError,
@@ -1012,6 +1013,7 @@ class Sandbox:
         require_signed_artifacts: bool = False,
         event_sink: EventSink | None = None,
         staging_directory: str | os.PathLike[str] | None = None,
+        policy_validators: Sequence[PolicyValidator] = (),
     ) -> None:
         """Own instances of ``backend``.
 
@@ -1030,6 +1032,8 @@ class Sandbox:
             staging_directory: Parent of private per-operation staging directories;
                 defaults to the system temporary directory. Staged checkpoints hold
                 workload memory, so it must be as protected as the workload.
+            policy_validators: Admission checks run in order by ``create()`` before
+                any backend work; any refusal or failure refuses the policy.
 
         Raises:
             TypeError: If an argument has the wrong type.
@@ -1066,6 +1070,14 @@ class Sandbox:
             raise TypeError("event_sink must be an EventSink")
         if staging_directory is not None and not isinstance(staging_directory, (str, os.PathLike)):
             raise TypeError("staging_directory must be a path")
+        if isinstance(policy_validators, (str, bytes)) or not isinstance(
+            policy_validators, Sequence
+        ):
+            raise TypeError("policy_validators must be a sequence of PolicyValidator")
+        validators = tuple(policy_validators)
+        if not all(isinstance(validator, PolicyValidator) for validator in validators):
+            raise TypeError("policy_validators must contain PolicyValidator instances")
+        self._policy_validators = validators
         self._backend = backend
         self._artifact_store = artifact_store
         self._artifact_signer = artifact_signer
@@ -1182,6 +1194,7 @@ class Sandbox:
             raise SandboxCapabilityError("restoring a snapshot requires workspace=True")
         if self._state != "open":
             raise SandboxStateError("sandbox owner is closed")
+        run_validators(self._policy_validators, selected)
         sandbox_id = uuid.uuid4().hex
         session = await self._backend.prepare(selected, sandbox_id)
         try:

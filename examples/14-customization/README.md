@@ -13,6 +13,7 @@ or imported automatically.
 | --- | --- | --- |
 | [`podman_custom_extensions.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_custom_extensions.py) | A SQLite `ArtifactStore` checked with `check_artifact_store`, a counting `CommandRunner` passed to `PodmanBackend(runner=...)`, and a workspace snapshot round trip through the custom store | Rootless Podman |
 | [`podman_remote_authenticator.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_remote_authenticator.py) | A `SignedTokenAuthenticator` accepting HMAC-signed expiring tokens, checked with `check_authenticator`, guarding a loopback `RemoteServer`; expired and forged tokens are refused | Rootless Podman |
+| [`podman_policy_configuration.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_policy_configuration.py) | Named policies from a strict `TomlConfigurationProvider`, a `BaselinePolicyValidator` loaded with `load_trusted_plugin` refusing a weak policy, and `select_backend` skipping an unreachable Podman connection | Rootless Podman |
 
 | Extension point | Module | Built-in implementations | Passed to |
 | --- | --- | --- | --- |
@@ -22,6 +23,14 @@ or imported automatically.
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `Sandbox(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
 | `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServer(backend, authenticator)` |
+| `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(...)` | `Sandbox(policy_validators=[...])` |
+| `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(path)` | Your application |
+| `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(prefer=...)` | `select_backend(policy, backends, resolver=...)` |
+
+Every extension point derives from `ExtensionPoint` and carries a `contract_version`;
+pinning a different version fails when the class is defined.
+`load_trusted_plugin("pkg.mod:Class", base=..., trusted={...})` imports an
+implementation only if its reference is on your explicit allowlist.
 
 ## Prerequisites
 
@@ -35,6 +44,7 @@ or imported automatically.
 ```shell
 uv run python examples/14-customization/podman_custom_extensions.py --connection podman-machine-default --image docker.io/library/alpine:3.22
 uv run python examples/14-customization/podman_remote_authenticator.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+uv run python examples/14-customization/podman_policy_configuration.py --connection podman-machine-default --image docker.io/library/alpine:3.22
 ```
 
 ## Expected output
@@ -59,6 +69,18 @@ Open sessions: 0
 Unreconciled sessions: 0
 ```
 
+`podman_policy_configuration.py`:
+
+```text
+Provider conformance: passed
+Policies: loose, untrusted
+Untrusted plugin refused: True
+Selected the reachable backend: True
+Loose policy refused by the baseline: True
+Output: baseline-checked
+Termination: terminated
+```
+
 ## Acceptance
 
 - `SQLiteArtifactStore` passes `isolattice.testing.check_artifact_store`: atomic
@@ -72,6 +94,10 @@ Unreconciled sessions: 0
   valid token maps to exactly its owner, and expired, forged, random and altered tokens
   return `None`. The server runs a command for the valid token and refuses to create a
   session for the expired or forged one.
+- `TomlConfigurationProvider` passes `check_configuration_provider`; the baseline
+  refuses the loose policy before any container is created; the unreachable
+  connection is reported ineligible and the reachable one is selected; `os:system`
+  is refused because it is not on the trusted allowlist.
 - [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
   runs the script;
   [`test_extension_points.py`](https://github.com/smuniharish/isolattice/blob/main/tests/unit/test_extension_points.py)

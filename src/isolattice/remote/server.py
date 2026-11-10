@@ -18,7 +18,7 @@ import ssl
 import struct
 import time
 import uuid
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, override
@@ -27,6 +27,7 @@ from aiohttp import WSMsgType, web
 
 from .._async import discard_remaining, raise_combined, reap_attach, root_exit, settle
 from ..backend import Backend, BackendSession, Boundary
+from ..contracts import ExtensionPoint
 from ..errors import (
     SandboxBackendError,
     SandboxCapabilityError,
@@ -80,7 +81,7 @@ _logger = logging.getLogger("isolattice.remote")
 _OWNER = web.RequestKey("owner", str)
 
 
-class Authenticator(ABC):
+class Authenticator(ExtensionPoint):
     """Maps a presented bearer token to the owner it authenticates."""
 
     @abstractmethod
@@ -133,7 +134,7 @@ class TokenAuthenticator(Authenticator):
         return owner
 
 
-class RemoteAdmission(ABC):
+class RemoteAdmission(ExtensionPoint):
     """Server-side policy admission, applied before any backend allocation."""
 
     @abstractmethod

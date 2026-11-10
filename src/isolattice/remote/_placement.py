@@ -6,6 +6,8 @@ import abc
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
+from ..contracts import ExtensionPoint
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -45,7 +47,7 @@ class EndpointStatus:
         return self.max_sessions - self.sessions
 
 
-class PlacementStrategy(abc.ABC):
+class PlacementStrategy(ExtensionPoint):
     """Orders candidate endpoints; placement tries them in the returned order.
 
     ``RemoteBackend`` probes every endpoint's health, drops those that are

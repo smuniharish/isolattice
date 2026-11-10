@@ -10,11 +10,12 @@ import asyncio
 import logging
 import os
 import uuid
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 from ._async import raise_combined, raise_with_cleanup, wait_until
+from .contracts import ExtensionPoint
 from .errors import SandboxArtifactError
 from .models import (
     MANIFEST_SUFFIX,
@@ -34,7 +35,7 @@ _BINARY = getattr(os, "O_BINARY", 0)
 _LOGGER = logging.getLogger(__name__)
 
 
-class ArtifactStore(ABC):
+class ArtifactStore(ExtensionPoint):
     """Durable storage for archives and their manifests, addressed by artifact key.
 
     Implementations must refuse to overwrite an existing key, make an archive
@@ -86,7 +87,7 @@ class ArtifactStore(ABC):
         """
 
 
-class ArtifactSigner(ABC):
+class ArtifactSigner(ExtensionPoint):
     """Asynchronously sign canonical artifact manifest payloads."""
 
     @property
@@ -104,7 +105,7 @@ class ArtifactSigner(ABC):
         """Sign the canonical manifest payload without mutating it."""
 
 
-class ArtifactVerifier(ABC):
+class ArtifactVerifier(ExtensionPoint):
     """Verify artifact signatures using caller-configured trusted key material."""
 
     @property

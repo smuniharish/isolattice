@@ -70,6 +70,14 @@ Contract rules:
 | `CommandRunner` | `spawn(argv, *, stdin)` | Starts engine clients for Podman, Docker and Kubernetes; `SubprocessRunner` is the default |
 | `ArtifactStore` | `publish`, `fetch(..., max_bytes)`, `exists`, `delete` | Stores snapshots and checkpoints; see [snapshots](13-snapshot-architecture.md) |
 | `EventSink` | `emit(event)` | Receives redacted lifecycle events; see [observability](18-observability.md) |
+| `PolicyValidator` | `validate(policy)` | Organisation baseline checked by `Sandbox.create()` before backend work; can only refuse |
+| `ConfigurationProvider` | `policy(name)`, `names()` | Supplies named policies; `TomlConfigurationProvider` parses strictly |
+| `BackendResolver` | `resolve(policy, candidates)` | Chooses among discovered backends for `select_backend()`; advisory only |
+
+Every extension point derives from `ExtensionPoint` and has a `contract_version`.
+An implementation that pins a different version is refused when its class is
+defined. `load_trusted_plugin()` imports an implementation by reference only when
+the reference is on the caller's explicit allowlist.
 
 A custom `CommandRunner` can wrap engine clients, for example to add auditing or to
 reach an engine through a trusted tunnel. It receives argv vectors and must not

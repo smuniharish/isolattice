@@ -10,12 +10,13 @@ import hmac
 import json
 import os
 import re
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, override
 
 from ._async import raise_combined
+from .contracts import ExtensionPoint
 from .errors import SandboxError, SandboxStateError
 from .events import EventSink, SandboxEvent
 from .models import ExecutionResult, OutputChunk
@@ -46,7 +47,7 @@ _GAP = "audit.gap"
 # Redaction
 
 
-class Redactor(ABC):
+class Redactor(ExtensionPoint):
     """Replaces sensitive byte sequences in workload output.
 
     Subclasses report the spans to replace; the base class applies them to whole

@@ -21,6 +21,8 @@ architectural contract.
 | --- | --- |
 | Runtime | `Sandbox`, `SandboxInstance`, `ExecutionHandle` |
 | Pools and supervision | `SandboxPool`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
+| Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `ConfigurationProvider`, `MappingConfigurationProvider`, `TomlConfigurationProvider`, `policy_from_mapping`, `BackendResolver`, `CapabilityResolver`, `Candidate`, `select_backend` |
+| Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `load_trusted_plugin` |
 | Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `ExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
@@ -98,10 +100,27 @@ RestartPolicy(*, max_restarts: int = 3, initial_delay: float = 0.5,
               restart_on_timeout: bool = True)
 async run_supervised(runner: SandboxInstance | SandboxPool, request: ExecutionRequest, *,
                      restart: RestartPolicy | None = None) -> SupervisedResult
+
+Sandbox(..., policy_validators: Sequence[PolicyValidator] = ())
+PolicyValidator.validate(policy: SandboxPolicy) -> None          # raise to refuse
+BaselinePolicyValidator(*, required_capabilities=(), allowed_network=None,
+                        max_execution_timeout=None, max_memory_bytes=None,
+                        require_read_only_root=False)
+async ConfigurationProvider.policy(name: str) -> SandboxPolicy   # KeyError if unknown
+async ConfigurationProvider.names() -> tuple[str, ...]
+TomlConfigurationProvider(path, *, max_bytes: int = 1048576)
+policy_from_mapping(data: Mapping[str, Any]) -> SandboxPolicy
+async BackendResolver.resolve(policy, candidates: Sequence[Candidate]) -> Backend
+CapabilityResolver(*, prefer: Collection[Capability] = ())
+async select_backend(policy, backends: Sequence[Backend], *,
+                     resolver: BackendResolver | None = None) -> Backend
+load_trusted_plugin(reference: str, *, base: type[T], trusted: Collection[str]) -> type[T]
 ```
 
 `Sandbox` defaults `event_sink` to `LoggingEventSink()` and `policy` to
-`SandboxPolicy()`. Artifact operations fail with `SandboxCapabilityError` when no
+`SandboxPolicy()`. `policy_validators` run in order in `create()` before any
+backend work; they can only refuse a policy, never bypass backend enforcement.
+Artifact operations fail with `SandboxCapabilityError` when no
 `artifact_store` was given. When `require_signed_artifacts=True`, restore rejects
 unsigned manifests and publication requires `artifact_signer`. Any manifest that
 contains a signature always requires a matching explicitly trusted verifier.

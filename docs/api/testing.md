@@ -13,6 +13,10 @@ to map, repeatedly, to exactly its owner, and the invalid tokens you supply, plu
 random token and each valid token with its last character altered, to be refused.
 The redactor check verifies span bounds and `max_match`, and that streamed
 redaction equals whole-buffer redaction at every two-chunk split of each sample.
+`check_policy_validator` requires the policies you list as admitted to pass and the
+refused ones to raise `SandboxCapabilityError`; `check_configuration_provider`
+requires every listed name to load and an unknown name to raise `KeyError`;
+`check_backend_resolver` requires the resolver to return one of the offered backends.
 
 ```python
 from isolattice.testing import (
