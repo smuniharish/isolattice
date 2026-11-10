@@ -1,0 +1,74 @@
+# Least-privilege RBAC for the identity that runs KubernetesBackend.
+# Replace ISOLATTICE_NAMESPACE with the dedicated namespace before applying, e.g.
+#   sed "s/ISOLATTICE_NAMESPACE/isolattice-test/g" operator-rbac.yaml | kubectl apply -f -
+# CI applies this file and runs the live suite's operator case under it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: isolattice-operator
+  namespace: ISOLATTICE_NAMESPACE
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: isolattice-operator
+  namespace: ISOLATTICE_NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods/attach]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, delete]
+  # Only for KubernetesBackend(workload="job").
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: isolattice-operator
+  namespace: ISOLATTICE_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: isolattice-operator
+subjects:
+  - kind: ServiceAccount
+    name: isolattice-operator
+    namespace: ISOLATTICE_NAMESPACE
+---
+# Discovery reads only the configured Namespace object.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: isolattice-operator-ISOLATTICE_NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [ISOLATTICE_NAMESPACE]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: isolattice-operator-ISOLATTICE_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: isolattice-operator-ISOLATTICE_NAMESPACE
+subjects:
+  - kind: ServiceAccount
+    name: isolattice-operator
+    namespace: ISOLATTICE_NAMESPACE

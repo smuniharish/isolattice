@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import uuid
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, NoReturn, Self
 
 from . import _artifacts
-from ._async import discard_remaining, raise_combined, raise_with_cleanup, settle, wait_until
+from ._async import (
+    discard_remaining,
+    raise_combined,
+    raise_with_cleanup,
+    reap_attach,
+    root_exit,
+    settle,
+    wait_until,
+)
 from .backend import Backend, BackendSession, Boundary
 from .errors import (
     SandboxArtifactError,
@@ -27,6 +36,7 @@ from .events import EventKind, EventSink, LoggingEventSink, SandboxEvent
 from .models import (
     ArtifactKind,
     ArtifactManifest,
+    ArtifactSignature,
     BackendReport,
     ExecutionRequest,
     ExecutionResult,
@@ -35,7 +45,8 @@ from .models import (
     TerminationReport,
     validate_artifact_key,
 )
-from .storage import ArtifactStore
+from .observability import InstanceDiagnostics, SandboxDiagnostics
+from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -44,9 +55,6 @@ if TYPE_CHECKING:
 __all__ = ["ExecutionHandle", "Sandbox", "SandboxInstance"]
 
 _CHUNK_SIZE = 65536
-_EXIT_POLL_INTERVAL = 0.1
-_ATTACH_EXIT_GRACE = 2.0
-_ATTACH_REAP_TIMEOUT = 5.0
 _DRAIN_TIMEOUT = 5.0
 _MAX_ARTIFACT_BYTES = 16 * 1024**3
 _MAX_ARCHIVE_MEMBERS = 1_000_000
@@ -76,39 +84,6 @@ def _capture(buffer: bytearray, data: bytes, limit: int) -> bool:
     return len(data) > remaining
 
 
-async def _root_exit(process: asyncio.subprocess.Process) -> int:
-    # Python 3.12 resolves wait() only after every pipe closes, so descendants holding
-    # inherited pipes would hide the root's exit; returncode is set at exit everywhere.
-    waiter = asyncio.ensure_future(process.wait())
-    try:
-        while True:
-            done, _ = await asyncio.wait((waiter,), timeout=_EXIT_POLL_INTERVAL)
-            if done:
-                return waiter.result()
-            if (code := process.returncode) is not None:
-                return code
-    finally:
-        if not waiter.done():
-            waiter.cancel()
-
-
-async def _reap_attach(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    try:
-        async with asyncio.timeout(_ATTACH_EXIT_GRACE):
-            await process.wait()
-        return
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-    try:
-        async with asyncio.timeout(_ATTACH_REAP_TIMEOUT):
-            await process.wait()
-    except TimeoutError as error:
-        raise SandboxBackendError("the owned backend attach client could not be reaped") from error
-
-
 async def _publish(
     owner: Sandbox,
     session: BackendSession,
@@ -121,6 +96,10 @@ async def _publish(
 ) -> ArtifactManifest:
     store = owner._require_store()
     validate_artifact_key(key)
+    if owner._require_signed_artifacts and owner._artifact_signer is None:
+        raise SandboxArtifactError(
+            "signed artifacts are required but no artifact signer is configured"
+        )
     if await store.exists(key):
         raise SandboxArtifactError(f"artifact {key!r} already exists")
     staging = await _artifacts.stage(owner._staging_directory)
@@ -128,6 +107,15 @@ async def _publish(
         archive = staging / "archive"
         await produce(archive)
         manifest = await _artifacts.seal(kind, session.backend_name, archive_format, archive, key)
+        if owner._artifact_signer is not None:
+            signer = owner._artifact_signer
+            algorithm = signer.algorithm
+            key_id = signer.key_id
+            signature = await signer.sign(manifest.signing_payload())
+            manifest = replace(
+                manifest,
+                signature=ArtifactSignature(algorithm, key_id, signature),
+            )
         await store.publish(key, archive, manifest)
     except BaseException as error:
         cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
@@ -168,6 +156,28 @@ async def _fetch(
         manifest = await store.fetch(key, archive, max_bytes=_MAX_ARTIFACT_BYTES)
         if not isinstance(manifest, ArtifactManifest):
             raise SandboxArtifactError("artifact store returned no ArtifactManifest")
+        signature = manifest.signature
+        if signature is None:
+            if owner._require_signed_artifacts:
+                raise SandboxArtifactError("artifact manifest is unsigned")
+        else:
+            verifier = owner._trusted_artifact_verifiers.get(signature.key_id)
+            if verifier is None:
+                raise SandboxArtifactError(
+                    f"artifact signature key {signature.key_id!r} is not trusted"
+                )
+            if verifier.algorithm != signature.algorithm:
+                raise SandboxArtifactError(
+                    f"artifact signature algorithm {signature.algorithm!r} is not trusted"
+                )
+            try:
+                valid = await verifier.verify(manifest.signing_payload(), signature.value)
+            except Exception as error:
+                raise SandboxArtifactError("artifact signature verification failed") from error
+            if not isinstance(valid, bool):
+                raise SandboxArtifactError("artifact verifier returned a non-boolean result")
+            if not valid:
+                raise SandboxArtifactError("artifact manifest signature is invalid")
         await _artifacts.verify(
             archive,
             manifest,
@@ -238,6 +248,7 @@ class ExecutionHandle:
         self._stream_claimed = False
         self._cancel_requested = False
         self._artifact_lock = asyncio.Lock()
+        self._paused = False
         self._observed = False
         self._stdout = bytearray()
         self._stderr = bytearray()
@@ -247,6 +258,7 @@ class ExecutionHandle:
         self._work: asyncio.Task[int] | None = None
         self._cleanup_deadline: float | None = None
         self._stop_requested = asyncio.Event()
+        self._launched = asyncio.Event()
         self._task = asyncio.create_task(self._run(), name=f"isolattice-execution-{execution_id}")
         self._task.add_done_callback(lambda _: instance._execution_done(self))
 
@@ -333,6 +345,50 @@ class ExecutionHandle:
             raise SandboxStateError(f"only a running execution can be {action}")
         return boundary
 
+    def _require_unpaused(self, action: str) -> None:
+        if self._paused:
+            raise SandboxStateError(f"resume the paused execution before {action} it")
+
+    @property
+    def paused(self) -> bool:
+        """Whether :meth:`pause` took effect and no later :meth:`resume` has succeeded."""
+        return self._paused
+
+    async def pause(self) -> None:
+        """Freeze every process of this running execution until :meth:`resume`.
+
+        The execution timeout keeps counting while the execution is paused. Stopping
+        or cancelling a paused execution terminates it; backends resume it first so
+        graceful termination can run.
+
+        Raises:
+            SandboxStateError: The execution is not running or is already paused.
+            SandboxCapabilityError: The backend does not support pausing.
+        """
+        async with self._artifact_lock:
+            boundary = self._running_boundary("paused")
+            if self._paused:
+                raise SandboxStateError("the execution is already paused")
+            await self._session.pause_boundary(boundary)
+            self._paused = True
+        self._instance._emit(EventKind.EXECUTION_PAUSED, self.execution_id)
+
+    async def resume(self) -> None:
+        """Resume an execution frozen by :meth:`pause`.
+
+        If resuming fails, :attr:`paused` stays true and the call can be retried.
+
+        Raises:
+            SandboxStateError: The execution is not paused or no longer running.
+        """
+        async with self._artifact_lock:
+            if not self._paused:
+                raise SandboxStateError("only a paused execution can be resumed")
+            boundary = self._running_boundary("resumed")
+            await self._session.resume_boundary(boundary)
+            self._paused = False
+        self._instance._emit(EventKind.EXECUTION_RESUMED, self.execution_id)
+
     async def checkpoint(self, key: str) -> ArtifactManifest:
         """Checkpoint the running workload into the artifact store, leaving it running.
 
@@ -346,6 +402,7 @@ class ExecutionHandle:
         """
         async with self._artifact_lock:
             boundary = self._running_boundary("checkpointed")
+            self._require_unpaused("checkpointing")
             return await _publish(
                 self._instance._owner,
                 self._session,
@@ -377,6 +434,7 @@ class ExecutionHandle:
 
         async with self._artifact_lock:
             boundary = self._running_boundary("snapshotted")
+            self._require_unpaused("snapshotting")
             return await _publish(
                 self._instance._owner,
                 self._session,
@@ -391,6 +449,7 @@ class ExecutionHandle:
     async def _launch(self, boundary: Boundary) -> asyncio.subprocess.Process:
         process = await self._session.start_boundary(boundary, self._request)
         self._process = process
+        self._launched.set()
         return process
 
     async def _pump(
@@ -441,7 +500,7 @@ class ExecutionHandle:
                     if process.stdin is None:
                         raise SandboxBackendError("backend attach process did not provide stdin")
                     group.create_task(self._write_stdin(process.stdin, self._request.stdin))
-                client_exit_code = await _root_exit(process)
+                client_exit_code = await root_exit(process)
                 await self._session.workload_exited(boundary)
         except BaseExceptionGroup as grouped:
             raise _sole_error(grouped) from None
@@ -473,7 +532,7 @@ class ExecutionHandle:
                 failures.append(error)
         if self._process is not None:
             try:
-                await _reap_attach(self._process)
+                await reap_attach(self._process)
             except BaseException as error:
                 failures.append(error)
         try:
@@ -506,23 +565,35 @@ class ExecutionHandle:
         failure: BaseException | None = None
         interrupted: asyncio.CancelledError | None = None
         timed_out = False
+        startup_timed_out = False
         work: asyncio.Task[int] | None = None
         if not self._cancel_requested:
             work = asyncio.create_task(self._execute(), name=f"isolattice-work-{self.execution_id}")
             self._work = work
             timeout = self._request.timeout or self._instance.policy.execution_timeout
             stopper = asyncio.create_task(self._stop_requested.wait())
+            launched = asyncio.create_task(self._launched.wait())
             try:
-                async with asyncio.timeout(timeout):
-                    await asyncio.wait((work, stopper), return_when=asyncio.FIRST_COMPLETED)
+                # Allocation and backend start (image admission, verified isolation or
+                # network enforcement) have their own bound; the execution deadline
+                # only starts once the workload is launched.
+                async with asyncio.timeout(self._instance.policy.startup_timeout) as scope:
+                    done, _ = await asyncio.wait(
+                        (work, stopper, launched), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if launched in done and not work.done() and not stopper.done():
+                        scope.reschedule(loop.time() + timeout)
+                        await asyncio.wait((work, stopper), return_when=asyncio.FIRST_COMPLETED)
             except TimeoutError:
                 timed_out = not work.done()
+                startup_timed_out = timed_out and not self._launched.is_set()
             except asyncio.CancelledError as error:
                 if not work.done():
                     interrupted = error
                     self._cancel_requested = True
             finally:
                 stopper.cancel()
+                launched.cancel()
             deadline = self._begin_deadline()
             # A stop request already cancelled the work; a second cancellation would
             # interrupt the backend's own cancellation handling (e.g. reconciliation).
@@ -538,7 +609,11 @@ class ExecutionHandle:
                 )
             if work.cancelled():
                 failure = (
-                    SandboxTimeoutError("execution exceeded its deadline")
+                    SandboxTimeoutError(
+                        "execution did not start within its startup deadline"
+                        if startup_timed_out
+                        else "execution exceeded its deadline"
+                    )
                     if timed_out
                     else asyncio.CancelledError()
                 )
@@ -932,6 +1007,9 @@ class Sandbox:
         *,
         backend: Backend,
         artifact_store: ArtifactStore | None = None,
+        artifact_signer: ArtifactSigner | None = None,
+        trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] | None = None,
+        require_signed_artifacts: bool = False,
         event_sink: EventSink | None = None,
         staging_directory: str | os.PathLike[str] | None = None,
     ) -> None:
@@ -941,6 +1019,13 @@ class Sandbox:
             backend: The backend that prepares every instance.
             artifact_store: Where snapshots and checkpoints are published; artifact
                 operations fail closed when it is omitted.
+            artifact_signer: Optional caller-owned signer used for every published
+                snapshot and checkpoint.
+            trusted_artifact_verifiers: Caller-configured verifiers keyed by their
+                explicit trusted key IDs. Signed artifacts always require a matching
+                verifier, even when signatures are not required for unsigned artifacts.
+            require_signed_artifacts: Reject unsigned artifacts during restore and
+                require a signer for publication.
             event_sink: Receives lifecycle events; defaults to :class:`LoggingEventSink`.
             staging_directory: Parent of private per-operation staging directories;
                 defaults to the system temporary directory. Staged checkpoints hold
@@ -948,17 +1033,44 @@ class Sandbox:
 
         Raises:
             TypeError: If an argument has the wrong type.
+            ValueError: If trusted verifier IDs do not match or required verification
+                has no trusted keys.
         """
         if not isinstance(backend, Backend):
             raise TypeError("backend must be a Backend")
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
             raise TypeError("artifact_store must be an ArtifactStore")
+        if artifact_signer is not None and not isinstance(artifact_signer, ArtifactSigner):
+            raise TypeError("artifact_signer must be an ArtifactSigner")
+        if artifact_signer is not None:
+            ArtifactSignature(artifact_signer.algorithm, artifact_signer.key_id, b"metadata")
+        if trusted_artifact_verifiers is not None and not isinstance(
+            trusted_artifact_verifiers, Mapping
+        ):
+            raise TypeError("trusted_artifact_verifiers must be a mapping")
+        if not isinstance(require_signed_artifacts, bool):
+            raise TypeError("require_signed_artifacts must be a bool")
+        verifiers: dict[str, ArtifactVerifier] = {}
+        for key_id, verifier in (trusted_artifact_verifiers or {}).items():
+            if not isinstance(key_id, str) or not isinstance(verifier, ArtifactVerifier):
+                raise TypeError(
+                    "trusted artifact verifiers must map string IDs to ArtifactVerifier"
+                )
+            if verifier.key_id != key_id:
+                raise ValueError("trusted verifier mapping keys must match verifier key_id values")
+            ArtifactSignature(verifier.algorithm, key_id, b"metadata")
+            verifiers[key_id] = verifier
+        if require_signed_artifacts and not verifiers:
+            raise ValueError("required signed artifacts need at least one trusted verifier")
         if event_sink is not None and not isinstance(event_sink, EventSink):
             raise TypeError("event_sink must be an EventSink")
         if staging_directory is not None and not isinstance(staging_directory, (str, os.PathLike)):
             raise TypeError("staging_directory must be a path")
         self._backend = backend
         self._artifact_store = artifact_store
+        self._artifact_signer = artifact_signer
+        self._trusted_artifact_verifiers = MappingProxyType(verifiers)
+        self._require_signed_artifacts = require_signed_artifacts
         self._event_sink = event_sink if event_sink is not None else LoggingEventSink()
         self._staging_directory = None if staging_directory is None else Path(staging_directory)
         self._instances: set[SandboxInstance] = set()
@@ -1016,6 +1128,31 @@ class Sandbox:
         if self._state != "open":
             raise SandboxStateError("sandbox owner is closed")
         return (await self._backend.discover(),)
+
+    def diagnostics(self) -> SandboxDiagnostics:
+        """Return a snapshot of this owner's in-memory state.
+
+        The snapshot performs no I/O and contains no argv, environment or output.
+        """
+        from . import __version__
+
+        return SandboxDiagnostics(
+            state=self._state,
+            backend=type(self._backend).__name__,
+            version=__version__,
+            instances=tuple(
+                InstanceDiagnostics(
+                    sandbox_id=instance.sandbox_id,
+                    backend=instance._session.backend_name,
+                    state=instance._state,
+                    active_executions=len(instance._active),
+                    pending_late_cleanups=len(instance._late_cleanups),
+                    unobserved_failures=len(instance._unobserved),
+                    cleanup_failures=len(instance._cleanup_failures),
+                )
+                for instance in sorted(self._instances, key=lambda item: item.sandbox_id)
+            ),
+        )
 
     async def create(
         self,

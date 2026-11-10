@@ -40,6 +40,8 @@ def test_optional_session_features_fail_closed(tmp_path: Path) -> None:
             ("checkpoints", session.restore_boundary(target, "s-1", "e-1", lambda _: None)),
             ("container snapshots", session.snapshot_boundary(boundary(), target)),
             ("container snapshots", session.import_root(target)),
+            ("pause and resume", session.pause_boundary(boundary())),
+            ("pause and resume", session.resume_boundary(boundary())),
         )
         for message, operation in refusals:
             with pytest.raises(SandboxCapabilityError, match=message):
@@ -133,11 +135,11 @@ def _flaky_rmtree(failures: int, error: type[OSError] = PermissionError) -> tupl
     calls = [0]
     real = _artifacts.shutil.rmtree
 
-    def rmtree(path: Path, **options: Any) -> None:
+    def rmtree(path: Path, *, onexc: Any) -> None:
         calls[0] += 1
         if calls[0] <= failures:
             raise error("delete pending")
-        real(path, **options)
+        real(path, onexc=onexc)
 
     return calls, rmtree
 

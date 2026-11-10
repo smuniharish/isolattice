@@ -80,12 +80,13 @@ interpret them through a shell.
 | Class | `backend_name` | Boundary |
 | --- | --- | --- |
 | `LinuxNamespaceBackend` | `linux-namespaces` | Namespaces and a delegated cgroup |
+| `MacOSSeatbeltBackend` | `macos-seatbelt` | One process under a Seatbelt profile |
 | `WindowsJobBackend` | `windows-job` | A Job Object |
 | `WindowsAppContainerBackend` | `windows-appcontainer` | An AppContainer process in a Job Object |
 | `PodmanBackend` | `podman` | A labelled container |
 | `DockerBackend` | `docker` | A labelled container through the Docker API |
 | `KubernetesBackend` | `kubernetes` | One Pod per execution |
 
-The six built-in backends ship with the package. See the
+The seven built-in backends ship with the package. See the
 [backend guides](../backends/linux.md) and the
 [custom backend guide](../guides/custom-backend.md).

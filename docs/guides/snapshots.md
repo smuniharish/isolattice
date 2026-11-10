@@ -6,11 +6,12 @@ manifest:
 
 | Kind | Captures | Create | Restore into | Backends |
 | --- | --- | --- | --- | --- |
-| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(key)` | `Sandbox.create(workspace_snapshot=key)` | Linux namespaces, Windows AppContainer, Podman |
-| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(container_snapshot=key)` | Podman |
+| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(key)` | `Sandbox.create(workspace_snapshot=key)` | Linux namespaces, macOS Seatbelt, Windows AppContainer, Podman, Docker Engine |
+| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(container_snapshot=key)` | Podman, Docker Engine |
 
 Running processes are not saved; that is what [checkpoints](checkpoints.md) do. The
-Windows Job Object, Docker API and Kubernetes backends support neither kind.
+Windows Job Object and Kubernetes backends, and Podman's Docker-compatible API,
+support neither kind.
 
 !!! warning "Protect snapshot data"
     Snapshotting backends share the host kernel, so kernel and engine exploits are
@@ -32,18 +33,50 @@ sandbox = Sandbox(backend=backend, artifact_store=store)
 
 | Store | Use |
 | --- | --- |
-| `LocalArtifactStore(root)` | A directory you own; links the archive when it is on the same filesystem as the staging directory |
-| `S3ArtifactStore(bucket=...)` | Any S3-compatible bucket; install `isolattice[s3]` |
+| `LocalArtifactStore(root)` | A trusted directory; copies each source archive into an owned file |
+| `S3ArtifactStore(bucket=...)` | A bucket on an endpoint enforcing conditional writes and deletes; install `isolattice[s3]` |
 | Your own `ArtifactStore` | See [custom integrations](custom-integrations.md#custom-artifact-store) |
 
 Archives are staged in `Sandbox(staging_directory=...)`, which defaults to the system
-temporary directory. Put it on the same filesystem as a `LocalArtifactStore` root to
-avoid a copy.
+temporary directory. The local store copies them into its own storage; provide
+enough space for both staging and the stored archive.
 
 Artifact keys are up to 512 characters of `/`-separated segments using
 `A-Z a-z 0-9 . _ -`. Validate one up front with `validate_artifact_key(key)`. A store
 never overwrites a key, so publishing an existing key raises `SandboxArtifactError`.
 Keys appear in events; do not put secrets in them.
+
+## Authenticate artifacts
+
+SHA-256 detects corruption but does not establish who created an artifact. Install
+`isolattice[signing]` and inject a caller-owned Ed25519 signer plus explicit trusted
+public-key verifier when authentic artifacts are required:
+
+```python
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from isolattice import Sandbox
+from isolattice.signing import Ed25519ArtifactSigner, Ed25519ArtifactVerifier
+
+
+def signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
+    private_key = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
+    signer = Ed25519ArtifactSigner("snapshot-key-1", private_key)
+    verifier = Ed25519ArtifactVerifier.from_public_bytes(signer.key_id, signer.public_key_bytes)
+    return Sandbox(
+        backend=backend,
+        artifact_store=store,
+        artifact_signer=signer,
+        trusted_artifact_verifiers={verifier.key_id: verifier},
+        require_signed_artifacts=True,
+    )
+```
+
+Isolattice never creates or persists keys. Present signatures are always verified;
+`require_signed_artifacts=True` also rejects unsigned artifacts and requires a signer
+for publication. Signatures do not encrypt artifacts or establish that a signer was
+authorized to create a workload. See the [signing API](../api/signing.md) for key
+custody, rotation and custom verifier contracts.
 
 ## Workspace snapshots
 
@@ -79,10 +112,10 @@ Rules:
 - Restoring a workspace snapshot from another backend fails: the manifest records the
   backend name.
 
-## Container snapshots (Podman)
+## Container snapshots (Podman and Docker)
 
 A container snapshot pauses a **running** execution, exports its root filesystem with
-`podman export`, and always resumes it. A new instance created from it runs every
+`podman export` or `docker export`, and always resumes it. A new instance created from it runs every
 execution from an owned image built from the archive; the image is removed when the
 instance closes.
 
@@ -141,6 +174,8 @@ Each publish and restore emits an `artifact.published` or `artifact.restored`
 ## Examples and design
 
 - [Workspace snapshot example](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_workspace_snapshot.py)
+- [Signed snapshot example](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_signed_snapshot.py)
 - [Container snapshot example](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_container_snapshot.py)
+- [Docker workspace and container snapshot example](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/docker_snapshots.py)
 - [Snapshot architecture](../architecture/13-snapshot-architecture.md)
 - [Storage API](../api/storage.md)

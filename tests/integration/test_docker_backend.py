@@ -14,11 +14,14 @@ from isolattice import (
     CapabilityState,
     DockerBackend,
     ExecutionRequest,
+    LocalArtifactStore,
     Sandbox,
     SandboxCapabilityError,
+    SandboxInstance,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
+    TerminationReport,
 )
 from isolattice.backends import _bootstrap, docker
 
@@ -67,23 +70,64 @@ async def command(
     return process.returncode, stdout, stderr
 
 
-async def labelled_containers(config: DockerConfig) -> set[str]:
+async def labelled(config: DockerConfig, *listing: str) -> set[str]:
     host, _, executable, _ = config
     client = executable or shutil.which("docker")
     assert client is not None
     code, stdout, _ = await command(
-        client,
-        f"--host={host}",
-        "ps",
-        "--all",
-        "--no-trunc",
-        "--filter",
-        f"label={docker._OWNER_LABEL}",
-        "--format",
-        "{{.ID}}",
+        client, f"--host={host}", *listing, "--filter", f"label={docker._OWNER_LABEL}", "--quiet"
     )
     assert code == 0
     return set(stdout.decode().split())
+
+
+async def labelled_containers(config: DockerConfig) -> set[str]:
+    return await labelled(config, "ps", "--all", "--no-trunc")
+
+
+async def labelled_resources(config: DockerConfig) -> set[str]:
+    """Return every owned container, volume and image on the engine."""
+    return (
+        await labelled_containers(config)
+        | await labelled(config, "volume", "ls")
+        | await labelled(config, "image", "ls", "--all", "--no-trunc")
+    )
+
+
+async def pause_resume_and_cancel_paused(instance: SandboxInstance) -> TerminationReport | None:
+    """Prove no progress while paused, progress after resume, and cleanup while paused."""
+    handle = await instance.start(
+        ExecutionRequest(
+            argv=("/bin/sh", "-c", "i=0; while :; do i=$((i+1)); echo $i; sleep 0.1; done")
+        )
+    )
+    lines: list[bytes] = []
+    progress = asyncio.Condition()
+
+    async def collect() -> None:
+        async for chunk in handle.output():
+            async with progress:
+                lines.extend(chunk.data.splitlines())
+                progress.notify_all()
+
+    reader = asyncio.create_task(collect())
+    try:
+        async with asyncio.timeout(60), progress:
+            await progress.wait_for(lambda: len(lines) >= 5)
+        await handle.pause()
+        assert handle.paused
+        await asyncio.sleep(0.5)
+        frozen = len(lines)
+        await asyncio.sleep(1.5)
+        assert len(lines) == frozen, "the workload progressed while paused"
+        await handle.resume()
+        async with asyncio.timeout(30), progress:
+            await progress.wait_for(lambda: len(lines) >= frozen + 5)
+        await handle.pause()
+        return await handle.cancel()
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
 
 
 def test_real_restricted_execution_io_and_cleanup(
@@ -117,13 +161,16 @@ def test_real_restricted_execution_io_and_cleanup(
                 Capability.DISK_LIMIT,
             ):
                 assert report.capabilities[capability].state is CapabilityState.LIMITED
-            for capability in (
-                Capability.WORKSPACE,
-                Capability.SNAPSHOTS,
-                Capability.CHECKPOINTS,
-                Capability.INSTANCE_LIMITS,
-            ):
+            for capability in (Capability.CHECKPOINTS, Capability.INSTANCE_LIMITS):
                 assert report.capabilities[capability].state is CapabilityState.UNSUPPORTED
+            # Podman's Docker-compatible API refuses workspaces and snapshots.
+            compatible = "Podman" in report.limitations[-1]
+            for capability in (Capability.WORKSPACE, Capability.SNAPSHOTS):
+                state = report.capabilities[capability].state
+                if compatible:
+                    assert state is CapabilityState.UNSUPPORTED
+                else:
+                    assert state is not CapabilityState.UNSUPPORTED
             async with await sandbox.create(policy=policy) as instance:
                 result = await instance.run(
                     ExecutionRequest(
@@ -275,11 +322,124 @@ def test_real_timeout_reports_verified_cleanup(docker_config: DockerConfig) -> N
     asyncio.run(check())
 
 
+def test_real_pause_freezes_and_termination_cleans_up_a_paused_container(
+    docker_config: DockerConfig,
+) -> None:
+    async def check() -> None:
+        backend = backend_for(docker_config)
+        async with Sandbox(backend=backend) as sandbox:
+            (report,) = await sandbox.discover()
+            if report.capabilities[Capability.PAUSE].state is not CapabilityState.SUPPORTED:
+                pytest.fail(f"pause unsupported: {report.capabilities[Capability.PAUSE]}")
+            policy = SandboxPolicy(execution_timeout=120, termination=fast_termination())
+            async with await sandbox.create(policy=policy) as instance:
+                terminated = await pause_resume_and_cancel_paused(instance)
+        assert terminated is not None
+        assert terminated.state == "terminated"
+        assert terminated.resources_released
+        assert terminated.boundary_id not in await labelled_containers(docker_config)
+
+    asyncio.run(check())
+
+
+def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
+    docker_config: DockerConfig, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        before = await labelled_resources(docker_config)
+        store = LocalArtifactStore(tmp_path)
+        policy = SandboxPolicy(
+            workspace=True,
+            read_only_root=False,
+            execution_timeout=120,
+            termination=fast_termination(),
+            required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),
+        )
+        async with Sandbox(backend=backend_for(docker_config), artifact_store=store) as sandbox:
+            (report,) = await sandbox.discover()
+            if "Podman" in report.limitations[-1]:
+                with pytest.raises(SandboxCapabilityError, match="native Podman backend"):
+                    await sandbox.create(policy=policy)
+                return
+            async with await sandbox.create(policy=policy) as first:
+                setup = await first.run(
+                    ExecutionRequest(
+                        argv=(
+                            "/bin/sh",
+                            "-c",
+                            "mkdir -p data && printf persisted > data/state && "
+                            "ln data/state data/hard && ln -s state data/soft && "
+                            "id -u && stat -c %u .",
+                        ),
+                        cwd="/workspace",
+                    )
+                )
+                assert setup.exit_code == 0, setup.stderr
+                assert setup.stdout.split() == [b"65534", b"65534"]
+                read = await first.run(ExecutionRequest(argv=("/bin/cat", "/workspace/data/soft")))
+                assert read.stdout == b"persisted"
+                await first.snapshot("workspace")
+                handle = await first.start(
+                    # Each execution has its own container layer; snapshot this one.
+                    ExecutionRequest(
+                        argv=(
+                            "/bin/sh",
+                            "-c",
+                            "printf root-layer > /var/tmp/layer; echo ready; sleep 60",
+                        )
+                    )
+                )
+                stream = handle.output()
+                async for chunk in stream:
+                    if b"ready" in chunk.data:
+                        break
+                await handle.snapshot_container("root")
+                assert not handle.paused
+                await handle.cancel()
+                async for _ in stream:
+                    pass
+            async with await sandbox.create(
+                policy=SandboxPolicy(workspace=True, execution_timeout=120),
+                workspace_snapshot="workspace",
+                container_snapshot="root",
+            ) as second:
+                restored = await second.run(
+                    ExecutionRequest(
+                        argv=(
+                            "/bin/sh",
+                            "-c",
+                            "cat data/hard data/soft /var/tmp/layer; echo; "
+                            "stat -c '%u %h' data/state; touch data/new && echo writable; "
+                            "touch /var/tmp/new 2>/dev/null || echo root-read-only",
+                        ),
+                        cwd="/workspace",
+                    )
+                )
+        assert restored.stdout.decode().splitlines() == [
+            "persistedpersistedroot-layer",
+            "65534 2",
+            "writable",
+            "root-read-only",
+        ], restored.stdout
+        assert await labelled_resources(docker_config) == before
+
+    asyncio.run(check())
+
+
 def test_unsupported_policies_fail_closed(docker_config: DockerConfig) -> None:
     async def check() -> None:
         async with Sandbox(backend=backend_for(docker_config)) as sandbox:
             for policy in (
-                SandboxPolicy(workspace=True),
+                SandboxPolicy(
+                    workspace=True,
+                    scratch_bytes=1024 * 1024,
+                    required_capabilities=(Capability.DISK_LIMIT,),
+                ),
+                SandboxPolicy(
+                    read_only_root=False,
+                    scratch_bytes=1024 * 1024,
+                    required_capabilities=(Capability.DISK_LIMIT,),
+                ),
                 SandboxPolicy(
                     scratch_bytes=1024 * 1024,
                     required_capabilities=(Capability.DISK_LIMIT,),
@@ -339,7 +499,7 @@ EXAMPLE_CASES = [
         (
             "Backend: docker",
             "Docker API served by",
-            "Unsupported workspace: rejected",
+            "Unenforceable workspace quota: rejected",
             "uid=65534",
             "caps=0000000000000000",
             "memory.max=67108864",
@@ -348,6 +508,18 @@ EXAMPLE_CASES = [
             "stdin=from the host",
             "greeting=hello",
             "Owned container released: True",
+        ),
+    ),
+    (
+        "12-snapshots",
+        "docker_snapshots.py",
+        (
+            "Second execution reads: state from run 1",
+            "Workspace snapshot sha256:",
+            "Root snapshot of the running workload:",
+            "New instance reads: state from run 1 / model weights v1",
+            "Restored workspace is writable; restored root is: read-only",
+            "Owned containers, volumes and imported image removed: True",
         ),
     ),
 ]

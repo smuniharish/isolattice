@@ -46,4 +46,15 @@ short practical summary.
 - Data you pass to the workload: it can print or exfiltrate whatever it is given if the
   backend allows network access.
 
-macOS and remote execution are proposed and have no threat model yet.
+The macOS Seatbelt backend runs workloads as the calling user on the shared host
+kernel and relies on private, undocumented Apple interfaces that discovery
+re-verifies on each host; see [macOS](../backends/macos.md).
+
+## Remote service
+
+With `isolattice[remote]`, the `RemoteServer` and its backend join the trusted side.
+Clients trust the server to enforce the policy it reports and to verify termination.
+The server trusts its authenticator: a token authenticates an owner, and owners
+cannot see each other's sessions. Bearer tokens are only as safe as the transport, so
+the server requires TLS beyond loopback; use mutual TLS where clients are not on a
+trusted network. A compromised server or server host compromises every session on it.

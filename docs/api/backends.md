@@ -8,6 +8,8 @@ requirements and limitations of each one.
 
 ::: isolattice.LinuxNamespaceBackend
 
+::: isolattice.MacOSSeatbeltBackend
+
 ::: isolattice.WindowsJobBackend
 
 ::: isolattice.WindowsAppContainerBackend

@@ -34,10 +34,12 @@ cannot enforce.
 | Artifact stores (local, S3), event sinks, command runners | Implemented |
 | macOS hosts through the container backends | Implemented; core suite tested in CI |
 | Remote engines through Podman `ssh://`, Docker hosts or kubeconfig contexts | Implemented; Podman over SSH tested in CI |
-| Native macOS backend | Proposed; Seatbelt evaluation only |
-| Isolattice remote service and remote execution protocol | Proposed |
-| Framework integrations | Proposed |
-| OpenTelemetry and metrics exporters | Proposed; write an `EventSink` today |
+| Native macOS backend (Seatbelt) | Implemented; live-tested on macOS 15 and 26, Apple silicon and Intel |
+| Isolattice remote service (`isolattice[remote]`) | Implemented; live-tested over rootless Podman |
+| OpenTelemetry lifecycle event counter | Implemented as an optional `EventSink` adapter |
+| Signed snapshot and checkpoint manifests | Implemented with caller-owned Ed25519 keys and explicitly trusted verifiers |
+| FastAPI lifespan example | Implemented; app injects backend and owns sandbox resources |
+| Other framework integrations and tracing exporters | Proposed |
 
 Per-feature evidence is tracked in the [feature coverage](../development/feature-coverage.md)
 ledger; the per-backend capability matrix is in the
@@ -48,7 +50,8 @@ ledger; the per-backend capability matrix is in the
 - Public execution and lifecycle operations are `async`. Configuration objects and
   reports are immutable and synchronous to construct and read.
 - The core package has no runtime dependencies and imports without a daemon,
-  container engine or cluster. Only the optional `s3` extra adds a dependency.
+  container engine or cluster. Only optional `s3`, `otel`, `fastapi` and
+  `signing` extras add dependencies.
 - An unavailable required guarantee makes creation fail. There is no subprocess or
   cross-backend fallback.
 - Isolattice is not a container engine, scheduler, hypervisor or protection against

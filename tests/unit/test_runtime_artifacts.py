@@ -7,6 +7,9 @@ they do not prove any backend's isolation or snapshot fidelity.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import io
 import json
 import tarfile
@@ -19,6 +22,8 @@ from hypothesis import strategies as st
 
 from isolattice import (
     ArtifactKind,
+    ArtifactSigner,
+    ArtifactVerifier,
     Capability,
     EventKind,
     EventSink,
@@ -121,6 +126,39 @@ class RecordingSink(EventSink):
         self.events.append(event)
 
 
+class HmacArtifactSigner(ArtifactSigner):
+    @property
+    @override
+    def algorithm(self) -> str:
+        return "HMAC-SHA256-TEST"
+
+    @property
+    @override
+    def key_id(self) -> str:
+        return "test-key"
+
+    @override
+    async def sign(self, payload: bytes) -> bytes:
+        return hmac.digest(b"test-only-key", payload, hashlib.sha256)
+
+
+class HmacArtifactVerifier(ArtifactVerifier):
+    @property
+    @override
+    def algorithm(self) -> str:
+        return "HMAC-SHA256-TEST"
+
+    @property
+    @override
+    def key_id(self) -> str:
+        return "test-key"
+
+    @override
+    async def verify(self, payload: bytes, signature: bytes) -> bool:
+        expected = hmac.digest(b"test-only-key", payload, hashlib.sha256)
+        return hmac.compare_digest(expected, signature)
+
+
 def owner(
     backend: Backend,
     store: LocalArtifactStore | None,
@@ -218,6 +256,161 @@ def test_snapshot_round_trip_verifies_and_restores(tmp_path: Path) -> None:
         assert published.detail["key"] == "runs/base"
         assert published.detail["artifact_kind"] == "workspace-snapshot"
 
+    asyncio.run(check())
+
+
+def test_signed_snapshot_restores_with_explicit_trusted_key(tmp_path: Path) -> None:
+    source_root = tmp_path / "signed-source"
+    source_root.mkdir()
+    (source_root / "data.txt").write_text("signed state")
+    target_root = tmp_path / "signed-target"
+    target_root.mkdir()
+    artifacts = store(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    signer = HmacArtifactSigner()
+    verifier = HmacArtifactVerifier()
+
+    async def check() -> None:
+        source = WorkspaceSession(source_root)
+        async with (
+            Sandbox(
+                backend=FakeBackend(source),
+                artifact_store=artifacts,
+                artifact_signer=signer,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=staging,
+            ) as sandbox,
+            await sandbox.create(policy=workspace_policy()) as instance,
+        ):
+            manifest = await instance.snapshot("runs/signed")
+        assert manifest.signature is not None
+        assert manifest.signature.algorithm == "HMAC-SHA256-TEST"
+        assert manifest.signature.key_id == "test-key"
+
+        target = WorkspaceSession(target_root)
+        async with (
+            Sandbox(
+                backend=FakeBackend(target),
+                artifact_store=artifacts,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=staging,
+            ) as sandbox,
+            await sandbox.create(policy=workspace_policy(), workspace_snapshot="runs/signed"),
+        ):
+            assert (target_root / "data.txt").read_text() == "signed state"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("tamper", ["signature", "manifest"])
+def test_signed_snapshot_rejects_tampering_before_import(tmp_path: Path, tamper: str) -> None:
+    source_root = tmp_path / "tamper-source"
+    source_root.mkdir()
+    (source_root / "data.txt").write_text("signed state")
+    target_root = tmp_path / "tamper-target"
+    target_root.mkdir()
+    artifacts = store(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    signer = HmacArtifactSigner()
+    verifier = HmacArtifactVerifier()
+
+    async def check() -> None:
+        source = WorkspaceSession(source_root)
+        async with (
+            Sandbox(
+                backend=FakeBackend(source),
+                artifact_store=artifacts,
+                artifact_signer=signer,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=staging,
+            ) as sandbox,
+            await sandbox.create(policy=workspace_policy()) as instance,
+        ):
+            await instance.snapshot("runs/tampered")
+
+        manifest_path = artifacts.root / "runs" / "tampered.manifest.json"
+        record = json.loads(manifest_path.read_bytes())
+        if tamper == "signature":
+            record["signature"]["value"] = base64.b64encode(b"\0" * 64).decode("ascii")
+        else:
+            record["backend"] = "attacker-controlled"
+        manifest_path.write_text(json.dumps(record))
+
+        target = WorkspaceSession(target_root)
+        async with Sandbox(
+            backend=FakeBackend(target),
+            artifact_store=artifacts,
+            trusted_artifact_verifiers={verifier.key_id: verifier},
+            require_signed_artifacts=True,
+            staging_directory=staging,
+        ) as sandbox:
+            with pytest.raises(SandboxArtifactError, match="signature is invalid"):
+                await sandbox.create(policy=workspace_policy(), workspace_snapshot="runs/tampered")
+        assert not list(target_root.iterdir())
+        assert list(staging.iterdir()) == []
+
+    asyncio.run(check())
+
+
+def test_required_signature_rejects_unsigned_snapshot(tmp_path: Path) -> None:
+    source_root = tmp_path / "unsigned-source"
+    source_root.mkdir()
+    target_root = tmp_path / "unsigned-target"
+    target_root.mkdir()
+    artifacts = store(tmp_path)
+    verifier = HmacArtifactVerifier()
+
+    async def check() -> None:
+        source = WorkspaceSession(source_root)
+        async with (
+            owner(FakeBackend(source), artifacts, tmp_path) as sandbox,
+            await sandbox.create(policy=workspace_policy()) as instance,
+        ):
+            await instance.snapshot("runs/unsigned")
+
+        target = WorkspaceSession(target_root)
+        async with Sandbox(
+            backend=FakeBackend(target),
+            artifact_store=artifacts,
+            trusted_artifact_verifiers={verifier.key_id: verifier},
+            require_signed_artifacts=True,
+            staging_directory=tmp_path / "staging",
+        ) as sandbox:
+            with pytest.raises(SandboxArtifactError, match="unsigned"):
+                await sandbox.create(policy=workspace_policy(), workspace_snapshot="runs/unsigned")
+        assert not list(target_root.iterdir())
+
+    asyncio.run(check())
+
+
+def test_required_signature_publication_without_signer_fails_closed(tmp_path: Path) -> None:
+    source_root = tmp_path / "required-source"
+    source_root.mkdir()
+    artifacts = store(tmp_path)
+    verifier = HmacArtifactVerifier()
+
+    async def check() -> None:
+        session = WorkspaceSession(source_root)
+        async with (
+            Sandbox(
+                backend=FakeBackend(session),
+                artifact_store=artifacts,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=tmp_path / "staging",
+            ) as sandbox,
+            await sandbox.create(policy=workspace_policy()) as instance,
+        ):
+            with pytest.raises(SandboxArtifactError, match="no artifact signer"):
+                await instance.snapshot("runs/required")
+        assert not await artifacts.exists("runs/required")
+
+    (tmp_path / "staging").mkdir()
     asyncio.run(check())
 
 

@@ -14,11 +14,12 @@ Runs one limited workload through an explicit Docker API endpoint with
 
 | Script | What it shows | Engine |
 | --- | --- | --- |
-| [`docker_isolated_run.py`](https://github.com/smuniharish/isolattice/blob/main/examples/09-container-integrations/docker_isolated_run.py) | Engine identity, rejected workspace, uid, capabilities, cgroup limits, read-only root, stdin and environment | Docker API endpoint |
+| [`docker_isolated_run.py`](https://github.com/smuniharish/isolattice/blob/main/examples/09-container-integrations/docker_isolated_run.py) | Engine identity, rejected workspace quota, uid, capabilities, cgroup limits, read-only root, stdin and environment | Docker API endpoint |
 
-`DockerBackend` drives the `docker` CLI against the endpoint given by `--host`. It is
-live-tested against Podman's Docker-compatible API ("Docker API via Podman") and
-Docker Engine 29.9.3 in `docker:dind`, not on a native Docker host.
+`DockerBackend` drives the `docker` CLI against the endpoint given by `--host`. CI
+live-tests it against the GitHub Ubuntu runner's rootful Docker Engine. Podman's
+Docker-compatible API is accepted for plain executions but refuses workspaces,
+writable roots and snapshots.
 
 ## Prerequisites
 
@@ -43,7 +44,7 @@ Linux). Optional: `--executable PATH`, `--allow-rootful`.
 Backend: docker
 Engine: Docker API served by <server>; rootless engine.
 Qualification: Containers share the host kernel; kernel or engine exploits are out of scope.
-Unsupported workspace: rejected
+Unenforceable workspace quota: rejected
 uid=65534
 caps=0000000000000000
 memory.max=67108864
@@ -56,7 +57,8 @@ Owned container released: True
 
 ## Acceptance
 
-- A policy requiring `Capability.WORKSPACE` must raise `SandboxCapabilityError`.
+- A workspace policy that requires `Capability.DISK_LIMIT` must raise
+  `SandboxCapabilityError`, because workspace volumes have no disk quota.
 - With `memory_bytes=64 MiB`, `process_limit=16` and both limits required, the
   workload must report uid 65534, an empty effective capability set,
   `memory.max=67108864`, `pids.max=16`, a read-only root, the stdin line and
@@ -76,8 +78,8 @@ the engine are never touched.
 
 - Containers share the host kernel; kernel or engine exploits are out of scope, and
   the engine and image are trusted.
-- Networking must be `NetworkAccess.NONE`; workspaces and snapshots are not
-  available on this backend.
+- Networking must be `NetworkAccess.NONE`. Workspaces and snapshots need a native
+  Docker Engine (see [12](../12-snapshots/README.md)).
 - The Docker API cannot unset the image environment, so the workload sees the image's
   `ENV` values plus `ExecutionRequest.environment`. `ENVIRONMENT_ISOLATION` is
   limited.

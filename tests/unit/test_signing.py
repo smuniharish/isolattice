@@ -1,0 +1,37 @@
+"""Ed25519 artifact key behavior; this is cryptographic contract evidence only."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from isolattice import ArtifactSignature
+
+_signing = pytest.importorskip("isolattice.signing")
+_ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+Ed25519PrivateKey = _ed25519.Ed25519PrivateKey
+Ed25519ArtifactSigner = _signing.Ed25519ArtifactSigner
+Ed25519ArtifactVerifier = _signing.Ed25519ArtifactVerifier
+
+
+def test_ed25519_signer_and_explicit_public_key_verifier() -> None:
+    async def check() -> None:
+        signer = Ed25519ArtifactSigner("release-key-1", Ed25519PrivateKey.generate())
+        verifier = Ed25519ArtifactVerifier.from_public_bytes(signer.key_id, signer.public_key_bytes)
+        signature = await signer.sign(b"canonical manifest")
+        artifact_signature = ArtifactSignature("Ed25519", signer.key_id, signature)
+        assert artifact_signature.value == signature
+        assert await verifier.verify(b"canonical manifest", signature)
+        assert not await verifier.verify(b"changed manifest", signature)
+
+    asyncio.run(check())
+
+
+def test_ed25519_key_inputs_are_validated() -> None:
+    with pytest.raises(ValueError, match="key_id"):
+        Ed25519ArtifactSigner("", Ed25519PrivateKey.generate())
+    with pytest.raises(TypeError, match="private_key"):
+        Ed25519ArtifactSigner("key-1", b"private-key")  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="32 raw"):
+        Ed25519ArtifactVerifier.from_public_bytes("key-1", b"short")

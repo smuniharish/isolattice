@@ -1,16 +1,20 @@
 ---
 category: 5
-status: index
+status: runnable
 ---
 
 # 05 Process lifecycle
 
-This category has no dedicated script yet. The lifecycle API it covers is
-implemented: `SandboxInstance.start()`, `ExecutionHandle.wait()`,
-`ExecutionHandle.cancel()`, `SandboxInstance.stop()`, `SandboxInstance.kill()` and
-`close()`, all backed by verified, identity-based termination.
+The lifecycle API is `SandboxInstance.start()`, `ExecutionHandle.wait()`,
+`ExecutionHandle.pause()`, `ExecutionHandle.resume()`, `ExecutionHandle.cancel()`,
+`SandboxInstance.stop()`, `SandboxInstance.kill()` and `close()`, all backed by
+verified, identity-based termination.
 
-Process-tree termination is already demonstrated by these scripts:
+| Script | What it shows | Engine |
+| --- | --- | --- |
+| [`podman_pause_resume.py`](https://github.com/smuniharish/isolattice/blob/main/examples/05-process-lifecycle/podman_pause_resume.py) | A counting loop that makes no progress while paused, continues after `resume()`, and is cancelled while paused with verified container release | Rootless Podman on cgroup v2 |
+
+Process-tree termination is also demonstrated by these scripts:
 
 | Script | Lifecycle behavior |
 | --- | --- |
@@ -22,11 +26,38 @@ Process-tree termination is already demonstrated by these scripts:
 
 ## Prerequisites
 
-Those of the backend used; see the linked categories.
+- Python 3.12+ and a synced checkout.
+- An explicit rootless Podman connection on cgroup v2 (Podman machines qualify) and an
+  already-local image containing `/bin/sh`. Discovery reports `PAUSE` unsupported on a
+  rootless cgroup v1 engine, and `pause()` then raises `SandboxCapabilityError`.
+
+## Run
+
+```shell
+uv run python examples/05-process-lifecycle/podman_pause_resume.py --connection podman-machine-default --image docker.io/library/alpine:3.22
+```
+
+## Expected output
+
+```text
+Paused: True
+Output while paused: 0 lines
+Resumed and progressing: True
+Terminated while paused: terminated
+Owned container released: True
+Pause events recorded: True
+Resume events recorded: True
+```
 
 ## Acceptance
 
-A dedicated lifecycle example should show:
+- No output arrives during the 1.5 seconds the execution is paused, and new output
+  arrives after `resume()`.
+- Cancelling the paused execution resumes it, then reports `terminated` with the
+  owned container released.
+- `execution.paused` and `execution.resumed` events are emitted.
+
+A further lifecycle example should show:
 
 - graceful `stop()` followed by forced `kill()` on a workload that ignores the first
   signal, with the `TerminationPolicy` attempts and timeouts it used;

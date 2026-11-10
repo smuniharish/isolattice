@@ -23,6 +23,7 @@ A backend describes what it can enforce through `Backend.discover()`, which retu
 | `WORKSPACE` | A persistent workspace shared by executions |
 | `SNAPSHOTS` | Workspace or container snapshots |
 | `CHECKPOINTS` | Execution checkpoint and restore |
+| `PAUSE` | A running execution can be frozen and resumed as a whole |
 
 ## States
 

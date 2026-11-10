@@ -10,9 +10,9 @@ categories:
     examples: examples/01-getting-started/README.md
     security: docs/security/guarantees.md
     planned_tests: [creation-contract, strict-policy-rejection, context-exit]
-    implemented: [first-sandbox, shell-command, async-ownership]
-    tests: [tests/unit/test_async_runtime.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/01-getting-started/podman_hello.py]
+    implemented: [hello-world, first-sandbox, python-script, shell-command, multiple-commands, async-ownership]
+    tests: [tests/unit/test_async_runtime.py, tests/integration/test_podman_backend.py, tests/integration/test_macos_backend.py]
+    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/08-native-backends/macos_seatbelt.py]
   - id: execution
     category: 2
     status: partial
@@ -34,9 +34,9 @@ categories:
     examples: examples/03-security/README.md
     security: docs/security/capability-enforcement.md
     planned_tests: [filesystem-escape, network-rebinding, host-secret-leak, privilege-device-denial]
-    implemented: [isolated-root, readonly-paths, writable-paths, path-restrictions, no-network, environment-isolation, process-visibility, privileges]
-    tests: [tests/unit/test_runtime_models.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/windows_appcontainer.py]
+    implemented: [isolated-root, readonly-paths, writable-paths, path-restrictions, no-network, destination-allowlist, environment-isolation, process-visibility, privileges]
+    tests: [tests/unit/test_runtime_models.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_kubernetes_backend.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/01-getting-started/podman_hello.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/windows_appcontainer.py, examples/10-kubernetes/kubernetes_network_policy.py]
   - id: resources
     category: 4
     status: partial
@@ -58,9 +58,9 @@ categories:
     examples: examples/05-process-lifecycle/README.md
     security: docs/security/process-escape-prevention.md
     planned_tests: [state-transitions, identity-reuse, descendant-tree, respawn-stability]
-    implemented: [stop-kill-close, grace-force, children-grandchildren, orphan-prevention, boundary-generation, ownership, stable-termination]
-    tests: [tests/unit/test_termination.py, tests/unit/test_properties.py, tests/integration/test_podman_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/06-async-and-cancellation/podman_stream_cancel.py, examples/04-resource-management/windows_job_limits.py]
+    implemented: [run-pause-resume-complete, stop-kill-close, grace-force, children-grandchildren, orphan-prevention, boundary-generation, ownership, stable-termination]
+    tests: [tests/unit/test_termination.py, tests/unit/test_properties.py, tests/unit/test_pause_resume.py, tests/integration/test_podman_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/05-process-lifecycle/podman_pause_resume.py, examples/06-async-and-cancellation/podman_stream_cancel.py, examples/04-resource-management/windows_job_limits.py]
   - id: async
     category: 6
     status: partial
@@ -88,15 +88,15 @@ categories:
   - id: native
     category: 8
     status: partial
-    features: [linux-namespaces-cgroups-landlock-seccomp, macos-seatbelt-feasibility, windows-job-objects, windows-appcontainer-tokens-acls, windows-restricted-low-integrity-token, native-health, native-identity]
+    features: [linux-namespaces-cgroups-landlock-seccomp, macos-seatbelt, windows-job-objects, windows-appcontainer-tokens-acls, windows-restricted-low-integrity-token, native-health, native-identity]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/07-backend-contracts.md, docs/architecture/10-process-containment.md]
     examples: examples/08-native-backends/README.md
     security: docs/security/platform-limitations.md
-    planned_tests: [linux-migration-denial, windows-appcontainer-restrictions, windows-wmi-broker-escape, macos-capability-rejection]
-    implemented: [linux-namespaces-cgroups-landlock-seccomp, windows-job-objects, windows-appcontainer-tokens-acls, windows-restricted-low-integrity-token]
-    tests: [tests/unit/test_linux_contract.py, tests/unit/test_windows_appcontainer_contract.py, tests/unit/test_windows_job_contract.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/04-resource-management/windows_job_limits.py, examples/07-capabilities-and-backends/windows_job_capabilities.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/windows_appcontainer.py, examples/08-native-backends/windows_restricted_token.py]
+    planned_tests: [linux-migration-denial, windows-appcontainer-restrictions, windows-wmi-broker-escape]
+    implemented: [linux-namespaces-cgroups-landlock-seccomp, macos-seatbelt, windows-job-objects, windows-appcontainer-tokens-acls, windows-restricted-low-integrity-token]
+    tests: [tests/unit/test_linux_contract.py, tests/unit/test_macos_contract.py, tests/unit/test_windows_appcontainer_contract.py, tests/unit/test_windows_job_contract.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_macos_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/04-resource-management/windows_job_limits.py, examples/07-capabilities-and-backends/windows_job_capabilities.py, examples/08-native-backends/linux_namespaces.py, examples/08-native-backends/macos_seatbelt.py, examples/08-native-backends/windows_appcontainer.py, examples/08-native-backends/windows_restricted_token.py]
   - id: containers
     category: 9
     status: partial
@@ -118,19 +118,21 @@ categories:
     examples: examples/10-kubernetes/README.md
     security: docs/security/capability-enforcement.md
     planned_tests: [cni-denial, admission-rbac, job-retry-identity, node-loss-unknown]
-    implemented: [local-cluster, namespaces, requests-limits-quotas, security-contexts, logs-streaming]
+    implemented: [local-cluster, pods-jobs, namespaces, requests-limits-quotas, security-contexts, serviceaccounts-rbac, networkpolicies-cni, node-selection-multinode, logs-streaming, recovery-orphans, custom-cluster-config]
     tests: [tests/unit/test_kubernetes_contract.py, tests/integration/test_kubernetes_backend.py]
-    runnable_examples: [examples/10-kubernetes/kubernetes_isolated_run.py]
+    runnable_examples: [examples/10-kubernetes/kubernetes_isolated_run.py, examples/10-kubernetes/kubernetes_network_policy.py, examples/10-kubernetes/kubernetes_job.py]
   - id: remote
     category: 11
-    status: proposed
+    status: partial
     features: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/15-remote-backend-protocol.md]
     examples: examples/11-remote-execution/README.md
     security: docs/security/threat-model.md
-    planned_tests: [partition-acceptance, lease-expiry, owner-isolation, duplicate-key-reconciliation]
-    tests: []
+    planned_tests: [partition-acceptance]
+    implemented: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover]
+    tests: [tests/unit/test_remote.py, tests/integration/test_remote_podman.py, tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/11-remote-execution/podman_remote.py]
   - id: snapshots
     category: 12
     status: partial
@@ -140,9 +142,9 @@ categories:
     examples: examples/12-snapshots/README.md
     security: docs/security/best-practices.md
     planned_tests: [consistent-capture, tampering-traversal-bomb, owner-restore, partial-upload]
-    implemented: [persistence, export-import, container-root-snapshots, storage, safe-extraction]
-    tests: [tests/unit/test_runtime_artifacts.py, tests/unit/test_model_contracts.py, tests/unit/test_extension_points.py, tests/unit/test_s3_store_contract.py, tests/integration/test_s3_store.py, tests/unit/test_container_snapshot_contract.py, tests/unit/test_podman_snapshot_contract.py, tests/integration/test_podman_instance.py, tests/integration/test_podman_container_snapshot.py, tests/integration/test_podman_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/12-snapshots/podman_workspace_snapshot.py, examples/12-snapshots/podman_container_snapshot.py]
+    implemented: [persistence, export-import, container-root-snapshots, integrity-authenticity, storage, safe-extraction]
+    tests: [tests/unit/test_runtime_artifacts.py, tests/unit/test_model_contracts.py, tests/unit/test_signing.py, tests/unit/test_extension_points.py, tests/unit/test_s3_store_contract.py, tests/integration/test_s3_store.py, tests/unit/test_container_snapshot_contract.py, tests/unit/test_podman_snapshot_contract.py, tests/unit/test_docker_snapshot_contract.py, tests/integration/test_docker_backend.py, tests/integration/test_podman_instance.py, tests/integration/test_podman_container_snapshot.py, tests/integration/test_podman_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_windows_appcontainer.py]
+    runnable_examples: [examples/12-snapshots/podman_workspace_snapshot.py, examples/12-snapshots/podman_signed_snapshot.py, examples/12-snapshots/podman_container_snapshot.py, examples/12-snapshots/docker_snapshots.py]
   - id: checkpoints
     category: 13
     status: partial
@@ -164,31 +166,33 @@ categories:
     examples: examples/14-customization/README.md
     security: docs/security/best-practices.md
     planned_tests: [plugin-trust, incompatible-contract, forbidden-validator-bypass, handler-failure]
-    implemented: [backend, event-handler, command-runner, snapshot-storage, checkpoint-storage]
-    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/14-customization/podman_custom_extensions.py]
+    implemented: [backend, event-handler, command-runner, snapshot-storage, checkpoint-storage, remote-authenticator]
+    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/14-customization/podman_custom_extensions.py, examples/14-customization/podman_remote_authenticator.py]
   - id: observability
     category: 15
     status: partial
-    features: [lifecycle-events, structured-logs, metrics, tracing, audit, diagnostics, safe-correlation, redaction, bounded-event-retention]
+    features: [lifecycle-events, structured-logs, metrics, tracing, audit, diagnostics, safe-correlation, redaction, bounded-event-retention, otel-event-counts]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/18-observability.md]
     examples: examples/15-observability/README.md
     security: docs/security/best-practices.md
-    planned_tests: [redaction, exporter-failure, slow-subscriber, cardinality]
-    implemented: [lifecycle-events, structured-logs, safe-correlation]
-    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/15-observability/podman_event_sink.py]
+    planned_tests: [redaction, exporter-failure, slow-subscriber]
+    implemented: [lifecycle-events, structured-logs, safe-correlation, otel-event-counts, audit, diagnostics, redaction, bounded-event-retention]
+    tests: [tests/unit/test_extension_points.py, tests/unit/test_runtime_faults.py, tests/unit/test_otel_metrics.py, tests/unit/test_observability.py, tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/15-observability/podman_event_sink.py, examples/15-observability/podman_otel_metrics.py, examples/15-observability/podman_audit_log.py]
   - id: frameworks
     category: 16
-    status: proposed
-    features: [fastapi, starlette, asyncio-apps, jupyter, ml, data-processing, llm-code, background-workers]
+    status: partial
+    features: [fastapi-lifespan, starlette, asyncio-apps, jupyter, ml, data-processing, llm-code, background-workers]
     api: docs/architecture/03-public-api-specification.md
-    architecture: [docs/architecture/03-public-api-specification.md, docs/architecture/15-remote-backend-protocol.md]
+    architecture: [docs/architecture/03-public-api-specification.md]
     examples: examples/16-framework-integrations/README.md
     security: docs/security/threat-model.md
-    planned_tests: [lifespan-shutdown, client-disconnect, auth-request-limits, notebook-host-secrets]
-    tests: []
+    planned_tests: [client-disconnect, auth-request-limits, notebook-host-secrets]
+    implemented: [fastapi-lifespan]
+    tests: [tests/integration/test_podman_backend.py]
+    runnable_examples: [examples/16-framework-integrations/podman_fastapi.py]
   - id: production
     category: 17
     status: proposed
@@ -214,10 +218,10 @@ categories:
   - id: platforms
     category: 19
     status: proposed
-    features: [linux-qualification, macos-limitations, windows-qualification, compatibility-matrix, parent-death, native-cleanup]
+    features: [version-privilege-matrix, skipped-evidence-reporting, independent-security-review]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/20-testing-strategy.md, docs/architecture/21-packaging-and-distribution.md]
     examples: examples/19-platform-specific/README.md
     security: docs/security/platform-limitations.md
-    planned_tests: [real-os-enforcement, version-privilege-matrix, skipped-evidence-reporting]
+    planned_tests: [version-privilege-matrix, skipped-evidence-reporting, independent-security-review]
     tests: []

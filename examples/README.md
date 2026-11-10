@@ -1,6 +1,6 @@
 # Examples
 
-Nineteen runnable scripts exercise the built-in backends with benign workloads.
+Twenty-four runnable scripts exercise the built-in backends with benign workloads.
 Each is run as a separate process by a live test against a real engine or platform,
 checks its own results and cleanup, and raises on any mismatch. Shared-kernel
 backends do not defend against kernel or engine exploits, and Windows Job Objects
@@ -19,15 +19,21 @@ are not a security boundary.
 | [`podman_capabilities.py`](07-capabilities-and-backends/podman_capabilities.py) | Supported, limited and unsupported capability report | Rootless Podman |
 | [`windows_job_capabilities.py`](07-capabilities-and-backends/windows_job_capabilities.py) | Capability report and fail-closed policy rejection | Windows Job Object |
 | [`linux_namespaces.py`](08-native-backends/linux_namespaces.py) | Namespaces, cgroup limits, Landlock, seccomp, blocked network | Linux with a delegated cgroup |
+| [`macos_seatbelt.py`](08-native-backends/macos_seatbelt.py) | Denied home, outside writes, network and fork; snapshot round trip | macOS |
 | [`windows_appcontainer.py`](08-native-backends/windows_appcontainer.py) | Denied profile, registry and network access | Windows AppContainer |
 | [`windows_restricted_token.py`](08-native-backends/windows_restricted_token.py) | Low-integrity restricted token inside a Job Object | Windows Job Object |
 | [`docker_isolated_run.py`](09-container-integrations/docker_isolated_run.py) | Fail-closed policy rejection, a container run and verified release | Docker API |
 | [`kubernetes_isolated_run.py`](10-kubernetes/kubernetes_isolated_run.py) | Rejected unverifiable network isolation, a Pod run and verified release | Kubernetes |
+| [`kubernetes_network_policy.py`](10-kubernetes/kubernetes_network_policy.py) | Deny-all and CIDR/port allowlist with a startup enforcement probe | Kubernetes with enforcing CNI |
+| [`podman_remote.py`](11-remote-execution/podman_remote.py) | Token-authenticated remote session, stdin and output over the attach channel, verified termination | Rootless Podman behind a loopback `RemoteServer` |
 | [`podman_workspace_snapshot.py`](12-snapshots/podman_workspace_snapshot.py) | Workspace snapshot and restore into a new instance | Rootless Podman |
+| [`podman_signed_snapshot.py`](12-snapshots/podman_signed_snapshot.py) | Ed25519-signed workspace snapshot with explicit trusted-key restore | Rootless Podman |
 | [`podman_container_snapshot.py`](12-snapshots/podman_container_snapshot.py) | Root filesystem snapshot of a running workload | Rootless Podman |
 | [`podman_checkpoint.py`](13-checkpoints/podman_checkpoint.py) | CRIU checkpoint and restore of a running process | Rootful Podman with CRIU |
 | [`podman_custom_extensions.py`](14-customization/podman_custom_extensions.py) | Custom `ArtifactStore` and `CommandRunner` | Rootless Podman |
 | [`podman_event_sink.py`](15-observability/podman_event_sink.py) | Custom `EventSink` exporting JSON Lines | Rootless Podman |
+| [`podman_otel_metrics.py`](15-observability/podman_otel_metrics.py) | OpenTelemetry lifecycle event counts | Rootless Podman |
+| [`podman_fastapi.py`](16-framework-integrations/podman_fastapi.py) | FastAPI lifespan ownership with an injected backend | Rootless Podman |
 | [`podman_failures.py`](18-failure-scenarios/podman_failures.py) | Policy rejection and timeout cleanup | Rootless Podman |
 
 Run a script from the repository root, for example:
@@ -57,12 +63,12 @@ each live suite needs.
 | [08 Native](08-native-backends/README.md) | runnable | Linux and Windows native enforcement |
 | [09 Containers](09-container-integrations/README.md) | runnable | Docker API backend |
 | [10 Kubernetes](10-kubernetes/README.md) | runnable | Kubernetes Pod backend |
-| [11 Remote](11-remote-execution/README.md) | proposed | Multi-endpoint remote execution |
+| [11 Remote](11-remote-execution/README.md) | runnable | Remote service over Podman |
 | [12 Snapshots](12-snapshots/README.md) | runnable | Workspace and container snapshots |
 | [13 Checkpoints](13-checkpoints/README.md) | runnable | CRIU checkpoints |
 | [14 Customization](14-customization/README.md) | runnable | Extension points |
 | [15 Observability](15-observability/README.md) | runnable | Lifecycle events |
-| [16 Frameworks](16-framework-integrations/README.md) | proposed | Web, notebook and worker integrations |
+| [16 Frameworks](16-framework-integrations/README.md) | runnable | FastAPI lifespan integration |
 | [17 Production](17-production-workflows/README.md) | index | Building blocks shown in other categories |
 | [18 Failure](18-failure-scenarios/README.md) | runnable | Structured failures and cleanup |
 | [19 Platforms](19-platform-specific/README.md) | index | Platform-specific scripts by backend |

@@ -26,6 +26,8 @@ SandboxEvent(kind: EventKind, sandbox_id: str, backend: str,
 | `EXECUTION_STARTED` | `execution.started` | `restored` for restores | |
 | `EXECUTION_FINISHED` | `execution.finished` | `exit_code` | |
 | `EXECUTION_FAILED` | `execution.failed` | `error` (exception type) | |
+| `EXECUTION_PAUSED` | `execution.paused` | | |
+| `EXECUTION_RESUMED` | `execution.resumed` | | |
 | `TERMINATION_UNKNOWN` | `termination.unknown` | `phase` | Yes |
 | `LATE_CLEANUP_FINISHED` | `late-cleanup.finished` | `released` | Yes |
 | `LATE_CLEANUP_FAILED` | `late-cleanup.failed` | `error` (exception type) | Yes |
@@ -41,14 +43,55 @@ output or exception messages.
 class EventSink(ABC):
     emit(event: SandboxEvent) -> None      # synchronous, on the event loop
 LoggingEventSink(logger: logging.Logger | None = None)
+OpenTelemetryMetricsEventSink(meter: opentelemetry.metrics.Meter,
+                              counter_name="isolattice.lifecycle.events")
 ```
 
 - `emit` runs on the event loop and must not block. A sink that exports should
   buffer and ship from its own task or thread.
 - `LoggingEventSink` is the default. It logs warnings at `WARNING` and other events at
   `INFO`, with the event in the `isolattice_event` extra.
+- `OpenTelemetryMetricsEventSink` is available from the optional `otel` extra and
+  records one counter measurement per lifecycle event. Its only attribute is the
+  finite `isolattice.event.kind`; it omits identifiers, event details and workload data.
+- The application owns the meter provider, readers and exporters. The sink does not
+  perform network I/O; use an SDK reader/exporter configured by the application.
 - An exception from a sink is logged and suppressed; observability never changes a
   lifecycle outcome.
+
+```text
+FanOutEventSink(*sinks: EventSink)
+RecordingEventSink(capacity: int = 1000)       # events, evicted, clear()
+RedactingEventSink(sink: EventSink, redactor: Redactor)
+AuditLogEventSink(path, *, key: bytes | None = None,
+                  max_queued: int = 1024, fsync: bool = True)  # async context manager
+verify_audit_log(path, *, key: bytes | None = None) -> AuditLogSummary  # async
+```
+
+- `AuditLogEventSink` is single-writer. Each JSON Lines record carries `seq`, `prev`
+  and `digest` (SHA-256, or HMAC-SHA256 with a key of at least 32 bytes). Opening
+  an existing log verifies and continues its chain. A full queue becomes an
+  `audit.gap` record with the dropped count; a write failure raises
+  `AuditLogError` from the next `emit` and from exit.
+- Trailing-record removal is only detectable against an externally stored
+  `last_digest`. A torn final line fails verification.
+
+## Redaction
+
+`Redactor` is an extension point (`abc.ABC`) declaring `max_match` and
+`spans(data, *, truncated)`. `SecretRedactor` replaces literal values (and a
+trailing partial value at a capture truncation point) and `RegexRedactor` replaces
+bounded-length pattern matches. `redact_output` holds back `max_match - 1` bytes per
+stream, so streamed and whole-buffer redaction agree. Redaction is a hygiene
+control for logs and responses, not a confidentiality boundary.
+
+## Diagnostics
+
+`Sandbox.diagnostics()` is a synchronous snapshot (`SandboxDiagnostics`) of the
+owner state, backend, package version and, per tracked instance, its state, active
+executions, pending late cleanups, unobserved failures and cleanup failures.
+`healthy` is true when the owner is open or closed and no instance is failed or
+reports any pending cleanup, unobserved failure or cleanup failure.
 
 ## Reports
 
@@ -57,6 +100,7 @@ individual operations and are returned to the caller.
 
 ## Proposed
 
-OpenTelemetry and metrics exporters are proposed. Applications can build them today
-as an `EventSink`. See the [events reference](../reference/events.md) and the
+Tracing and metrics beyond the built-in lifecycle event counter remain proposed.
+Applications can build them today as an `EventSink`. See the
+[events reference](../reference/events.md) and the
 [operations observability guide](../operations/observability.md).

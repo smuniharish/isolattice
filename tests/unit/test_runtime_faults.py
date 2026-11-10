@@ -29,6 +29,7 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
+from isolattice import _async as async_module
 from isolattice import runtime as runtime_module
 from isolattice.backend import Boundary
 from tests.unit.test_async_runtime import (
@@ -97,23 +98,21 @@ def test_root_exit_observes_returncode_while_wait_is_held_open() -> None:
     async def check() -> None:
         process = HeldProcess(killable=False)
         asyncio.get_running_loop().call_later(0.05, setattr, process, "returncode", 7)
-        assert await runtime_module._root_exit(_process(process)) == 7
+        assert await async_module.root_exit(_process(process)) == 7
 
     asyncio.run(check())
 
 
 def test_attach_reaping_kills_and_bounds_stuck_clients(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runtime_module, "_ATTACH_EXIT_GRACE", 0.01)
-    monkeypatch.setattr(runtime_module, "_ATTACH_REAP_TIMEOUT", 0.05)
+    monkeypatch.setattr(async_module, "_ATTACH_EXIT_GRACE", 0.01)
+    monkeypatch.setattr(async_module, "_ATTACH_REAP_TIMEOUT", 0.05)
 
     async def check() -> None:
         killable = HeldProcess()
-        await runtime_module._reap_attach(_process(killable))
+        await async_module.reap_attach(_process(killable))
         assert killable.killed.is_set()
         with pytest.raises(SandboxBackendError, match="could not be reaped"):
-            await runtime_module._reap_attach(
-                _process(HeldProcess(killable=False, lookup_error=True))
-            )
+            await async_module.reap_attach(_process(HeldProcess(killable=False, lookup_error=True)))
 
     asyncio.run(check())
 
@@ -346,7 +345,7 @@ def test_cleanup_failures_are_all_retained(monkeypatch: pytest.MonkeyPatch) -> N
     async def failing_release(self: runtime_module.ExecutionHandle) -> None:
         raise OSError("injected staging failure")
 
-    monkeypatch.setattr(runtime_module, "_reap_attach", failing_reap)
+    monkeypatch.setattr(runtime_module, "reap_attach", failing_reap)
     monkeypatch.setattr(runtime_module.ExecutionHandle, "_release_staging", failing_release)
 
     async def check() -> None:

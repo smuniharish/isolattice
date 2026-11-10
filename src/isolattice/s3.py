@@ -2,24 +2,30 @@
 
 Install with ``pip install "isolattice[s3]"``. Objects are written with
 conditional ``If-None-Match: *`` requests so a key is never overwritten; the
-endpoint must support conditional writes (AWS S3 and current S3-compatible
-servers do). Archives are streamed in bounded parts and never held in memory.
+endpoint must enforce conditional writes and conditional deletes. Archives are
+transferred in bounded parts.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
+import re
+import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, override
 
+from ._async import raise_combined, raise_with_cleanup, wait_until
 from .errors import SandboxArtifactError
 from .models import (
     MANIFEST_SUFFIX,
     MAX_MANIFEST_BYTES,
     ArtifactManifest,
+    _positive_number,
     validate_artifact_key,
 )
 from .storage import ArtifactStore
@@ -33,6 +39,10 @@ _MIN_PART_SIZE = 5 * 1024 * 1024
 _MAX_PARTS = 10_000
 _EXISTS = frozenset({"PreconditionFailed", "ConditionalRequestConflict", "412", "409"})
 _MISSING = frozenset({"NoSuchKey", "404", "NotFound"})
+_GENERATION_FIELD = "_isolattice_generation"
+_GENERATION = re.compile(r"[0-9a-f]{32}\Z")
+_MAX_RECORD_BYTES = MAX_MANIFEST_BYTES + 128
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +73,60 @@ def _code(error: Exception) -> str:
     return ""
 
 
+def _artifact_failure(error: BaseException, message: str) -> BaseException:
+    if not isinstance(error, Exception):
+        return error
+    failure = SandboxArtifactError(message)
+    failure.__cause__ = error
+    return failure
+
+
+def _publication_failure(key: str, error: BaseException, *, manifest: bool) -> BaseException:
+    if isinstance(error, Exception) and _code(error) in _EXISTS:
+        message = f"artifact {key!r} already exists"
+    elif manifest:
+        message = f"could not upload artifact {key!r} manifest"
+    else:
+        message = f"could not upload artifact {key!r}"
+    return _artifact_failure(error, message)
+
+
+def _archive_name(name: str, generation: str | None) -> str:
+    if generation is None:
+        return name
+    return f"{name}/.isolattice/{generation}"
+
+
+def _encode_record(manifest: ArtifactManifest, generation: str) -> bytes:
+    record = json.loads(manifest.to_json())
+    record[_GENERATION_FIELD] = generation
+    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _decode_record(raw: bytes) -> tuple[ArtifactManifest, str | None]:
+    try:
+        record = json.loads(raw)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ValueError("artifact manifest is not valid JSON") from error
+    if not isinstance(record, dict):
+        raise ValueError("artifact manifest is not an object")
+    generation: str | None = None
+    if _GENERATION_FIELD in record:
+        candidate = record.pop(_GENERATION_FIELD)
+        if not isinstance(candidate, str) or _GENERATION.fullmatch(candidate) is None:
+            raise ValueError("artifact storage generation is malformed")
+        generation = candidate
+    manifest = ArtifactManifest.from_json(
+        json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    return manifest, generation
+
+
+def _read_small_archive(path: Path, limit: int) -> bytes:
+    with path.open("rb") as file:
+        return file.read(limit + 1)
+
+
 class S3ArtifactStore(ArtifactStore):
     """Store artifacts as objects in one S3 bucket below an optional key prefix.
 
@@ -80,6 +144,7 @@ class S3ArtifactStore(ArtifactStore):
         credentials: S3Credentials | None = None,
         part_size: int = 8 * 1024 * 1024,
         client_options: Mapping[str, object] | None = None,
+        cleanup_timeout: float = 30.0,
     ) -> None:
         """Configure the bucket and client.
 
@@ -92,6 +157,8 @@ class S3ArtifactStore(ArtifactStore):
             part_size: The multipart upload part size, at least 5 MiB.
             client_options: Extra keyword arguments for ``create_client``, such as
                 ``config`` or ``verify``.
+            cleanup_timeout: Seconds to wait for upload rollback or archive deletion.
+                Unfinished cleanup remains owned while the event loop is running.
 
         Raises:
             TypeError: If an argument has the wrong type.
@@ -108,6 +175,7 @@ class S3ArtifactStore(ArtifactStore):
             raise TypeError("credentials must be S3Credentials")
         if type(part_size) is not int or part_size < _MIN_PART_SIZE:
             raise ValueError("part_size must be an integer of at least 5 MiB")
+        _positive_number(cleanup_timeout, "cleanup_timeout")
         options = dict(client_options or {})
         reserved = {"service_name", "endpoint_url", "region_name"} | {
             name for name in options if name.startswith("aws_")
@@ -121,6 +189,8 @@ class S3ArtifactStore(ArtifactStore):
         self._credentials = credentials
         self._part_size = part_size
         self._options = options
+        self._cleanup_timeout = float(cleanup_timeout)
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def bucket(self) -> str:
@@ -138,14 +208,24 @@ class S3ArtifactStore(ArtifactStore):
         return name, name + MANIFEST_SUFFIX
 
     @asynccontextmanager
-    async def _client(self) -> AsyncGenerator[Any]:
+    async def _client(self, *, single_attempt: bool = False) -> AsyncGenerator[Any]:
         try:
+            from aiobotocore.config import AioConfig
             from aiobotocore.session import get_session
+            from botocore.config import Config
         except ImportError as error:
             raise SandboxArtifactError(
                 'S3ArtifactStore requires the "isolattice[s3]" extra'
             ) from error
         arguments: dict[str, object] = dict(self._options)
+        if single_attempt:
+            existing_config = arguments.get("config")
+            if existing_config is not None and not isinstance(existing_config, Config):
+                raise SandboxArtifactError("S3 client config must be a botocore Config")
+            one_attempt = AioConfig(retries={"total_max_attempts": 1})
+            arguments["config"] = (
+                one_attempt if existing_config is None else existing_config.merge(one_attempt)
+            )
         if self._endpoint_url is not None:
             arguments["endpoint_url"] = self._endpoint_url
         if self._region_name is not None:
@@ -161,18 +241,74 @@ class S3ArtifactStore(ArtifactStore):
     async def _put_new(self, client: Any, name: str, body: bytes) -> None:
         await client.put_object(Bucket=self._bucket, Key=name, Body=body, IfNoneMatch="*")
 
-    async def _upload(self, client: Any, name: str, archive: Path) -> None:
+    def _late_cleanup_done(self, task: asyncio.Task[None]) -> None:
+        self._cleanup_tasks.discard(task)
+        try:
+            task.result()
+        except BaseException as error:
+            _LOGGER.error("Late S3 artifact cleanup failed: %s", type(error).__name__)
+        else:
+            _LOGGER.warning("S3 artifact cleanup completed after its deadline")
+
+    async def _cleanup(
+        self,
+        key: str,
+        name: str,
+        *,
+        upload_id: str | None = None,
+        message: str | None = None,
+    ) -> tuple[BaseException | None, asyncio.CancelledError | None]:
+        if message is None:
+            if upload_id is None:
+                message = f"could not delete incomplete artifact {key!r}"
+            else:
+                message = f"could not abort upload for artifact {key!r}"
+
+        async def cleanup() -> None:
+            try:
+                async with self._client() as client:
+                    if upload_id is None:
+                        await client.delete_object(Bucket=self._bucket, Key=name)
+                    else:
+                        await client.abort_multipart_upload(
+                            Bucket=self._bucket, Key=name, UploadId=upload_id
+                        )
+            except Exception as error:
+                raise SandboxArtifactError(message) from error
+
+        task = asyncio.create_task(cleanup())
+        self._cleanup_tasks.add(task)
+        deadline = asyncio.get_running_loop().time() + self._cleanup_timeout
+        interrupted = await wait_until(task, deadline)
+        if not task.done():
+            task.add_done_callback(self._late_cleanup_done)
+            return SandboxArtifactError(f"{message}: cleanup timed out"), interrupted
+        self._cleanup_tasks.discard(task)
+        try:
+            task.result()
+        except BaseException as error:
+            return error, interrupted
+        return None, interrupted
+
+    async def _upload(self, client: Any, key: str, name: str, archive: Path) -> None:
         size = (await asyncio.to_thread(archive.stat)).st_size
         if size <= self._part_size:
-            await self._put_new(client, name, await asyncio.to_thread(archive.read_bytes))
+            data = await asyncio.to_thread(_read_small_archive, archive, self._part_size)
+            if len(data) != size:
+                raise SandboxArtifactError("artifact archive changed while uploading")
+            await self._put_new(client, name, data)
             return
         part_size = max(self._part_size, -(-size // _MAX_PARTS))
         upload = await client.create_multipart_upload(Bucket=self._bucket, Key=name)
         upload_id = upload["UploadId"]
         try:
             parts: list[dict[str, object]] = []
+            received = 0
             with archive.open("rb") as file:
                 while block := await asyncio.to_thread(file.read, part_size):
+                    received += len(block)
+                    if received > size:
+                        raise SandboxArtifactError("artifact archive changed while uploading")
                     number = len(parts) + 1
                     response = await client.upload_part(
                         Bucket=self._bucket,
@@ -182,6 +318,8 @@ class S3ArtifactStore(ArtifactStore):
                         Body=block,
                     )
                     parts.append({"PartNumber": number, "ETag": response["ETag"]})
+            if received != size:
+                raise SandboxArtifactError("artifact archive changed while uploading")
             await client.complete_multipart_upload(
                 Bucket=self._bucket,
                 Key=name,
@@ -189,36 +327,88 @@ class S3ArtifactStore(ArtifactStore):
                 MultipartUpload={"Parts": parts},
                 IfNoneMatch="*",
             )
-        except BaseException:
-            await client.abort_multipart_upload(Bucket=self._bucket, Key=name, UploadId=upload_id)
+        except BaseException as error:
+            cleanup_error, interrupted = await self._cleanup(key, name, upload_id=upload_id)
+            if cleanup_error is not None or interrupted is not None:
+                raise_with_cleanup(
+                    "artifact upload and multipart abort failed",
+                    _publication_failure(key, error, manifest=False),
+                    cleanup_error,
+                    interrupted,
+                )
             raise
 
     @override
     async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
         """Upload the archive, then its manifest, both refusing existing objects."""
         name, record = self._names(key)
+        generation = uuid.uuid4().hex
+        archive_name = _archive_name(name, generation)
+        encoded = _encode_record(manifest, generation)
         async with self._client() as client:
             try:
-                await self._upload(client, name, archive)
-            except Exception as error:
-                if _code(error) in _EXISTS:
-                    raise SandboxArtifactError(f"artifact {key!r} already exists") from error
-                raise SandboxArtifactError(f"could not upload artifact {key!r}") from error
-            try:
-                await self._put_new(client, record, manifest.to_json())
-            except BaseException as error:
-                # The manifest marks completeness; never leave a lone archive behind.
-                await client.delete_object(Bucket=self._bucket, Key=name)
-                if isinstance(error, Exception):
-                    if _code(error) in _EXISTS:
-                        raise SandboxArtifactError(f"artifact {key!r} already exists") from error
-                    raise SandboxArtifactError(
-                        f"could not upload artifact {key!r} manifest"
-                    ) from error
+                await self._upload(client, key, archive_name, archive)
+            except BaseExceptionGroup as error:
+                error.add_note(f"upload state for {archive_name!r} may need reconciliation")
                 raise
+            except asyncio.CancelledError as error:
+                error.add_note(f"upload state for {archive_name!r} may need reconciliation")
+                raise
+            except Exception as error:
+                failure = _publication_failure(key, error, manifest=False)
+                failure.add_note(f"upload state for {archive_name!r} may need reconciliation")
+                raise failure from error
+            try:
+                async with self._client(single_attempt=True) as publisher:
+                    await self._put_new(publisher, record, encoded)
+            except BaseException as error:
+                failure = _publication_failure(key, error, manifest=True)
+                if isinstance(error, Exception) and _code(error) in _EXISTS:
+                    try:
+                        existing, _ = await self._read(client, record, None, _MAX_RECORD_BYTES)
+                    except BaseException as confirmation:
+                        if (
+                            not isinstance(confirmation, Exception)
+                            or _code(confirmation) not in _MISSING
+                        ):
+                            uncertainty = SandboxArtifactError(
+                                f"artifact {key!r} publication outcome is unknown; "
+                                f"candidate {archive_name!r} was retained for reconciliation"
+                            )
+                            if isinstance(confirmation, Exception):
+                                uncertainty.__cause__ = confirmation
+                                raise_with_cleanup(
+                                    "artifact publication outcome is unknown", failure, uncertainty
+                                )
+                            raise_with_cleanup(
+                                "artifact publication outcome is unknown",
+                                failure,
+                                confirmation,
+                                uncertainty,
+                            )
+                    else:
+                        if existing == encoded:
+                            return
+                    cleanup_error, interrupted = await self._cleanup(key, archive_name)
+                    raise_with_cleanup(
+                        "artifact manifest upload and cleanup failed",
+                        failure,
+                        cleanup_error,
+                        interrupted,
+                    )
+                uncertainty = SandboxArtifactError(
+                    f"artifact {key!r} publication outcome is unknown; "
+                    f"candidate {archive_name!r} was retained for reconciliation"
+                )
+                raise_with_cleanup("artifact publication outcome is unknown", failure, uncertainty)
 
-    async def _read(self, client: Any, name: str, destination: Path | None, limit: int) -> bytes:
+    async def _read(
+        self, client: Any, name: str, destination: Path | None, limit: int
+    ) -> tuple[bytes, str | None]:
         response = await client.get_object(Bucket=self._bucket, Key=name)
+        etag = response.get("ETag")
+        if not isinstance(etag, str) or not etag:
+            etag = None
         received = 0
         data = bytearray()
         async with response["Body"] as body:
@@ -231,7 +421,7 @@ class S3ArtifactStore(ArtifactStore):
                     if received > limit:
                         raise SandboxArtifactError("stored artifact exceeds its size limit")
                     data.extend(chunk)
-                return bytes(data)
+                return bytes(data), etag
             descriptor = os.open(
                 destination,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
@@ -244,7 +434,7 @@ class S3ArtifactStore(ArtifactStore):
                         raise SandboxArtifactError("stored artifact exceeds its size limit")
                     await asyncio.to_thread(file.write, chunk)
                 await asyncio.to_thread(file.flush)
-        return b""
+        return b"", etag
 
     @override
     async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
@@ -252,7 +442,7 @@ class S3ArtifactStore(ArtifactStore):
         name, record = self._names(key)
         async with self._client() as client:
             try:
-                raw = await self._read(client, record, None, MAX_MANIFEST_BYTES)
+                raw, _ = await self._read(client, record, None, _MAX_RECORD_BYTES)
             except SandboxArtifactError:
                 raise
             except Exception as error:
@@ -260,13 +450,13 @@ class S3ArtifactStore(ArtifactStore):
                     raise SandboxArtifactError(f"artifact {key!r} does not exist") from error
                 raise SandboxArtifactError(f"artifact {key!r} manifest is unreadable") from error
             try:
-                manifest = ArtifactManifest.from_json(raw)
+                manifest, generation = _decode_record(raw)
             except ValueError as error:
                 raise SandboxArtifactError(f"artifact {key!r} manifest is malformed") from error
             if manifest.size > max_bytes:
                 raise SandboxArtifactError("stored artifact exceeds its size limit")
             try:
-                await self._read(client, name, destination, max_bytes)
+                await self._read(client, _archive_name(name, generation), destination, max_bytes)
             except SandboxArtifactError:
                 raise
             except Exception as error:
@@ -288,13 +478,56 @@ class S3ArtifactStore(ArtifactStore):
 
     @override
     async def delete(self, key: str) -> bool:
-        """Delete the manifest first so a concurrent fetch never sees a lone archive."""
-        existed = await self.exists(key)
+        """Delete only the observed generation, refusing a concurrent replacement."""
         name, record = self._names(key)
         async with self._client() as client:
             try:
-                await client.delete_object(Bucket=self._bucket, Key=record)
-                await client.delete_object(Bucket=self._bucket, Key=name)
+                raw, etag = await self._read(client, record, None, _MAX_RECORD_BYTES)
+            except SandboxArtifactError:
+                raise
             except Exception as error:
-                raise SandboxArtifactError(f"could not delete artifact {key!r}") from error
-        return existed
+                if _code(error) in _MISSING:
+                    return False
+                raise SandboxArtifactError(
+                    f"could not read artifact {key!r} for deletion"
+                ) from error
+            try:
+                _, generation = _decode_record(raw)
+            except ValueError as error:
+                raise SandboxArtifactError(f"artifact {key!r} manifest is malformed") from error
+            if etag is None:
+                raise SandboxArtifactError(
+                    f"artifact {key!r} cannot be deleted safely without a manifest ETag"
+                )
+            archive_name = _archive_name(name, generation)
+            try:
+                await client.delete_object(Bucket=self._bucket, Key=record, IfMatch=etag)
+            except asyncio.CancelledError as error:
+                error.add_note(
+                    f"deletion of artifact {key!r} is unknown; "
+                    f"archive {archive_name!r} was retained"
+                )
+                raise
+            except Exception as error:
+                if _code(error) in _EXISTS | _MISSING:
+                    raise SandboxArtifactError(
+                        f"artifact {key!r} changed during deletion"
+                    ) from error
+                raise SandboxArtifactError(
+                    f"artifact {key!r} deletion outcome is unknown; "
+                    f"archive {archive_name!r} was retained"
+                ) from error
+            cleanup_error, interrupted = await self._cleanup(
+                key,
+                archive_name,
+                message=(
+                    f"manifest for {key!r} was deleted; "
+                    f"cleanup of archive {archive_name!r} is unconfirmed"
+                ),
+            )
+            if interrupted is not None:
+                interrupted.add_note(
+                    f"manifest for {key!r} was deleted; check cleanup of archive {archive_name!r}"
+                )
+            raise_combined("artifact deletion and cleanup failed", cleanup_error, interrupted)
+        return True

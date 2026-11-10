@@ -24,6 +24,8 @@ backend raises `SandboxCapabilityError`.
 `ExecutionHandle.checkpoint(key)` requires a running execution. The backend dumps the
 container while leaving it running, and the runtime seals an `EXECUTION_CHECKPOINT`
 manifest with format `backend-checkpoint` and publishes it to the artifact store.
+The optional signing configuration in the
+[snapshot architecture](13-snapshot-architecture.md) applies to checkpoints too.
 
 ## Restore
 

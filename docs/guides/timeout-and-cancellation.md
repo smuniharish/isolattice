@@ -13,6 +13,12 @@ termination path. This guide shows how to control each.
 
 `SandboxPolicy.execution_timeout` (default 30 seconds) applies to every execution
 of an instance. `ExecutionRequest.timeout` overrides it for one execution.
+This clock starts after the backend has allocated and started the boundary,
+including isolation checks and network-policy activation. Boundary allocation
+and backend startup have a separate `SandboxPolicy.startup_timeout` (default
+120 seconds). Backend-specific startup deadlines still apply and may be shorter.
+Both timeouts raise `SandboxTimeoutError` after cleanup; a startup timeout says
+the execution did not start within its startup deadline.
 
 ```python
 from isolattice import ExecutionRequest, SandboxInstance, SandboxTimeoutError

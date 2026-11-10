@@ -1,10 +1,10 @@
 """Explicit Kubernetes Pod execution through ``kubectl`` with kernel-verified limits.
 
-Each execution is one owned Pod in an explicit namespace of an explicit
-kubeconfig context. The Pod is inspected after admission, its kernel-visible
-isolation and cgroup limits are verified from inside before the workload is
-exec'd, and termination uses UID-preconditioned deletion confirmed by the API
-server reporting the Pod gone.
+Each execution is one owned Pod, or one single-attempt Job with one Pod, in an
+explicit namespace of an explicit kubeconfig context. The Pod is inspected after
+admission, its kernel-visible isolation and cgroup limits are verified from
+inside before the workload is exec'd, and termination uses UID-preconditioned
+deletion confirmed by the API server reporting the Pod (and Job) gone.
 """
 
 from __future__ import annotations
@@ -14,9 +14,10 @@ import json
 import math
 import re
 import shutil
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, NoReturn, override
+from typing import TYPE_CHECKING, Literal, NoReturn, override
 
 from .._async import raise_combined, settle
 from ..backend import Backend, BackendSession, Boundary
@@ -41,7 +42,16 @@ from ..models import (
 )
 from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
 from . import _bootstrap
-from ._cli import CommandError, json_object, mapping, reap_client, run_command, string_list
+from . import _kubernetes_network as _network
+from ._cli import (
+    CommandError,
+    json_object,
+    mapping,
+    reap_client,
+    reconcilable_id,
+    run_command,
+    string_list,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,6 +59,12 @@ if TYPE_CHECKING:
 _PRODUCT = "Kubernetes"
 _OWNER_LABEL = "io.isolattice.sandbox"
 _EXECUTION_LABEL = "io.isolattice.execution"
+_JOB_UID_LABEL = "batch.kubernetes.io/controller-uid"
+_JOB_NAME_LABEL = "batch.kubernetes.io/job-name"
+# The Job controller also sets the pre-1.27 unprefixed labels on its Pods.
+_LEGACY_JOB_UID_LABEL = "controller-uid"
+_LEGACY_JOB_NAME_LABEL = "job-name"
+_MIN_JOB_MINOR = 27
 _CONTAINER = "workload"
 _SCRATCH_VOLUME = "scratch"
 _USER = 65534
@@ -56,6 +72,23 @@ _PAGE = 4096
 _ATTACH_ATTEMPTS = 5
 _UID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\Z")
+_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\Z")
+_LABEL_NAME = re.compile(r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?\Z")
+
+
+def _label_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    prefix, _, name = key.rpartition("/")
+    if prefix and (len(prefix) > 253 or _DNS_SUBDOMAIN.fullmatch(prefix) is None):
+        return False
+    return _LABEL_NAME.fullmatch(name) is not None
+
+
+def _label_value(value: object) -> bool:
+    return isinstance(value, str) and (value == "" or _LABEL_NAME.fullmatch(value) is not None)
+
+
 _QUANTITY = re.compile(r"([0-9]+(?:\.[0-9]+)?)(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?\Z")
 _SCALE: dict[str | None, Decimal] = {
     None: Decimal(1),
@@ -94,6 +127,9 @@ class _Cluster:
     startup_timeout: float
     server: str
     runner: CommandRunner = _DEFAULT_RUNNER
+    service_account: str | None = None
+    node_selector: tuple[tuple[str, str], ...] = ()
+    jobs: bool = False
 
     def command(self, *args: str) -> tuple[str, ...]:
         return (
@@ -175,22 +211,45 @@ class _Limits:
 
 
 def _report(
-    available: bool, error: str | None = None, *, cluster: _Cluster | None = None
+    available: bool,
+    error: str | None = None,
+    *,
+    cluster: _Cluster | None = None,
+    network_probe: bool = False,
+    jobs: bool = False,
 ) -> BackendReport:
     limited = CapabilityState.LIMITED if available else CapabilityState.UNSUPPORTED
     supported = CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED
     unsupported = CapabilityState.UNSUPPORTED
+    if network_probe:
+        isolation = CapabilityEvidence(
+            limited,
+            "an owned deny-all ingress/egress NetworkPolicy bound to the Pod UID; before "
+            "exec an in-Pod probe must see the API service reachable, then denied once the "
+            "policy exists; the CNI enforces it and cluster-scoped policies are trusted",
+        )
+        allowlist = CapabilityEvidence(
+            supported,
+            "owned NetworkPolicy egress ipBlock rules and deny-all ingress, gated per Pod on "
+            "observed enforcement of the same policy; the CNI plug-in is trusted",
+        )
+    else:
+        isolation = CapabilityEvidence(
+            unsupported,
+            "Pods always join the cluster network; configure network_probe_image to "
+            "enforce and verify an owned NetworkPolicy",
+        )
+        allowlist = CapabilityEvidence(
+            unsupported, "configure network_probe_image to enforce egress allowlists"
+        )
     capabilities = {
         Capability.FILESYSTEM_ISOLATION: CapabilityEvidence(
             limited,
             "read-only image root without host paths; the kubelet adds a writable "
             "/dev/termination-log file on the node disk, /dev/shm and read-only /etc/hosts",
         ),
-        Capability.NETWORK_ISOLATION: CapabilityEvidence(
-            unsupported,
-            "Pods always join the cluster network; NetworkPolicy enforcement depends on "
-            "the CNI plug-in and cannot be verified by Isolattice",
-        ),
+        Capability.NETWORK_ISOLATION: isolation,
+        Capability.NETWORK_ALLOWLIST: allowlist,
         Capability.PROCESS_ISOLATION: CapabilityEvidence(
             limited,
             "private PID namespace; zero capabilities, no-new-privileges, seccomp filter mode "
@@ -198,7 +257,11 @@ def _report(
         ),
         Capability.VERIFIED_TERMINATION: CapabilityEvidence(
             limited,
-            "UID-preconditioned Pod deletion, confirmed when the API server no longer "
+            "UID-preconditioned foreground Job deletion and Pod deletion, confirmed when "
+            "the API server reports neither the Job nor any Pod it controls; the API "
+            "server, Job controller, kubelet and container runtime are trusted"
+            if jobs
+            else "UID-preconditioned Pod deletion, confirmed when the API server no longer "
             "reports the Pod; the API server, kubelet and container runtime are trusted",
         ),
         Capability.ENVIRONMENT_ISOLATION: CapabilityEvidence(
@@ -234,6 +297,7 @@ def _report(
             "the kubelet's /dev/termination-log file is writable and not size-capped",
         ),
         Capability.WORKSPACE: CapabilityEvidence(unsupported, "not implemented for Kubernetes"),
+        Capability.PAUSE: CapabilityEvidence(unsupported, "Kubernetes has no Pod pause operation"),
     }
     return BackendReport(
         name="kubernetes",
@@ -241,12 +305,21 @@ def _report(
         capabilities=capabilities,
         limitations=(
             "Pods share the node kernel; kernel, runtime or cluster exploits are out of scope.",
-            "Networking is always enabled; policies must request network=ENABLED.",
-            "Each execution is a separate Pod; nothing persists between executions.",
+            "Network restriction needs network_probe_image and a CNI plug-in that enforces "
+            "NetworkPolicy; cluster-scoped and CNI-specific policies are trusted."
+            if network_probe
+            else "Networking is always enabled; policies must request network=ENABLED.",
+            "Each execution is a separate single-attempt Job with one Pod; nothing "
+            "persists between executions."
+            if jobs
+            else "Each execution is a separate Pod; nothing persists between executions.",
             "The cluster control plane, node, image and admission chain are trusted.",
             "The image must already be on the node and provide a POSIX /bin/sh.",
             "Workload output is also kept in node container logs until the Pod is deleted.",
             "Environment values and command arguments are visible to namespace readers.",
+            "Pods run as the configured ServiceAccount (or the namespace default) and its "
+            "API token is never mounted; node selectors constrain only the scheduler.",
+            # Kept last: examples print it as the cluster identity.
             f"Kubernetes API {cluster.server}; namespace {cluster.namespace}."
             if cluster is not None
             else "Cluster identity has not been established.",
@@ -269,6 +342,26 @@ class KubernetesBackend(Backend):
     ``kubeconfig``, ``context`` and ``namespace`` are always passed to
     ``kubectl`` so ambient configuration is never consulted. ``image`` must be
     present on the node because Pods are created with ``imagePullPolicy: Never``.
+
+    ``network_probe_image`` enables ``network=NONE`` and ``network=ALLOWLIST``.
+    It must be on the node and provide ``/bin/sh`` and ``nc`` (for example
+    BusyBox). The namespace must be dedicated to Isolattice: any NetworkPolicy
+    not owned by the execution that selects its Pod is rejected, because
+    NetworkPolicy allow rules are additive.
+
+    ``service_account`` names an existing ServiceAccount in the namespace that
+    each Pod runs as, so namespace admission, image-pull secrets and policy
+    bound to it apply. Its API token is never mounted, so RBAC bound to it
+    grants the workload no API access. ``node_selector`` pins Pods to nodes
+    whose labels match every entry; admission may add constraints but must
+    keep each configured entry.
+
+    ``workload="job"`` wraps each Pod in a ``batch/v1`` Job with
+    ``backoffLimit: 0``, one completion and parallelism one, so cluster policy,
+    quota and auditing that apply to Jobs also apply to sandboxes. The Job's UID
+    is the containment identity: termination deletes the Job in the foreground
+    and its Pod, and succeeds only when neither is reported. It needs Kubernetes
+    1.27 or newer.
     """
 
     def __init__(
@@ -281,13 +374,21 @@ class KubernetesBackend(Backend):
         executable: str | None = None,
         command_timeout: float = 15.0,
         startup_timeout: float = 60.0,
+        network_probe_image: str | None = None,
+        service_account: str | None = None,
+        node_selector: Mapping[str, str] | None = None,
         runner: CommandRunner | None = None,
+        workload: Literal["pod", "job"] = "pod",
     ) -> None:
+        if workload not in ("pod", "job"):
+            raise ValueError("workload must be 'pod' or 'job'")
+        self._jobs = workload == "job"
         for name, value in (
             ("kubeconfig", kubeconfig),
             ("context", context),
             ("namespace", namespace),
             ("image", image),
+            *((("network_probe_image", network_probe_image),) if network_probe_image else ()),
         ):
             if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
                 raise ValueError(f"{name} must be a nonempty explicit value")
@@ -297,6 +398,25 @@ class KubernetesBackend(Backend):
             raise ValueError("executable must be a nonempty path or command")
         _positive_number(command_timeout, "command_timeout")
         _positive_number(startup_timeout, "startup_timeout")
+        if network_probe_image is not None and not isinstance(network_probe_image, str):
+            raise ValueError("network_probe_image must be a nonempty image reference")
+        if network_probe_image == "":
+            raise ValueError("network_probe_image must be a nonempty image reference")
+        if service_account is not None and (
+            not isinstance(service_account, str)
+            or len(service_account) > 253
+            or _DNS_SUBDOMAIN.fullmatch(service_account) is None
+        ):
+            raise ValueError("service_account must be a DNS-1123 subdomain")
+        if node_selector is not None and not isinstance(node_selector, Mapping):
+            raise TypeError("node_selector must be a mapping of label keys to values")
+        selector = tuple(sorted(dict(node_selector or {}).items()))
+        for key, value in selector:
+            if not _label_key(key) or not _label_value(value):
+                raise ValueError("node_selector entries must be valid Kubernetes labels")
+        self._service_account = service_account
+        self._node_selector = selector
+        self._network_probe_image = network_probe_image
         self._kubeconfig = kubeconfig
         self._context = context
         self._namespace = namespace
@@ -332,6 +452,13 @@ class KubernetesBackend(Backend):
         git_version = version.get("gitVersion")
         if not isinstance(git_version, str):
             raise SandboxBackendError("Kubernetes did not report its server version")
+        if self._jobs:
+            minor = re.match(r"v1\.([0-9]+)\.", git_version)
+            if minor is None or int(minor.group(1)) < _MIN_JOB_MINOR:
+                raise SandboxBackendError(
+                    "Kubernetes Jobs need API server 1.27 or newer, which labels Job "
+                    "Pods with batch.kubernetes.io/controller-uid"
+                )
         stdout, _, _ = await _invoke(
             cluster, "namespace discovery", "get", "namespace", self._namespace, "--output=json"
         )
@@ -340,6 +467,22 @@ class KubernetesBackend(Backend):
         status = mapping(namespace.get("status"), _PRODUCT, "namespace status")
         if metadata.get("name") != self._namespace or status.get("phase") != "Active":
             raise SandboxBackendError("the configured Kubernetes namespace is not active")
+        if self._service_account is not None:
+            stdout, _, _ = await _invoke(
+                cluster,
+                "ServiceAccount discovery",
+                "get",
+                "serviceaccount",
+                self._service_account,
+                "--output=json",
+            )
+            account = mapping(
+                json_object(stdout, _PRODUCT, "ServiceAccount discovery").get("metadata"),
+                _PRODUCT,
+                "ServiceAccount metadata",
+            )
+            if account.get("name") != self._service_account:
+                raise SandboxBackendError("the configured ServiceAccount was not found")
         return _Cluster(
             executable,
             self._kubeconfig,
@@ -350,23 +493,35 @@ class KubernetesBackend(Backend):
             self._startup_timeout,
             git_version,
             self._runner,
+            self._service_account,
+            self._node_selector,
+            self._jobs,
         )
 
     @override
     async def discover(self) -> BackendReport:
+        probe = self._network_probe_image is not None
         try:
             cluster = await self._probe()
         except (SandboxBackendError, SandboxCapabilityError) as error:
-            return _report(False, str(error))
-        return _report(True, cluster=cluster)
+            return _report(False, str(error), network_probe=probe, jobs=self._jobs)
+        return _report(True, cluster=cluster, network_probe=probe, jobs=self._jobs)
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+        network: _network.NetworkPlan | None = None
         if policy.network is not NetworkAccess.ENABLED:
-            raise SandboxCapabilityError(
-                "Kubernetes Pods always join the cluster network and Isolattice cannot "
-                "verify NetworkPolicy enforcement; set network=NetworkAccess.ENABLED "
-                "to accept that explicitly"
+            if self._network_probe_image is None:
+                raise SandboxCapabilityError(
+                    "Kubernetes Pods always join the cluster network; configure "
+                    "network_probe_image to enforce and verify an owned NetworkPolicy, or "
+                    "set network=NetworkAccess.ENABLED to accept that explicitly"
+                )
+            network = _network.NetworkPlan(
+                policy.network,
+                policy.egress_allowlist,
+                self._network_probe_image,
+                max(1, math.ceil(self._startup_timeout / 3)),
             )
         if not policy.read_only_root:
             raise SandboxCapabilityError("a writable container root is not implemented")
@@ -389,7 +544,7 @@ class KubernetesBackend(Backend):
                     f"required capability {capability.value} needs an explicit budget"
                 )
         cluster = await self._probe()
-        report = _report(True, cluster=cluster)
+        report = _report(True, cluster=cluster, network_probe=network is not None, jobs=self._jobs)
         for capability in policy.required_capabilities:
             evidence = report.capabilities[capability]
             if evidence.state is not CapabilityState.SUPPORTED:
@@ -398,16 +553,102 @@ class KubernetesBackend(Backend):
                     f"{evidence.detail}"
                 )
         grace = max(1, math.ceil(policy.termination.graceful_timeout))
-        return _KubernetesSession(cluster, limits, grace)
+        return _KubernetesSession(cluster, limits, grace, network)
+
+    @override
+    async def reconcile(
+        self, sandbox_id: str, policy: TerminationPolicy
+    ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconcilable_id(sandbox_id)
+        cluster = await self._probe()
+        grace = max(1, math.ceil(policy.graceful_timeout))
+        # Standalone Pods are always released as Pods, never through Job semantics.
+        sessions = {
+            "Job": _KubernetesSession(cluster, _Limits(), grace),
+            "Pod": _KubernetesSession(replace(cluster, jobs=False), _Limits(), grace),
+        }
+        reports: list[TerminationReport] = []
+        failures: list[BaseException] = []
+        jobs: set[str] = set()
+        # Jobs first, so their controller cannot replace a Pod while it is removed.
+        for kind in ("Job", "Pod") if cluster.jobs else ("Pod",):
+            stdout, _, _ = await _invoke(
+                cluster,
+                f"owned {kind} listing",
+                "get",
+                "jobs" if kind == "Job" else "pods",
+                f"--selector={_OWNER_LABEL}={sandbox_id}",
+                "--output=json",
+            )
+            items = json_object(stdout, _PRODUCT, f"owned {kind} listing").get("items")
+            if not isinstance(items, list):
+                raise SandboxBackendError(f"Kubernetes returned an invalid {kind} list")
+            for item in items:
+                try:
+                    metadata = mapping(
+                        mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, "metadata"
+                    )
+                    labels = mapping(metadata.get("labels"), _PRODUCT, f"{kind} labels")
+                    if kind == "Pod" and labels.get(_JOB_UID_LABEL) in jobs:
+                        continue  # Released, or reported failed, with its Job.
+                    uid, name = metadata.get("uid"), metadata.get("name")
+                    execution = labels.get(_EXECUTION_LABEL)
+                    if (
+                        not isinstance(uid, str)
+                        or _UID.fullmatch(uid) is None
+                        or not isinstance(execution, str)
+                        or name != f"isolattice-{execution}"
+                    ):
+                        raise SandboxBackendError(
+                            f"cannot prove ownership of an owner-labelled {kind}"
+                        )
+                    if kind == "Job":
+                        jobs.add(uid)
+                    boundary = Boundary(
+                        uid, f"isolattice-{execution}", sandbox_id, execution, start_requested=True
+                    )
+                    # Owned NetworkPolicies are released after the boundary, by UID and owner.
+                    sessions[kind]._network_requested.add(uid)
+                    reports.append(
+                        await sessions[kind].terminate(boundary, policy, asyncio.Event())
+                    )
+                except BaseException as error:
+                    failures.append(error)
+        raise_combined("Kubernetes reconciliation failed", *failures)
+        return tuple(reports)
 
 
 class _KubernetesSession(BackendSession):
     backend_name = "kubernetes"
 
-    def __init__(self, cluster: _Cluster, limits: _Limits, grace_seconds: int) -> None:
+    def __init__(
+        self,
+        cluster: _Cluster,
+        limits: _Limits,
+        grace_seconds: int,
+        network: _network.NetworkPlan | None = None,
+    ) -> None:
         self._cluster = cluster
         self._limits = limits
         self._grace_seconds = grace_seconds
+        self._network = network
+        self._network_requested: set[str] = set()
+        self._network_uids: dict[str, str] = {}
+        # Job mode: the controller-created Pod (name, UID) and labels of each Job UID.
+        self._pods: dict[str, tuple[str, str]] = {}
+        self._labels: dict[str, dict[str, str]] = {}
+
+    def _pod_ref(self, boundary: Boundary) -> tuple[str, str] | None:
+        """Return the Pod name and UID of ``boundary``, once known."""
+        if not self._cluster.jobs:
+            return boundary.name, boundary.boundary_id
+        return self._pods.get(boundary.boundary_id)
+
+    def _pod_name(self, boundary: Boundary) -> str:
+        reference = self._pod_ref(boundary)
+        if reference is None:
+            raise SandboxBackendError("the Kubernetes Job has no verified Pod")
+        return reference[0]
 
     def _deadline(self, request: ExecutionRequest) -> int | None:
         if request.timeout is None:
@@ -454,6 +695,12 @@ class _KubernetesSession(BackendSession):
             },
             "containers": [container],
         }
+        if self._cluster.service_account is not None:
+            spec["serviceAccountName"] = self._cluster.service_account
+        if self._cluster.node_selector:
+            spec["nodeSelector"] = dict(self._cluster.node_selector)
+        if self._network is not None:
+            spec["initContainers"] = [self._network.probe_container(_USER)]
         deadline = self._deadline(request)
         if deadline is not None:
             spec["activeDeadlineSeconds"] = deadline
@@ -465,15 +712,22 @@ class _KubernetesSession(BackendSession):
                 }
             ]
             container["volumeMounts"] = [{"name": _SCRATCH_VOLUME, "mountPath": "/tmp"}]
+        labels = {_OWNER_LABEL: sandbox_id, _EXECUTION_LABEL: execution_id}
+        metadata = {"name": name, "namespace": self._cluster.namespace, "labels": labels}
+        if not self._cluster.jobs:
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
         return {
-            "apiVersion": "v1",
-            "kind": "Pod",
-            "metadata": {
-                "name": name,
-                "namespace": self._cluster.namespace,
-                "labels": {_OWNER_LABEL: sandbox_id, _EXECUTION_LABEL: execution_id},
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": metadata,
+            "spec": {
+                # One attempt only: a retried or replacement Pod would run the
+                # workload again without its attached client.
+                "backoffLimit": 0,
+                "completions": 1,
+                "parallelism": 1,
+                "template": {"metadata": {"labels": dict(labels)}, "spec": spec},
             },
-            "spec": spec,
         }
 
     @override
@@ -488,24 +742,25 @@ class _KubernetesSession(BackendSession):
         if _DNS_LABEL.fullmatch(name) is None or _DNS_LABEL.fullmatch(sandbox_id) is None:
             raise SandboxBackendError("Isolattice identifiers are not valid Kubernetes names")
         manifest = json.dumps(self._manifest(request, name, sandbox_id, execution_id))
+        kind = "Job" if self._cluster.jobs else "Pod"
         try:
             stdout, _, _ = await _invoke(
                 self._cluster,
-                "Pod creation",
+                f"{kind} creation",
                 "create",
                 "--filename=-",
                 "--output=json",
                 stdin=manifest.encode(),
             )
             try:
-                pod = json_object(stdout, _PRODUCT, "Pod creation")
-                metadata = mapping(pod.get("metadata"), _PRODUCT, "Pod metadata")
+                pod = json_object(stdout, _PRODUCT, f"{kind} creation")
+                metadata = mapping(pod.get("metadata"), _PRODUCT, f"{kind} metadata")
                 uid = metadata.get("uid")
                 if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
-                    raise SandboxBackendError("Kubernetes did not return a Pod UID")
+                    raise SandboxBackendError(f"Kubernetes did not return a {kind} UID")
             except SandboxBackendError as error:
                 raise CommandError(
-                    "Kubernetes returned an invalid Pod", possibly_accepted=True
+                    f"Kubernetes returned an invalid {kind}", possibly_accepted=True
                 ) from error
         except BaseException as error:
             if isinstance(error, CommandError) and not error.possibly_accepted:
@@ -513,8 +768,134 @@ class _KubernetesSession(BackendSession):
             await self._reconcile_after(error, name, sandbox_id, execution_id, register)
         boundary = Boundary(uid, name, sandbox_id, execution_id)
         register(boundary)
+        if self._cluster.jobs:
+            self._validate_job(boundary, pod)
+            pod = await self._await_job_pod(boundary)
         self._validate(boundary, pod, request)
         return boundary
+
+    def _validate_job(self, boundary: Boundary, job: dict[str, object]) -> None:
+        """Require the admitted Job to run exactly one attempt of one owned Pod."""
+        metadata = mapping(job.get("metadata"), _PRODUCT, "Job metadata")
+        labels = mapping(metadata.get("labels"), _PRODUCT, "Job labels")
+        spec = mapping(job.get("spec"), _PRODUCT, "Job spec")
+        selector = mapping(spec.get("selector") or {}, _PRODUCT, "Job selector")
+        if (
+            metadata.get("name") != boundary.name
+            or metadata.get("namespace") != self._cluster.namespace
+            or labels.get(_OWNER_LABEL) != boundary.sandbox_id
+            or labels.get(_EXECUTION_LABEL) != boundary.execution_id
+        ):
+            raise SandboxCapabilityError("Kubernetes did not apply the owned Job identity")
+        if (
+            spec.get("backoffLimit") != 0
+            or spec.get("completions") != 1
+            or spec.get("parallelism") != 1
+            or spec.get("suspend") is True
+            or spec.get("manualSelector") is True
+            or spec.get("completionMode") not in (None, "NonIndexed")
+            or any(
+                spec.get(key) is not None
+                for key in (
+                    "podFailurePolicy",
+                    "backoffLimitPerIndex",
+                    "maxFailedIndexes",
+                    "successPolicy",
+                )
+            )
+            or selector.get("matchLabels") != {_JOB_UID_LABEL: boundary.boundary_id}
+            or selector.get("matchExpressions") not in (None, [])
+        ):
+            raise SandboxCapabilityError("Kubernetes did not apply the single-attempt Job controls")
+
+    async def _job_pods(self, boundary: Boundary) -> list[tuple[str, str, dict[str, object]]]:
+        """Return each Pod the Job controller created, after proving its ownership."""
+        stdout, _, _ = await _invoke(
+            self._cluster,
+            "Job Pod listing",
+            "get",
+            "pods",
+            f"--selector={_JOB_UID_LABEL}={boundary.boundary_id}",
+            "--output=json",
+        )
+        items = json_object(stdout, _PRODUCT, "Job Pod listing").get("items")
+        if not isinstance(items, list):
+            raise SandboxBackendError("Kubernetes returned an invalid Pod list")
+        pods: list[tuple[str, str, dict[str, object]]] = []
+        for item in items:
+            pod = mapping(item, _PRODUCT, "Pod")
+            metadata = mapping(pod.get("metadata"), _PRODUCT, "Pod metadata")
+            labels = mapping(metadata.get("labels"), _PRODUCT, "Pod labels")
+            owners = metadata.get("ownerReferences")
+            controllers = [
+                owner
+                for owner in (owners if isinstance(owners, list) else [])
+                if isinstance(owner, dict) and owner.get("controller") is True
+            ]
+            name, uid = metadata.get("name"), metadata.get("uid")
+            if (
+                not isinstance(name, str)
+                or _DNS_LABEL.fullmatch(name) is None
+                or not isinstance(uid, str)
+                or _UID.fullmatch(uid) is None
+                or metadata.get("namespace") != self._cluster.namespace
+                or labels.get(_OWNER_LABEL) != boundary.sandbox_id
+                or labels.get(_EXECUTION_LABEL) != boundary.execution_id
+                or len(controllers) != 1
+                or controllers[0].get("kind") != "Job"
+                or controllers[0].get("uid") != boundary.boundary_id
+            ):
+                raise SandboxBackendError("refusing to operate on a Job Pod without ownership")
+            pods.append((name, uid, pod))
+        return pods
+
+    async def _await_job_pod(self, boundary: Boundary) -> dict[str, object]:
+        """Wait for the controller's one Pod and record it as the boundary's Pod."""
+        try:
+            async with asyncio.timeout(self._cluster.startup_timeout):
+                while True:
+                    pods = await self._job_pods(boundary)
+                    if len(pods) > 1:
+                        raise SandboxCapabilityError("Kubernetes created several Pods for one Job")
+                    if pods:
+                        name, uid, pod = pods[0]
+                        self._pods[boundary.boundary_id] = (name, uid)
+                        return pod
+                    if await self._inspect_job(boundary) is None:
+                        raise SandboxExecutionError(
+                            "the Kubernetes Job disappeared before it created a Pod"
+                        )
+                    await asyncio.sleep(0.25)
+        except TimeoutError as error:
+            raise SandboxExecutionError(
+                "Kubernetes did not create the Job's Pod within the startup timeout"
+            ) from error
+
+    async def _inspect_job(self, boundary: Boundary) -> dict[str, object] | None:
+        """Return the owned Job, or ``None`` when no Job with its UID exists."""
+        stdout, _, _ = await _invoke(
+            self._cluster,
+            "Job inspection",
+            "get",
+            "job",
+            boundary.name,
+            "--ignore-not-found",
+            "--output=json",
+        )
+        if not stdout.strip():
+            return None
+        job = json_object(stdout, _PRODUCT, "Job inspection")
+        metadata = mapping(job.get("metadata"), _PRODUCT, "Job metadata")
+        if metadata.get("uid") != boundary.boundary_id:
+            return None
+        labels = mapping(metadata.get("labels"), _PRODUCT, "Job labels")
+        if (
+            metadata.get("namespace") != self._cluster.namespace
+            or labels.get(_OWNER_LABEL) != boundary.sandbox_id
+            or labels.get(_EXECUTION_LABEL) != boundary.execution_id
+        ):
+            raise SandboxBackendError("refusing to operate on a Job without ownership labels")
+        return job
 
     async def _reconcile_after(
         self,
@@ -560,41 +941,47 @@ class _KubernetesSession(BackendSession):
         raise unknown from error
 
     async def _reconcile(self, name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
+        kind = "Job" if self._cluster.jobs else "Pod"
         stdout, _, _ = await _invoke(
             self._cluster,
-            "Pod reconciliation",
+            f"{kind} reconciliation",
             "get",
-            "pods",
+            "jobs" if self._cluster.jobs else "pods",
             f"--selector={_EXECUTION_LABEL}={execution_id}",
             "--output=json",
         )
-        listing = json_object(stdout, _PRODUCT, "Pod reconciliation")
+        listing = json_object(stdout, _PRODUCT, f"{kind} reconciliation")
         items = listing.get("items")
         if not isinstance(items, list):
-            raise SandboxBackendError("Kubernetes returned an invalid Pod list")
+            raise SandboxBackendError(f"Kubernetes returned an invalid {kind} list")
         candidates: list[Boundary] = []
+        inspect = self._inspect_job if self._cluster.jobs else self._inspect
         for item in items:
-            metadata = mapping(mapping(item, _PRODUCT, "Pod").get("metadata"), _PRODUCT, "meta")
+            metadata = mapping(mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, "meta")
             uid = metadata.get("uid")
             if metadata.get("name") != name:
                 continue
             if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
-                raise SandboxBackendError("Kubernetes returned a Pod without a valid UID")
+                raise SandboxBackendError(f"Kubernetes returned a {kind} without a valid UID")
             candidate = Boundary(uid, name, sandbox_id, execution_id)
-            if await self._inspect(candidate) is not None:
+            if await inspect(candidate) is not None:
                 candidates.append(candidate)
         if len(candidates) > 1:
-            raise SandboxBackendError("Kubernetes reported several Pods for one owned name")
+            raise SandboxBackendError(f"Kubernetes reported several {kind}s for one owned name")
         return candidates[0] if candidates else None
 
     async def _inspect(self, boundary: Boundary) -> dict[str, object] | None:
         """Return the owned Pod, or ``None`` when no Pod with its UID exists."""
+        reference = self._pod_ref(boundary)
+        if reference is None:
+            return None
+        pod_name, pod_uid = reference
         stdout, _, _ = await _invoke(
             self._cluster,
             "Pod inspection",
             "get",
             "pod",
-            boundary.name,
+            pod_name,
             "--ignore-not-found",
             "--output=json",
         )
@@ -602,7 +989,7 @@ class _KubernetesSession(BackendSession):
             return None
         pod = json_object(stdout, _PRODUCT, "Pod inspection")
         metadata = mapping(pod.get("metadata"), _PRODUCT, "Pod metadata")
-        if metadata.get("uid") != boundary.boundary_id:
+        if metadata.get("uid") != pod_uid:
             return None
         labels = mapping(metadata.get("labels"), _PRODUCT, "Pod labels")
         if (
@@ -620,12 +1007,30 @@ class _KubernetesSession(BackendSession):
         metadata = mapping(pod.get("metadata"), _PRODUCT, "Pod metadata")
         labels = mapping(metadata.get("labels"), _PRODUCT, "Pod labels")
         if (
-            metadata.get("name") != boundary.name
+            metadata.get("name") != self._pod_name(boundary)
             or metadata.get("namespace") != self._cluster.namespace
             or labels.get(_OWNER_LABEL) != boundary.sandbox_id
             or labels.get(_EXECUTION_LABEL) != boundary.execution_id
         ):
             raise SandboxCapabilityError("Kubernetes did not apply the owned Pod identity")
+        allowed = {_OWNER_LABEL: boundary.sandbox_id, _EXECUTION_LABEL: boundary.execution_id}
+        if self._cluster.jobs:
+            # The Job controller adds exactly these identity labels to its Pods.
+            allowed |= {
+                _JOB_UID_LABEL: boundary.boundary_id,
+                _LEGACY_JOB_UID_LABEL: boundary.boundary_id,
+                _JOB_NAME_LABEL: boundary.name,
+                _LEGACY_JOB_NAME_LABEL: boundary.name,
+            }
+        if self._network is not None and any(
+            allowed.get(key) != value for key, value in labels.items()
+        ):
+            raise SandboxCapabilityError(
+                "Kubernetes changed Pod labels used to check additive NetworkPolicies"
+            )
+        self._labels[boundary.boundary_id] = {
+            key: value for key, value in labels.items() if isinstance(value, str)
+        }
         spec = mapping(pod.get("spec"), _PRODUCT, "Pod spec")
         context = mapping(spec.get("securityContext"), _PRODUCT, "Pod security context")
         seccomp = mapping(context.get("seccompProfile"), _PRODUCT, "Pod seccomp profile")
@@ -638,7 +1043,6 @@ class _KubernetesSession(BackendSession):
             or spec.get("runtimeClassName") is not None
             or spec.get("terminationGracePeriodSeconds") != self._grace_seconds
             or spec.get("activeDeadlineSeconds") != self._deadline(request)
-            or spec.get("initContainers") not in (None, [])
             or spec.get("ephemeralContainers") not in (None, [])
             or context.get("runAsNonRoot") is not True
             or context.get("runAsUser") != _USER
@@ -647,6 +1051,27 @@ class _KubernetesSession(BackendSession):
             or seccomp != {"type": "RuntimeDefault"}
         ):
             raise SandboxCapabilityError("Kubernetes did not apply the required Pod isolation")
+        accounts = (
+            (self._cluster.service_account,)
+            if self._cluster.service_account is not None
+            else (None, "default")
+        )
+        if spec.get("serviceAccountName") not in accounts:
+            raise SandboxCapabilityError("Kubernetes changed the Pod ServiceAccount")
+        if self._cluster.node_selector:
+            selector = mapping(spec.get("nodeSelector"), _PRODUCT, "Pod node selector")
+            if any(selector.get(key) != value for key, value in self._cluster.node_selector):
+                raise SandboxCapabilityError("Kubernetes dropped a configured node selector")
+        init_containers = spec.get("initContainers") or []
+        if self._network is None:
+            if init_containers != []:
+                raise SandboxCapabilityError("Kubernetes added an unexpected init container")
+        elif not isinstance(init_containers, list) or len(init_containers) != 1:
+            raise SandboxCapabilityError("Kubernetes changed the network probe init containers")
+        else:
+            self._network.validate_probe(
+                mapping(init_containers[0], _PRODUCT, "network probe container"), _USER
+            )
         expected_volumes: list[object] = []
         expected_mounts: list[object] = []
         if self._limits.scratch_bytes is not None:
@@ -737,6 +1162,123 @@ class _KubernetesSession(BackendSession):
                         "Kubernetes did not apply the requested resource limits"
                     )
 
+    async def _probe_state(self, boundary: Boundary) -> tuple[int | None, str]:
+        """Return the probe exit code (``None`` while running) and its output."""
+        pod = await self._inspect(boundary)
+        if pod is None:
+            raise SandboxExecutionError("Kubernetes Pod disappeared before the network probe")
+        status = mapping(pod.get("status") or {}, _PRODUCT, "Pod status")
+        statuses = status.get("initContainerStatuses")
+        exit_code: int | None = None
+        for item in statuses if isinstance(statuses, list) else []:
+            if isinstance(item, dict) and item.get("name") == _network.PROBE_CONTAINER:
+                state = mapping(item.get("state") or {}, _PRODUCT, "probe state")
+                if "terminated" in state:
+                    code = mapping(state["terminated"], _PRODUCT, "probe exit").get("exitCode")
+                    exit_code = code if type(code) is int else -1
+        stdout, _, returncode = await _invoke(
+            self._cluster,
+            "network probe output",
+            "logs",
+            self._pod_name(boundary),
+            f"--container={_network.PROBE_CONTAINER}",
+            accepted=(0, 1),
+        )
+        return exit_code, stdout.decode("utf-8", "replace") if returncode == 0 else ""
+
+    async def _enforce_network(self, boundary: Boundary, network: _network.NetworkPlan) -> None:
+        """Create the owned policy and wait until the probe observes it enforced."""
+        while True:
+            exit_code, output = await self._probe_state(boundary)
+            if _network.REACHABLE in output.split():
+                break
+            if exit_code is not None:
+                raise SandboxCapabilityError(
+                    "Kubernetes network probe could not reach the API service before the "
+                    "policy existed, so enforcement cannot be observed"
+                )
+            await asyncio.sleep(0.5)
+        labels = {_OWNER_LABEL: boundary.sandbox_id, _EXECUTION_LABEL: boundary.execution_id}
+        selector = {_EXECUTION_LABEL: boundary.execution_id}
+        owner_kind, owner_api_version = ("Job", "batch/v1") if self._cluster.jobs else ("Pod", "v1")
+        manifest = network.policy(
+            name=boundary.name,
+            namespace=self._cluster.namespace,
+            labels=labels,
+            selector=selector,
+            owner_uid=boundary.boundary_id,
+            owner_kind=owner_kind,
+            owner_api_version=owner_api_version,
+        )
+        self._network_requested.add(boundary.boundary_id)
+        stdout, _, _ = await _invoke(
+            self._cluster,
+            "NetworkPolicy creation",
+            "create",
+            "--filename=-",
+            "--output=json",
+            stdin=json.dumps(manifest).encode(),
+        )
+        created = json_object(stdout, _PRODUCT, "NetworkPolicy creation")
+        metadata = mapping(created.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
+        policy_uid = metadata.get("uid")
+        if isinstance(policy_uid, str) and policy_uid:
+            self._network_uids[boundary.boundary_id] = policy_uid
+        owners = metadata.get("ownerReferences")
+        if (
+            not isinstance(policy_uid, str)
+            or metadata.get("name") != boundary.name
+            or metadata.get("namespace") != self._cluster.namespace
+            or owners
+            != [
+                {
+                    "apiVersion": owner_api_version,
+                    "kind": owner_kind,
+                    "name": boundary.name,
+                    "uid": boundary.boundary_id,
+                }
+            ]
+        ):
+            raise SandboxCapabilityError(
+                f"Kubernetes did not bind the NetworkPolicy to the {owner_kind}"
+            )
+        network.validate_policy(created, selector)
+        labels = self._labels.get(boundary.boundary_id, labels)
+        await self._reject_additive_policies(policy_uid, labels)
+        while True:
+            exit_code, output = await self._probe_state(boundary)
+            if exit_code is not None:
+                break
+            await asyncio.sleep(0.5)
+        if exit_code != 0 or _network.ENFORCED not in output.split():
+            raise SandboxCapabilityError(
+                "Kubernetes network probe did not observe the owned NetworkPolicy enforced"
+            )
+        await self._reject_additive_policies(policy_uid, labels)
+
+    async def _reject_additive_policies(self, policy_uid: str, labels: dict[str, str]) -> None:
+        stdout, _, _ = await _invoke(
+            self._cluster, "NetworkPolicy listing", "get", "networkpolicies", "--output=json"
+        )
+        items = json_object(stdout, _PRODUCT, "NetworkPolicy listing").get("items")
+        if not isinstance(items, list):
+            raise SandboxBackendError("Kubernetes returned an invalid NetworkPolicy list")
+        found = False
+        for item in items:
+            policy = mapping(item, _PRODUCT, "NetworkPolicy")
+            metadata = mapping(policy.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
+            if metadata.get("uid") == policy_uid:
+                found = True
+                continue
+            spec = mapping(policy.get("spec") or {}, _PRODUCT, "NetworkPolicy spec")
+            if _network.selector_matches(spec.get("podSelector"), labels):
+                raise SandboxCapabilityError(
+                    f"NetworkPolicy {metadata.get('name')!r} also selects the sandbox Pod; "
+                    "allow rules are additive, so the namespace must be dedicated"
+                )
+        if not found:
+            raise SandboxCapabilityError("the owned NetworkPolicy disappeared before exec")
+
     @override
     async def start_boundary(
         self, boundary: Boundary, request: ExecutionRequest
@@ -747,6 +1289,8 @@ class _KubernetesSession(BackendSession):
             async with asyncio.timeout(
                 self._cluster.startup_timeout + self._cluster.command_timeout
             ):
+                if self._network is not None:
+                    await self._enforce_network(boundary, self._network)
                 observation = await driver.observe()
                 while observation.state is BoundaryState.CREATED:
                     await asyncio.sleep(0.25)
@@ -781,7 +1325,7 @@ class _KubernetesSession(BackendSession):
             process = await self._cluster.runner.spawn(
                 self._cluster.command(
                     "attach",
-                    boundary.name,
+                    self._pod_name(boundary),
                     f"--container={_CONTAINER}",
                     "--stdin",
                     "--quiet",
@@ -877,9 +1421,88 @@ class _KubernetesSession(BackendSession):
         policy: TerminationPolicy,
         force_requested: asyncio.Event,
     ) -> TerminationReport:
-        return await terminate_boundary(
+        report = await terminate_boundary(
             _KubernetesDriver(self._cluster, self, boundary), policy, force_requested
         )
+        try:
+            await self._release_network(boundary)
+        except (SandboxBackendError, TimeoutError) as error:
+            raise TerminationVerificationError(
+                "Pod is gone but NetworkPolicy release could not be verified",
+                TerminationReport(
+                    boundary_id=boundary.boundary_id,
+                    attempts=report.attempts,
+                    observations=report.observations,
+                    state="unknown",
+                    resources_released=False,
+                ),
+            ) from error
+        return report
+
+    async def _release_network(self, boundary: Boundary) -> None:
+        """Release policies only after the Pod is confirmed gone, never over live work."""
+        if boundary.boundary_id not in self._network_requested:
+            return
+        async with asyncio.timeout(self._cluster.command_timeout):
+            while True:
+                stdout, _, _ = await _invoke(
+                    self._cluster,
+                    "NetworkPolicy reconciliation",
+                    "get",
+                    "networkpolicy",
+                    boundary.name,
+                    "--ignore-not-found",
+                    "--output=json",
+                )
+                if not stdout.strip():
+                    break
+                policy = json_object(stdout, _PRODUCT, "NetworkPolicy reconciliation")
+                metadata = mapping(policy.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
+                uid = metadata.get("uid")
+                if not isinstance(uid, str) or not uid:
+                    raise SandboxBackendError("Kubernetes returned a NetworkPolicy without a UID")
+                known = self._network_uids.get(boundary.boundary_id)
+                if known is not None and uid != known:
+                    break  # The original policy is gone; never delete its replacement.
+                if known is None:
+                    labels = mapping(metadata.get("labels"), _PRODUCT, "NetworkPolicy labels")
+                    owners = metadata.get("ownerReferences")
+                    if (
+                        labels.get(_OWNER_LABEL) != boundary.sandbox_id
+                        or labels.get(_EXECUTION_LABEL) != boundary.execution_id
+                        or not isinstance(owners, list)
+                        or len(owners) != 1
+                        or mapping(owners[0], _PRODUCT, "owner").get("uid") != boundary.boundary_id
+                    ):
+                        raise SandboxBackendError(
+                            "cannot reconcile ownership of an uncertain NetworkPolicy creation"
+                        )
+                    self._network_uids[boundary.boundary_id] = uid
+                options = {
+                    "apiVersion": "v1",
+                    "kind": "DeleteOptions",
+                    "preconditions": {"uid": uid},
+                }
+                path = (
+                    f"/apis/networking.k8s.io/v1/namespaces/{self._cluster.namespace}"
+                    f"/networkpolicies/{boundary.name}"
+                )
+                _, stderr, returncode = await _invoke(
+                    self._cluster,
+                    "NetworkPolicy deletion",
+                    "delete",
+                    f"--raw={path}",
+                    "--filename=-",
+                    stdin=json.dumps(options).encode(),
+                    accepted=(0, 1),
+                )
+                if returncode != 0 and _status_error(stderr) is None:
+                    raise SandboxBackendError(
+                        "Kubernetes rejected the UID-preconditioned NetworkPolicy deletion"
+                    )
+                await asyncio.sleep(0.25)
+        self._network_requested.discard(boundary.boundary_id)
+        self._network_uids.pop(boundary.boundary_id, None)
 
 
 class _KubernetesDriver(TerminationDriver):
@@ -895,9 +1518,20 @@ class _KubernetesDriver(TerminationDriver):
 
     @override
     async def observe(self) -> Observation:
-        pod = await self._session._inspect(self._boundary)
-        if pod is None:
-            return Observation(BoundaryState.ABSENT)
+        if self._cluster.jobs:
+            pods = await self._session._job_pods(self._boundary)
+            if len(pods) > 1:
+                return Observation(BoundaryState.UNKNOWN, detail="several Pods for one Job")
+            if not pods:
+                if await self._session._inspect_job(self._boundary) is None:
+                    return Observation(BoundaryState.ABSENT)
+                # The Job exists without a Pod: none started yet, or it was released.
+                return Observation(BoundaryState.CREATED)
+            pod = pods[0][2]
+        else:
+            pod = await self._session._inspect(self._boundary)
+            if pod is None:
+                return Observation(BoundaryState.ABSENT)
         status = mapping(pod.get("status") or {}, _PRODUCT, "Pod status")
         statuses = status.get("containerStatuses")
         if not isinstance(statuses, list):
@@ -922,27 +1556,57 @@ class _KubernetesDriver(TerminationDriver):
         return Observation(BoundaryState.UNKNOWN, detail="Kubernetes returned an uncertain state")
 
     async def _delete(self, grace_seconds: int | None) -> None:
+        namespace = self._cluster.namespace
+        if not self._cluster.jobs:
+            await self._delete_object(
+                "Pod",
+                f"/api/v1/namespaces/{namespace}/pods/{self._boundary.name}",
+                self.boundary_id,
+                grace_seconds,
+                "Background",
+            )
+            return
+        # The Job goes first, so its controller cannot create a replacement Pod;
+        # each owned Pod is then deleted directly with the requested grace period.
+        await self._delete_object(
+            "Job",
+            f"/apis/batch/v1/namespaces/{namespace}/jobs/{self._boundary.name}",
+            self.boundary_id,
+            grace_seconds,
+            "Foreground",
+        )
+        for name, uid, _ in await self._session._job_pods(self._boundary):
+            await self._delete_object(
+                "Pod",
+                f"/api/v1/namespaces/{namespace}/pods/{name}",
+                uid,
+                grace_seconds,
+                "Background",
+            )
+
+    async def _delete_object(
+        self, kind: str, path: str, uid: str, grace_seconds: int | None, propagation: str
+    ) -> None:
         options: dict[str, object] = {
             "apiVersion": "v1",
             "kind": "DeleteOptions",
-            "preconditions": {"uid": self.boundary_id},
-            "propagationPolicy": "Background",
+            "preconditions": {"uid": uid},
+            "propagationPolicy": propagation,
         }
         if grace_seconds is not None:
             options["gracePeriodSeconds"] = grace_seconds
-        path = f"/api/v1/namespaces/{self._cluster.namespace}/pods/{self._boundary.name}"
         _, stderr, returncode = await _invoke(
             self._cluster,
-            "Pod deletion",
+            f"{kind} deletion",
             "delete",
             f"--raw={path}",
             "--filename=-",
             stdin=json.dumps(options).encode(),
             accepted=(0, 1),
         )
-        # NotFound or a UID-precondition conflict both mean this Pod no longer exists.
+        # NotFound or a UID-precondition conflict both mean this object no longer exists.
         if returncode != 0 and _status_error(stderr) is None:
-            raise SandboxBackendError("Kubernetes rejected the UID-preconditioned Pod deletion")
+            raise SandboxBackendError(f"Kubernetes rejected the UID-preconditioned {kind} deletion")
 
     @override
     async def signal(self, *, force: bool) -> None:
@@ -962,4 +1626,8 @@ class _KubernetesDriver(TerminationDriver):
 
     @override
     async def exists(self) -> bool:
+        if self._cluster.jobs:
+            return bool(await self._session._job_pods(self._boundary)) or (
+                await self._session._inspect_job(self._boundary) is not None
+            )
         return await self._session._inspect(self._boundary) is not None

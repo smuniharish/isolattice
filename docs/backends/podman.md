@@ -216,6 +216,7 @@ See [checkpoints](../guides/checkpoints.md).
 | `DISK_LIMIT` | SUPPORTED | Size-capped `/tmp` only; cannot be required with a workspace or writable root |
 | `INSTANCE_LIMITS` | SUPPORTED on rootful | Pod `memory.max` and `cpu.max`; UNSUPPORTED rootless |
 | `CHECKPOINTS` | LIMITED on rootful | CRIU, enabled only when required; UNSUPPORTED rootless |
+| `PAUSE` | SUPPORTED on cgroup v2 or rootful | `podman pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
 
 `NETWORK_ISOLATION` is LIMITED, so requiring it fails closed. Policies must use
 `network=NetworkAccess.NONE`.

@@ -58,6 +58,7 @@ See the [backends API](../api/backends.md).
 | `executable` | `None` | Path of `kubectl`; `None` searches `PATH` |
 | `command_timeout` | `15.0` | Seconds per `kubectl` call |
 | `startup_timeout` | `60.0` | Seconds a Pod may take to start running |
+| `network_probe_image` | `None` | Node-local `/bin/sh` and `nc` image for verified NetworkPolicy startup |
 | `runner` | `None` | `CommandRunner`; `None` uses `SubprocessRunner` |
 
 ### LinuxNamespaceBackend
@@ -69,6 +70,15 @@ See the [backends API](../api/backends.md).
 | `state_directory` | `None` | Absolute parent of per-instance state directories |
 | `startup_timeout` | `15.0` | Seconds for the namespace helper to start |
 | `helper_interpreter` | `None` | Absolute Python path for the helper; `None` uses the running interpreter |
+
+### MacOSSeatbeltBackend
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `read_only_paths` | `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, `/private/etc`, `/private/var/db/dyld`, `/private/var/select` | Host paths workloads may read and execute; absolute, not `/` |
+| `state_directory` | `None` | Absolute parent of per-instance state directories; must not overlap a read-only path |
+| `startup_timeout` | `15.0` | Seconds for the launcher to apply the profile |
+| `helper_interpreter` | `None` | Python for the launcher; `None` uses the running interpreter |
 
 ### WindowsJobBackend
 
@@ -95,8 +105,8 @@ See the [storage API](../api/storage.md) and [events API](../api/events.md).
 
 | Constructor | Arguments |
 | --- | --- |
-| `LocalArtifactStore(root)` | `root`: existing directory |
-| `S3ArtifactStore(*, bucket, prefix="", endpoint_url=None, region_name=None, credentials=None, part_size=8 MiB, client_options=None)` | Requires `isolattice[s3]`; see [S3 client options](../guides/custom-integrations.md#s3-client-options) |
+| `LocalArtifactStore(root, *, cleanup_timeout=30.0)` | `root`: trusted existing directory; timeout bounds cancellation cleanup |
+| `S3ArtifactStore(*, bucket, prefix="", endpoint_url=None, region_name=None, credentials=None, part_size=8 MiB, client_options=None, cleanup_timeout=30.0)` | Requires `isolattice[s3]`; see [S3 client options](../guides/custom-integrations.md#s3-client-options) |
 | `S3Credentials(access_key_id, secret_access_key, session_token=None)` | Secret and token are hidden from `repr` |
 | `LoggingEventSink(logger=None)` | `None` uses the `isolattice` logger |
 

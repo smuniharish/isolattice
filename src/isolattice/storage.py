@@ -7,24 +7,31 @@ SHA-256 after each fetch, so a store keeps bytes but never vouches for integrity
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import override
+from typing import TYPE_CHECKING, override
 
+from ._async import raise_combined, raise_with_cleanup, wait_until
 from .errors import SandboxArtifactError
 from .models import (
     MANIFEST_SUFFIX,
     MAX_MANIFEST_BYTES,
     ArtifactManifest,
+    _positive_number,
     validate_artifact_key,
 )
 
-__all__ = ["ArtifactStore", "LocalArtifactStore"]
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+__all__ = ["ArtifactSigner", "ArtifactStore", "ArtifactVerifier", "LocalArtifactStore"]
 
 _COPY_SIZE = 1024 * 1024
 _BINARY = getattr(os, "O_BINARY", 0)
+_LOGGER = logging.getLogger(__name__)
 
 
 class ArtifactStore(ABC):
@@ -79,6 +86,42 @@ class ArtifactStore(ABC):
         """
 
 
+class ArtifactSigner(ABC):
+    """Asynchronously sign canonical artifact manifest payloads."""
+
+    @property
+    @abstractmethod
+    def algorithm(self) -> str:
+        """The stable algorithm identifier written into each signature."""
+
+    @property
+    @abstractmethod
+    def key_id(self) -> str:
+        """The caller-assigned identifier of the signing key."""
+
+    @abstractmethod
+    async def sign(self, payload: bytes) -> bytes:
+        """Sign the canonical manifest payload without mutating it."""
+
+
+class ArtifactVerifier(ABC):
+    """Verify artifact signatures using caller-configured trusted key material."""
+
+    @property
+    @abstractmethod
+    def algorithm(self) -> str:
+        """The stable algorithm identifier this verifier accepts."""
+
+    @property
+    @abstractmethod
+    def key_id(self) -> str:
+        """The caller-assigned identifier of the trusted verification key."""
+
+    @abstractmethod
+    async def verify(self, payload: bytes, signature: bytes) -> bool:
+        """Return whether ``signature`` authenticates the canonical payload."""
+
+
 def _write_exclusive(path: Path, data: bytes) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
     with os.fdopen(descriptor, "wb") as file:
@@ -89,15 +132,16 @@ def _write_exclusive(path: Path, data: bytes) -> None:
 
 def _copy_exclusive(source: Path, destination: Path, limit: int | None) -> None:
     copied = 0
-    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
-    with source.open("rb") as reader, os.fdopen(descriptor, "wb") as writer:
-        while block := reader.read(_COPY_SIZE):
-            copied += len(block)
-            if limit is not None and copied > limit:
-                raise SandboxArtifactError("stored artifact exceeds its size limit")
-            writer.write(block)
-        writer.flush()
-        os.fsync(writer.fileno())
+    with source.open("rb") as reader:
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
+        with os.fdopen(descriptor, "wb") as writer:
+            while block := reader.read(_COPY_SIZE):
+                copied += len(block)
+                if limit is not None and copied > limit:
+                    raise SandboxArtifactError("stored artifact exceeds its size limit")
+                writer.write(block)
+            writer.flush()
+            os.fsync(writer.fileno())
 
 
 class LocalArtifactStore(ArtifactStore):
@@ -108,15 +152,23 @@ class LocalArtifactStore(ArtifactStore):
     a concurrent publisher of the same key fails instead of replacing it.
     """
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(self, root: str | os.PathLike[str], *, cleanup_timeout: float = 30.0) -> None:
         """Use ``root``, which must be an existing directory when artifacts are stored.
 
+        Args:
+            root: Existing directory owned by trusted principals.
+            cleanup_timeout: Seconds to wait for cancelled filesystem I/O to settle.
+
         Raises:
-            TypeError: If ``root`` is not a path.
+            TypeError: If ``root`` is not a path or ``cleanup_timeout`` is not a number.
+            ValueError: If ``cleanup_timeout`` is not finite and positive.
         """
         if not isinstance(root, (str, os.PathLike)):
             raise TypeError("root must be a path")
+        _positive_number(cleanup_timeout, "cleanup_timeout")
         self._root = Path(root).resolve()
+        self._cleanup_timeout = float(cleanup_timeout)
+        self._operations: set[asyncio.Task[object]] = set()
 
     @property
     def root(self) -> Path:
@@ -133,13 +185,14 @@ class LocalArtifactStore(ArtifactStore):
             raise SandboxArtifactError(f"artifact store root {self._root} is not a directory")
 
     def _contained(self, path: Path) -> None:
-        # A symbolic link inside the store must not redirect an artifact elsewhere.
+        # Reject pre-existing links outside the root; store directories must be trusted.
         if not path.resolve().is_relative_to(self._root):
             raise SandboxArtifactError(f"artifact path {path} leaves the store root")
 
     def _publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
         self._require_root()
         final, record = self._paths(key)
+        self._contained(final.parent)
         try:
             final.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -150,30 +203,50 @@ class LocalArtifactStore(ArtifactStore):
         token = uuid.uuid4().hex
         staged = final.with_name(f".{final.name}.{token}.partial")
         staged_record = final.with_name(f".{final.name}.{token}.manifest.partial")
+        archive_linked = False
+        published = False
+        failure: BaseException | None = None
+        cleanup_errors: list[BaseException] = []
         try:
             _write_exclusive(staged_record, manifest.to_json())
-            try:
-                os.link(archive, staged)
-            except OSError:
-                _copy_exclusive(archive, staged, None)
+            _copy_exclusive(archive, staged, None)
             # Linking refuses to replace a concurrently published key, unlike rename;
             # the manifest is linked last so it only ever names a complete archive.
-            try:
-                os.link(staged, final)
-            except FileExistsError as error:
-                raise SandboxArtifactError(f"artifact {key!r} already exists") from error
-            try:
-                os.link(staged_record, record)
-            except BaseException as error:
-                final.unlink(missing_ok=True)
-                if isinstance(error, FileExistsError):
-                    raise SandboxArtifactError(f"artifact {key!r} already exists") from error
-                raise
-        except OSError as error:
-            raise SandboxArtifactError(f"could not store artifact {key!r}") from error
+            os.link(staged, final)
+            archive_linked = True
+            os.link(staged_record, record)
+            published = True
+        except BaseException as error:
+            if isinstance(error, FileExistsError):
+                failure = SandboxArtifactError(f"artifact {key!r} already exists")
+                failure.__cause__ = error
+            elif isinstance(error, OSError):
+                failure = SandboxArtifactError(f"could not store artifact {key!r}")
+                failure.__cause__ = error
+            else:
+                failure = error
+            if archive_linked and not published:
+                try:
+                    final.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    rollback = SandboxArtifactError(f"could not roll back artifact {key!r}")
+                    rollback.__cause__ = cleanup_error
+                    cleanup_errors.append(rollback)
         finally:
-            staged.unlink(missing_ok=True)
-            staged_record.unlink(missing_ok=True)
+            for path in (staged, staged_record):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    if published:
+                        message = f"artifact {key!r} was published but staging cleanup failed"
+                    else:
+                        message = f"could not clean staging for artifact {key!r}"
+                    cleanup = SandboxArtifactError(message)
+                    cleanup.__cause__ = cleanup_error
+                    cleanup_errors.append(cleanup)
+        if failure is not None:
+            raise_with_cleanup("artifact publication and cleanup failed", failure, *cleanup_errors)
+        raise_combined("artifact staging cleanup failed", *cleanup_errors)
 
     def _fetch(self, key: str, destination: Path, max_bytes: int) -> ArtifactManifest:
         final, record = self._paths(key)
@@ -199,31 +272,119 @@ class LocalArtifactStore(ArtifactStore):
 
     def _delete(self, key: str) -> bool:
         final, record = self._paths(key)
-        existed = record.is_file()
+        self._contained(final)
+        self._contained(record)
+        claim = record.with_name(f".{record.name}.{uuid.uuid4().hex}.deleting")
         try:
-            record.unlink(missing_ok=True)
-            final.unlink(missing_ok=True)
+            descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
+            os.close(descriptor)
+        except FileNotFoundError:
+            return False
         except OSError as error:
             raise SandboxArtifactError(f"could not delete artifact {key!r}") from error
-        return existed
+        try:
+            record.replace(claim)
+        except OSError as error:
+            cleanup_error: BaseException | None = None
+            try:
+                claim.unlink(missing_ok=True)
+            except OSError as cleanup:
+                cleanup_error = SandboxArtifactError(f"could not clean deletion claim for {key!r}")
+                cleanup_error.__cause__ = cleanup
+            if isinstance(error, FileNotFoundError) and cleanup_error is None:
+                return False
+            failure = SandboxArtifactError(f"could not claim artifact {key!r} for deletion")
+            failure.__cause__ = error
+            raise_with_cleanup("artifact deletion and cleanup failed", failure, cleanup_error)
+        try:
+            final.unlink(missing_ok=True)
+        except OSError as error:
+            failure = SandboxArtifactError(f"could not delete artifact {key!r}")
+            failure.__cause__ = error
+            try:
+                os.link(claim, record)
+            except OSError as restore:
+                recovery = SandboxArtifactError(
+                    f"could not restore the manifest for {key!r}; claim retained at {claim}"
+                )
+                recovery.__cause__ = restore
+                raise_with_cleanup("artifact deletion and recovery failed", failure, recovery)
+            try:
+                claim.unlink()
+            except OSError as cleanup:
+                cleanup_error = SandboxArtifactError(f"could not clean deletion claim for {key!r}")
+                cleanup_error.__cause__ = cleanup
+                raise_with_cleanup("artifact deletion and cleanup failed", failure, cleanup_error)
+            raise failure from error
+        try:
+            claim.unlink()
+        except OSError as error:
+            raise SandboxArtifactError(
+                f"artifact {key!r} was deleted but its deletion claim could not be removed"
+            ) from error
+        return True
+
+    def _exists(self, key: str) -> bool:
+        _, record = self._paths(key)
+        self._contained(record)
+        return record.is_file()
+
+    def _late_operation_done(self, task: asyncio.Task[object]) -> None:
+        self._operations.discard(task)
+        try:
+            task.result()
+        except BaseException as error:
+            _LOGGER.error("Late local artifact operation failed: %s", type(error).__name__)
+        else:
+            _LOGGER.warning("Local artifact operation completed after its cancellation deadline")
+
+    async def _run[T](self, operation: str, callback: Callable[[], T]) -> T:
+        task = asyncio.create_task(asyncio.to_thread(callback))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError as cancelled:
+            self._operations.add(task)
+            deadline = asyncio.get_running_loop().time() + self._cleanup_timeout
+            interrupted = await wait_until(task, deadline)
+            if not task.done():
+                task.add_done_callback(self._late_operation_done)
+                unknown = SandboxArtifactError(
+                    f"local artifact {operation} outcome is unknown after cancellation"
+                )
+                raise_with_cleanup(
+                    "local artifact operation outcome is unknown", cancelled, unknown, interrupted
+                )
+            self._operations.discard(task)
+            try:
+                task.result()
+            except BaseException as failure:
+                raise_with_cleanup(
+                    "local artifact operation and cancellation failed",
+                    cancelled,
+                    failure,
+                    interrupted,
+                )
+            cancelled.add_note(
+                f"local artifact {operation} completed after cancellation; its side effects remain"
+            )
+            raise_with_cleanup("local artifact operation was cancelled", cancelled, interrupted)
 
     @override
     async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
-        """Link or copy ``archive`` below the root, then publish its manifest."""
-        await asyncio.to_thread(self._publish, key, archive, manifest)
+        """Copy ``archive`` below the root, then publish its manifest."""
+        await self._run("publication", lambda: self._publish(key, archive, manifest))
 
     @override
     async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
         """Copy the stored archive to ``destination`` without exceeding ``max_bytes``."""
-        return await asyncio.to_thread(self._fetch, key, destination, max_bytes)
+        return await self._run("fetch", lambda: self._fetch(key, destination, max_bytes))
 
     @override
     async def exists(self, key: str) -> bool:
         """Report whether the manifest, and therefore the archive, is published."""
-        _, record = self._paths(key)
-        return await asyncio.to_thread(record.is_file)
+        return await self._run("exists check", lambda: self._exists(key))
 
     @override
     async def delete(self, key: str) -> bool:
         """Remove the manifest first so a concurrent fetch never sees a lone archive."""
-        return await asyncio.to_thread(self._delete, key)
+        return await self._run("deletion", lambda: self._delete(key))

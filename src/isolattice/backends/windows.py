@@ -515,6 +515,10 @@ def _report(
         Capability.NETWORK_ISOLATION: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "Job Objects cannot disable or restrict networking"
         ),
+        Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "Job Objects cannot filter network destinations",
+        ),
         Capability.PROCESS_ISOLATION: process,
         Capability.VERIFIED_TERMINATION: CapabilityEvidence(
             state(CapabilityState.LIMITED),
@@ -554,6 +558,10 @@ def _report(
         ),
         Capability.WORKSPACE: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "persistent instance workspaces are not implemented"
+        ),
+        Capability.PAUSE: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "Job Objects have no documented operation that freezes every job process",
         ),
     }
     identity = (

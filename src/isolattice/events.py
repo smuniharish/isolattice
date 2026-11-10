@@ -28,6 +28,8 @@ class EventKind(StrEnum):
     LATE_CLEANUP_FAILED = "late-cleanup.failed"
     ARTIFACT_PUBLISHED = "artifact.published"
     ARTIFACT_RESTORED = "artifact.restored"
+    EXECUTION_PAUSED = "execution.paused"
+    EXECUTION_RESUMED = "execution.resumed"
 
 
 _WARNINGS = frozenset(

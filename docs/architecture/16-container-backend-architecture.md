@@ -54,8 +54,12 @@ no service account token, no service links, `runAsNonRoot`, a read-only root, al
 capabilities dropped and the `RuntimeDefault` seccomp profile. The backend verifies
 the admitted Pod and its kernel-visible limits before executing the workload.
 Termination uses UID-preconditioned deletion and waits until the API server reports
-the Pod gone. Kubernetes does not isolate the network by itself, so the policy must
-state `network=ENABLED`; apply a `NetworkPolicy` in the namespace. It rejects
+the Pod gone. Without `network_probe_image`, policy must state `network=ENABLED`.
+With it, an owned NetworkPolicy denies ingress and restricts egress to nothing
+or explicit CIDR/protocol/port rules. An init-container probe verifies canary
+reachability before policy creation and denial afterwards before releasing the
+workload; matching foreign policies are rejected because allows are additive.
+The namespace, CNI and cluster-scoped policies are trusted. It rejects
 writable roots, workspaces and instance budgets. Live tests run on a kind cluster.
 
 ## Trust

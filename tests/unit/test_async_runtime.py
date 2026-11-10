@@ -251,7 +251,7 @@ def test_timeout_terminates_before_propagating() -> None:
 
 
 @pytest.mark.parametrize("stage", ["create", "start"])
-def test_timeout_interrupts_inflight_backend_operation_before_cleanup(stage: str) -> None:
+def test_startup_timeout_interrupts_inflight_backend_operation_before_cleanup(stage: str) -> None:
     async def check() -> None:
         session = FakeSession()
         gate = asyncio.Event()
@@ -259,24 +259,46 @@ def test_timeout_interrupts_inflight_backend_operation_before_cleanup(stage: str
             session.create_gate = gate
         else:
             session.start_gate = gate
+        policy = SandboxPolicy(startup_timeout=0.05, execution_timeout=30)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=SandboxPolicy(execution_timeout=0.05)) as instance,
+            await sandbox.create(policy=policy) as instance,
         ):
             handle = await instance.start(request("import time; time.sleep(30)"))
             await (session.registered if stage == "create" else session.launching).wait()
             try:
                 done, _ = await asyncio.wait((handle._task,), timeout=1)
-                assert done, "execution timeout did not interrupt pending startup"
+                assert done, "startup timeout did not interrupt pending startup"
             finally:
                 gate.set()
-            with pytest.raises(SandboxTimeoutError) as raised:
+            with pytest.raises(SandboxTimeoutError, match="startup deadline") as raised:
                 await handle.wait()
             assert raised.value.report is not None
             assert raised.value.report.resources_released
             assert session.terminations == 1
             await asyncio.sleep(0)
             assert session.processes == {}
+
+    asyncio.run(check())
+
+
+def test_execution_timeout_starts_after_slow_startup() -> None:
+    async def check() -> None:
+        session = FakeSession()
+        session.start_gate = asyncio.Event()
+        policy = SandboxPolicy(startup_timeout=30, execution_timeout=1)
+        async with (
+            Sandbox(backend=FakeBackend(session)) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            handle = await instance.start(request("print('started')"))
+            await session.launching.wait()
+            # Startup slower than the execution timeout must not consume the workload budget.
+            await asyncio.sleep(1.5)
+            session.start_gate.set()
+            result = await handle.wait()
+        assert result.exit_code == 0
+        assert result.stdout.strip() == b"started"
 
     asyncio.run(check())
 

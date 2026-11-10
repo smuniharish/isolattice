@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import ipaddress
 import json
 import math
 import re
@@ -23,6 +26,9 @@ MANIFEST_SUFFIX = ".manifest.json"
 _MANIFEST_FIELDS = frozenset(
     {"kind", "backend", "format", "archive", "sha256", "size", "created_at"}
 )
+_SIGNATURE_FIELDS = frozenset({"algorithm", "key_id", "value"})
+_MAX_SIGNATURE_BYTES = 16 * 1024
+_SIGNATURE_ALGORITHM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 
 
 def validate_artifact_key(key: object) -> str:
@@ -87,6 +93,7 @@ class Capability(StrEnum):
 
     FILESYSTEM_ISOLATION = "filesystem_isolation"
     NETWORK_ISOLATION = "network_isolation"
+    NETWORK_ALLOWLIST = "network_allowlist"
     PROCESS_ISOLATION = "process_isolation"
     VERIFIED_TERMINATION = "verified_termination"
     ENVIRONMENT_ISOLATION = "environment_isolation"
@@ -99,6 +106,7 @@ class Capability(StrEnum):
     INSTANCE_LIMITS = "instance_limits"
     DISK_LIMIT = "disk_limit"
     WORKSPACE = "workspace"
+    PAUSE = "pause"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,11 +132,58 @@ class BackendReport:
 
 
 class NetworkAccess(StrEnum):
-    """The network access a sandbox policy requests."""
+    """The network access a sandbox policy requests.
+
+    ``ALLOWLIST`` permits egress only to the ``SandboxPolicy.egress_allowlist``
+    destinations and denies all ingress; backends that cannot verify that
+    enforcement reject it.
+    """
 
     NONE = "none"
     ENABLED = "enabled"
     ALLOWLIST = "allowlist"
+
+
+class TransportProtocol(StrEnum):
+    """The transport protocol of an egress allowlist rule."""
+
+    TCP = "TCP"
+    UDP = "UDP"
+    SCTP = "SCTP"
+
+
+@dataclass(frozen=True, slots=True)
+class EgressRule:
+    """One permitted egress destination: an IP network and optional ports.
+
+    Destinations are literal IP networks in CIDR form; host names are not
+    resolved because a name can map to different addresses at enforcement time.
+    An empty ``ports`` tuple permits every port of ``protocol``.
+    """
+
+    cidr: str
+    ports: tuple[int, ...] = ()
+    protocol: TransportProtocol = TransportProtocol.TCP
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cidr, str):
+            raise TypeError("cidr must be a string")
+        try:
+            network = ipaddress.ip_network(self.cidr, strict=True)
+        except ValueError as error:
+            raise ValueError(f"cidr {self.cidr!r} is not a canonical IP network") from error
+        object.__setattr__(self, "cidr", str(network))
+        if isinstance(self.ports, (str, bytes)) or not isinstance(self.ports, (tuple, list)):
+            raise TypeError("ports must be a sequence of integers")
+        ports = tuple(self.ports)
+        for port in ports:
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("ports must be integers from 1 to 65535")
+        if len(set(ports)) != len(ports):
+            raise ValueError("ports must not repeat")
+        object.__setattr__(self, "ports", ports)
+        if not isinstance(self.protocol, TransportProtocol):
+            raise TypeError("protocol must be a TransportProtocol")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +232,7 @@ class SandboxPolicy:
     """Explicit policy; every requested budget is enforced or the request is rejected."""
 
     network: NetworkAccess = NetworkAccess.NONE
+    egress_allowlist: tuple[EgressRule, ...] = ()
     read_only_root: bool = True
     memory_bytes: int | None = None
     cpu_cores: float | None = None
@@ -187,6 +243,7 @@ class SandboxPolicy:
     workspace: bool = False
     required_capabilities: tuple[Capability, ...] = ()
     execution_timeout: float = 30.0
+    startup_timeout: float = 120.0
     max_concurrent_executions: int = 4
     output_queue_chunks: int = 16
     stdout_limit: int = 1024 * 1024
@@ -196,6 +253,21 @@ class SandboxPolicy:
     def __post_init__(self) -> None:
         if not isinstance(self.network, NetworkAccess):
             raise TypeError("network must be a NetworkAccess")
+        if isinstance(self.egress_allowlist, (str, bytes)) or not isinstance(
+            self.egress_allowlist, (tuple, list)
+        ):
+            raise TypeError("egress_allowlist must be a sequence of EgressRule")
+        rules = tuple(self.egress_allowlist)
+        if not all(isinstance(rule, EgressRule) for rule in rules):
+            raise TypeError("egress_allowlist must contain EgressRule values")
+        if len(set(rules)) != len(rules):
+            raise ValueError("egress_allowlist must not repeat a rule")
+        if (self.network is NetworkAccess.ALLOWLIST) != bool(rules):
+            raise ValueError(
+                "network=ALLOWLIST requires a nonempty egress_allowlist, and an "
+                "egress_allowlist requires network=ALLOWLIST"
+            )
+        object.__setattr__(self, "egress_allowlist", rules)
         if type(self.read_only_root) is not bool:
             raise TypeError("read_only_root must be a bool")
         if self.memory_bytes is not None:
@@ -220,6 +292,7 @@ class SandboxPolicy:
             raise TypeError("required_capabilities must contain Capability values")
         object.__setattr__(self, "required_capabilities", tuple(self.required_capabilities))
         for capability, configured in (
+            (Capability.NETWORK_ALLOWLIST, self.network is NetworkAccess.ALLOWLIST),
             (Capability.INSTANCE_LIMITS, self.instance_budget is not None),
             (Capability.DISK_LIMIT, self.scratch_bytes is not None),
             (Capability.WORKSPACE, self.workspace),
@@ -230,6 +303,7 @@ class SandboxPolicy:
                     f"required capability {capability.value} needs its explicit policy setting"
                 )
         _positive_number(self.execution_timeout, "execution_timeout")
+        _positive_number(self.startup_timeout, "startup_timeout")
         _positive_integer(self.max_concurrent_executions, "max_concurrent_executions")
         _positive_integer(self.output_queue_chunks, "output_queue_chunks")
         _positive_integer(self.stdout_limit, "stdout_limit", zero=True)
@@ -310,12 +384,42 @@ class ArtifactKind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactManifest:
-    """Integrity record an artifact store keeps beside a snapshot or checkpoint.
+class ArtifactSignature:
+    """A detached signature over an artifact manifest's canonical payload."""
 
-    The digest detects corruption and accidental substitution; it is not a
-    signature, so the manifest location must be as trusted as the archive.
-    ``archive`` is the artifact key the record was published under.
+    algorithm: str
+    key_id: str
+    value: bytes
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.algorithm, str)
+            or _SIGNATURE_ALGORITHM.fullmatch(self.algorithm) is None
+        ):
+            raise ValueError("signature algorithm must be a bounded identifier")
+        if (
+            not isinstance(self.key_id, str)
+            or not self.key_id
+            or len(self.key_id) > 256
+            or not self.key_id.isprintable()
+            or self.key_id != self.key_id.strip()
+        ):
+            raise ValueError("signature key_id must be a bounded printable identifier")
+        if not isinstance(self.value, bytes):
+            raise TypeError("signature value must be bytes")
+        if not self.value:
+            raise ValueError("signature value must be nonempty bytes")
+        if len(self.value) > _MAX_SIGNATURE_BYTES:
+            raise ValueError("signature value exceeds its size limit")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactManifest:
+    """Integrity and optional authenticity record for an artifact.
+
+    The digest detects corruption. ``signature`` authenticates the canonical
+    manifest payload when a trusted verifier is configured. ``archive`` is the
+    artifact key the record was published under.
     """
 
     kind: ArtifactKind
@@ -325,6 +429,7 @@ class ArtifactManifest:
     sha256: str
     size: int
     created_at: str
+    signature: ArtifactSignature | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, ArtifactKind):
@@ -337,22 +442,45 @@ class ArtifactManifest:
         if not isinstance(self.sha256, str) or re.fullmatch(r"[0-9a-f]{64}", self.sha256) is None:
             raise ValueError("sha256 must be 64 lowercase hexadecimal characters")
         _positive_integer(self.size, "size", zero=True)
+        if self.signature is not None and not isinstance(self.signature, ArtifactSignature):
+            raise TypeError("signature must be an ArtifactSignature or None")
+
+    def _record(self, *, include_signature: bool) -> dict[str, object]:
+        record: dict[str, object] = {
+            "kind": self.kind.value,
+            "backend": self.backend,
+            "format": self.format,
+            "archive": self.archive,
+            "sha256": self.sha256,
+            "size": self.size,
+            "created_at": self.created_at,
+        }
+        if include_signature and self.signature is not None:
+            record["signature"] = {
+                "algorithm": self.signature.algorithm,
+                "key_id": self.signature.key_id,
+                "value": base64.b64encode(self.signature.value).decode("ascii"),
+            }
+        return record
+
+    def signing_payload(self) -> bytes:
+        """Return canonical JSON for the manifest fields covered by its signature."""
+        return json.dumps(
+            self._record(include_signature=False),
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
 
     def to_json(self) -> bytes:
         """Encode the manifest as canonical UTF-8 JSON for an artifact store."""
-        return json.dumps(
-            {
-                "kind": self.kind.value,
-                "backend": self.backend,
-                "format": self.format,
-                "archive": self.archive,
-                "sha256": self.sha256,
-                "size": self.size,
-                "created_at": self.created_at,
-            },
+        encoded = json.dumps(
+            self._record(include_signature=True),
             indent=2,
             sort_keys=True,
         ).encode()
+        if len(encoded) > MAX_MANIFEST_BYTES:
+            raise ValueError("artifact manifest exceeds its size limit")
+        return encoded
 
     @classmethod
     def from_json(cls, data: bytes) -> ArtifactManifest:
@@ -373,9 +501,29 @@ class ArtifactManifest:
             record = json.loads(data)
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("artifact manifest is not valid JSON") from error
-        if not isinstance(record, dict) or set(record) != _MANIFEST_FIELDS:
+        if not isinstance(record, dict) or set(record) not in (
+            _MANIFEST_FIELDS,
+            _MANIFEST_FIELDS | {"signature"},
+        ):
             raise ValueError("artifact manifest has unexpected fields")
         try:
+            raw_signature = record.get("signature")
+            signature: ArtifactSignature | None = None
+            if "signature" in record:
+                if (
+                    not isinstance(raw_signature, dict)
+                    or set(raw_signature) != _SIGNATURE_FIELDS
+                    or not isinstance(raw_signature["value"], str)
+                ):
+                    raise ValueError("artifact manifest signature is malformed")
+                try:
+                    signature = ArtifactSignature(
+                        algorithm=raw_signature["algorithm"],
+                        key_id=raw_signature["key_id"],
+                        value=base64.b64decode(raw_signature["value"], validate=True),
+                    )
+                except (binascii.Error, TypeError, ValueError) as error:
+                    raise ValueError("artifact manifest signature is malformed") from error
             return cls(
                 kind=ArtifactKind(record["kind"]),
                 backend=record["backend"],
@@ -384,8 +532,9 @@ class ArtifactManifest:
                 sha256=record["sha256"],
                 size=record["size"],
                 created_at=record["created_at"],
+                signature=signature,
             )
-        except TypeError as error:
+        except (KeyError, TypeError) as error:
             raise ValueError(f"artifact manifest is malformed: {error}") from error
 
 

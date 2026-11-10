@@ -1,8 +1,8 @@
 # API reference
 
-Everything below is importable from the top-level `isolattice` package. The
-reference is generated from the source docstrings, so it always matches the
-installed version.
+Core API pages below describe names importable from the top-level `isolattice`
+package. Optional integration modules are identified by their module paths and
+extras. The reference is generated from source docstrings.
 
 | Page | What it covers |
 | --- | --- |
@@ -10,8 +10,10 @@ installed version.
 | [Policies and models](models.md) | `SandboxPolicy`, `ExecutionRequest`, results, capabilities, budgets and artifact manifests. |
 | [Backends](backends.md) | The built-in backends and their constructor options. |
 | [Backend extension](extension.md) | `Backend`, `BackendSession`, `Boundary`, `TerminationDriver` and `CommandRunner` for custom backends. |
-| [Artifact storage](storage.md) | `ArtifactStore`, `LocalArtifactStore` and `S3ArtifactStore` for snapshots and checkpoints. |
+| [Artifact storage](storage.md) | `ArtifactStore`, `LocalArtifactStore`, `S3ArtifactStore` and artifact signing ABCs. |
+| [Artifact signing](signing.md) | Optional Ed25519 signing and caller-configured manifest verification. |
 | [Events](events.md) | `SandboxEvent`, `EventKind` and pluggable `EventSink` implementations. |
+| [OpenTelemetry metrics](otel.md) | Optional `isolattice.otel` lifecycle event counter. |
 | [Errors](errors.md) | The structured exception hierarchy. |
 | [Conformance testing](testing.md) | Checks that a custom extension keeps its contract. |
 

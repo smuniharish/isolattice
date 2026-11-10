@@ -1,0 +1,13 @@
+sequenceDiagram
+    participant Client as RemoteBackend
+    participant Server as RemoteServer
+    participant Journal as SQLite journal
+    participant Engine as Server backend
+    Client->>Server: POST /v1/sessions (Idempotency-Key, policy)
+    Server->>Journal: record operation and session before allocation
+    Server->>Engine: prepare(policy)
+    Server-->>Client: session ID and lease
+    Note over Client,Server: a lost response is retried with the same key
+    Client->>Server: same key and policy
+    Server-->>Client: stored response, never a second session
+    Note over Server,Engine: after a crash the restarted server calls reconcile for open journal sessions

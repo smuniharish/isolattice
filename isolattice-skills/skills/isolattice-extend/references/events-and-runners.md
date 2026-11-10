@@ -22,6 +22,7 @@ transition. The default is `LoggingEventSink`, which logs to the
 | `sandbox.created`, `sandbox.closed` | An instance was prepared or closed. |
 | `sandbox.cleanup-failed` | Closing an instance did not verify cleanup. |
 | `execution.started`, `execution.finished`, `execution.failed` | One execution's lifecycle. |
+| `execution.paused`, `execution.resumed` | An execution was frozen or resumed. |
 | `termination.unknown` | Termination could not be verified; processes may remain. |
 | `late-cleanup.finished`, `late-cleanup.failed` | Cleanup that outlived its deadline ended. |
 | `artifact.published`, `artifact.restored` | A snapshot or checkpoint was stored or restored. |

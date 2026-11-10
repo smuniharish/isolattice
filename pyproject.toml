@@ -47,7 +47,21 @@ dependencies = []
 
 [project.optional-dependencies]
 s3 = ["aiobotocore>=3.10.0,<4"]
-all = ["isolattice[s3]"]
+all = ["isolattice[s3,otel,fastapi,signing,remote]"]
+otel = [
+  "opentelemetry-api>=1.45.2,<2",
+  "opentelemetry-sdk>=1.45.2,<2",
+]
+fastapi = [
+  "fastapi>=0.162.2,<1",
+  "httpx2>=2.16.0,<3",
+]
+signing = [
+  "cryptography>=50.0.2,<51.0.0",
+]
+remote = [
+  "aiohttp>=3.14.5,<4",
+]
 
 [project.urls]
 Homepage = "https://github.com/smuniharish/isolattice"
@@ -61,6 +75,7 @@ test = [
   "coverage[toml]>=7.17.2",
   "hypothesis>=6.170.15",
   "markdown>=3.11.3,<4",
+  "opentelemetry-sdk>=1.45.2,<2",
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
   "pyyaml>=6.0.3,<7",
@@ -169,7 +184,11 @@ source = ["isolattice"]
 relative_files = true
 # These helpers run inside the sandbox under the base interpreter, where coverage cannot load;
 # the live backend tests exercise them.
-omit = ["*/isolattice/backends/_linux_helper.py", "*/isolattice/backends/_windows_helper.py"]
+omit = [
+  "*/isolattice/backends/_linux_helper.py",
+  "*/isolattice/backends/_macos_helper.py",
+  "*/isolattice/backends/_windows_helper.py",
+]
 
 [tool.coverage.paths]
 source = [

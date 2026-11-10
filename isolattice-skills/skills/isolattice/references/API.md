@@ -39,6 +39,7 @@ executions; each execution gets its own boundary, up to
 ```python
 SandboxPolicy(
     network=NetworkAccess.NONE,  # NONE, ENABLED, ALLOWLIST
+    egress_allowlist=(),  # nonempty EgressRule tuple exactly for ALLOWLIST
     read_only_root=True,
     memory_bytes=None,
     cpu_cores=None,
@@ -49,6 +50,7 @@ SandboxPolicy(
     workspace=False,  # persistent instance workspace
     required_capabilities=(),  # tuple[Capability, ...], fail closed
     execution_timeout=30.0,
+    startup_timeout=120.0,
     max_concurrent_executions=4,
     output_queue_chunks=16,
     stdout_limit=1048576,
@@ -105,6 +107,11 @@ async for chunk in handle.output():  # OutputChunk(stream, data)
 result = await handle.wait()
 await handle.cancel(force=False)  # stop this execution and verify cleanup
 ```
+
+`await handle.pause()` freezes the whole boundary and `await handle.resume()`
+thaws it, on backends reporting `Capability.PAUSE` (Linux namespaces, and Podman
+or Docker on cgroup v2 or rootful). The timeout keeps running while paused;
+cancelling a paused execution resumes it, then verifies cleanup.
 
 `output()` allows exactly one consumer and applies backpressure: consume it
 while you wait, or the workload blocks once `output_queue_chunks` fills.

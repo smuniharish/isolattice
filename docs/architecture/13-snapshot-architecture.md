@@ -31,10 +31,25 @@ from that root through `import_root()`.
 ## Artifacts
 
 An `ArtifactManifest` records `kind`, `backend`, `format`, `archive`, `sha256`, `size`
-and `created_at`, serialized as canonical JSON of at most 64 KiB. The runtime seals
-the manifest after export, publishes archive and manifest through the
-`ArtifactStore`, and after every fetch verifies the key, kind, producing backend,
-format, size and SHA-256 digest before any backend sees the archive.
+and `created_at`, serialized as JSON of at most 64 KiB. The runtime seals the
+manifest after export, publishes archive and manifest through the `ArtifactStore`,
+and after every fetch verifies the key, kind, producing backend, format, size and
+SHA-256 digest before any backend sees the archive.
+
+The optional `signature` field signs canonical JSON of all manifest fields except
+the signature itself, including the archive key and SHA-256 digest. `ArtifactSigner`
+and `ArtifactVerifier` are injectable asynchronous ABCs. The optional `signing`
+extra supplies Ed25519 implementations; callers own private-key storage, key IDs,
+rotation and distribution of trusted public keys. When a manifest is signed, restore
+always requires a matching explicitly configured verifier. Set
+`require_signed_artifacts=True` to also reject unsigned manifests and require a
+signer for publication. With the default configuration, unsigned artifacts
+remain readable, but a signed artifact is never accepted without verification.
+
+Signatures authenticate manifest contents, not the workload's safety or the
+confidentiality of stored data. They do not prove that the signer was authorized
+to create a particular workload or backend policy. Restores still validate artifact
+kind, backend, format, archive size, digest and archive members.
 
 Archive validation:
 
@@ -59,13 +74,27 @@ class ArtifactStore(ABC):
 
 - `publish` never overwrites: an existing key raises `SandboxArtifactError`. The
   manifest is written last, so a key exists only when complete.
-- `LocalArtifactStore(root)` publishes through exclusive files and hard links inside
-  an existing root directory and rejects paths that leave it.
-- `S3ArtifactStore` (extra `s3`) uses aiobotocore with conditional `If-None-Match: *`
-  writes, bounded multipart uploads and a client per operation. Credentials are kept
-  out of `repr`.
+- `LocalArtifactStore(root)` copies the source into an owned file, publishes through
+  exclusive links and atomically claims a manifest before deletion. It rejects
+  pre-existing paths that resolve outside the root. Store directories and their parents must
+  not be writable by untrusted principals: path checks cannot prevent a concurrent
+  hostile symlink swap. Cancellation waits up to `cleanup_timeout` for filesystem
+  workers; an unfinished worker has an unknown outcome and remains owned while the
+  event loop runs.
+- `S3ArtifactStore` (extra `s3`) uses aiobotocore, bounded multipart transfers and
+  per-generation archive objects. It requires endpoints to enforce conditional
+  `If-None-Match: *` writes and ETag `If-Match` deletes; support must be verified
+  for the configured server. Manifest writes use one SDK attempt, and conflicts
+  are checked against the stored record before cleanup. A lost manifest response
+  is an unknown publication,
+  so the candidate is retained rather than risking removal of published data.
+  Definite rollback and archive deletion survive repeated cancellation and are
+  bounded by `cleanup_timeout`; an unfinished cleanup stays owned while the event
+  loop runs. Credentials are kept out of `repr`.
 - `isolattice.testing.check_artifact_store(store, workdir)` checks a custom store
-  against the contract and raises `ConformanceError`.
+  against the contract, including signed-manifest preservation and exclusive
+  fetch destinations, and raises `ConformanceError`. Its sample signature tests
+  storage fidelity, not cryptographic verification.
 
 Staging uses private directories under `Sandbox(staging_directory=...)` or the system
 temporary directory and is removed after each operation.

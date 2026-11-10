@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -15,11 +16,14 @@ import pytest
 from isolattice import (
     Capability,
     CapabilityState,
+    EgressRule,
     ExecutionRequest,
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxBackendError,
     SandboxCapabilityError,
+    SandboxError,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
@@ -41,7 +45,7 @@ def fast_termination() -> TerminationPolicy:
     )
 
 
-def backend_for(config: KubernetesConfig) -> KubernetesBackend:
+def backend_for(config: KubernetesConfig, **kwargs: Any) -> KubernetesBackend:
     kubeconfig, context, namespace, image, executable = config
     return KubernetesBackend(
         kubeconfig=kubeconfig,
@@ -50,18 +54,19 @@ def backend_for(config: KubernetesConfig) -> KubernetesBackend:
         image=image,
         executable=executable,
         command_timeout=30,
+        **kwargs,
     )
 
 
-def policy(**kwargs: Any) -> SandboxPolicy:
+def policy(*, network: NetworkAccess = NetworkAccess.ENABLED, **kwargs: Any) -> SandboxPolicy:
     return SandboxPolicy(
-        network=NetworkAccess.ENABLED,
+        network=network,
         termination=fast_termination(),
         **kwargs,
     )
 
 
-async def owned_pods(config: KubernetesConfig) -> set[str]:
+async def kubectl(config: KubernetesConfig, *args: str, stdin: bytes | None = None) -> bytes:
     kubeconfig, context, namespace, _, executable = config
     client = executable or shutil.which("kubectl")
     assert client is not None
@@ -70,17 +75,50 @@ async def owned_pods(config: KubernetesConfig) -> set[str]:
         f"--kubeconfig={kubeconfig}",
         f"--context={context}",
         f"--namespace={namespace}",
-        "get",
-        "pods",
-        f"--selector={kubernetes._OWNER_LABEL}",
-        "--output=json",
+        *args,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     async with asyncio.timeout(60):
-        stdout, stderr = await process.communicate()
+        stdout, stderr = await process.communicate(stdin)
     assert process.returncode == 0, stderr
+    return stdout
+
+
+async def owned(config: KubernetesConfig, kind: str) -> set[str]:
+    stdout = await kubectl(
+        config, "get", kind, f"--selector={kubernetes._OWNER_LABEL}", "--output=json"
+    )
     return {item["metadata"]["uid"] for item in json.loads(stdout)["items"]}
+
+
+async def owned_pods(config: KubernetesConfig) -> set[str]:
+    return await owned(config, "pods")
+
+
+async def wait_policies_released(config: KubernetesConfig, before: set[str]) -> None:
+    # Also allow asynchronous API disappearance after UID-preconditioned deletion.
+    async with asyncio.timeout(60):
+        while True:
+            if await owned(config, "networkpolicies") == before:
+                return
+            await asyncio.sleep(1)
+
+
+def network_backend(config: KubernetesConfig, **kwargs: Any) -> KubernetesBackend:
+    return backend_for(config, network_probe_image=config[3], **kwargs)
+
+
+# Destinations are probed in parallel; "open" needs one of three connections to succeed.
+NETWORK_PROBE = (
+    "{ i=0; for target in 1.1.1.1:443 1.1.1.1:80 1.0.0.1:443 "
+    '"$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT"; do i=$((i+1)); '
+    "( state=denied; for attempt in 1 2 3; do "
+    'if nc -w 3 "${target%:*}" "${target#*:}" </dev/null >/dev/null 2>&1; '
+    'then state=open; break; fi; done; echo "$i $state" ) & done; wait; } '
+    "| sort -n | cut -d ' ' -f 2"
+)
 
 
 def test_real_restricted_execution_io_and_cleanup(
@@ -234,6 +272,454 @@ def test_real_concurrent_executions_are_separate_pods(
     asyncio.run(check())
 
 
+def test_real_network_policy_deny_and_allowlist(kubernetes_config: KubernetesConfig) -> None:
+    async def check() -> None:
+        pods = await owned_pods(kubernetes_config)
+        policies = await owned(kubernetes_config, "networkpolicies")
+        results: dict[NetworkAccess, list[str]] = {}
+        async with Sandbox(backend=network_backend(kubernetes_config)) as sandbox:
+            (report,) = await sandbox.discover()
+            assert (
+                report.capabilities[Capability.NETWORK_ALLOWLIST].state is CapabilityState.SUPPORTED
+            )
+            for network, rules in (
+                (NetworkAccess.ENABLED, ()),
+                (NetworkAccess.NONE, ()),
+                (NetworkAccess.ALLOWLIST, (EgressRule("1.1.1.1/32", ports=(443,)),)),
+            ):
+                async with await sandbox.create(
+                    policy=policy(network=network, egress_allowlist=rules)
+                ) as instance:
+                    result = await instance.run(ExecutionRequest(("/bin/sh", "-c", NETWORK_PROBE)))
+                assert result.exit_code == 0, result.stderr
+                results[network] = result.stdout.decode().split()
+        # The unrestricted run proves every destination is reachable without a policy.
+        assert results[NetworkAccess.ENABLED] == ["open"] * 4
+        assert results[NetworkAccess.NONE] == ["denied"] * 4
+        assert results[NetworkAccess.ALLOWLIST] == ["open", "denied", "denied", "denied"]
+        assert await owned_pods(kubernetes_config) == pods
+        await wait_policies_released(kubernetes_config, policies)
+
+    asyncio.run(check())
+
+
+def test_real_foreign_network_policy_is_rejected(kubernetes_config: KubernetesConfig) -> None:
+    name = f"foreign-allow-{uuid.uuid4().hex[:8]}"
+    foreign = {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": name},
+        "spec": {"podSelector": {}, "policyTypes": ["Egress"], "egress": [{}]},
+    }
+
+    async def check() -> None:
+        pods = await owned_pods(kubernetes_config)
+        await kubectl(
+            kubernetes_config, "create", "--filename=-", stdin=json.dumps(foreign).encode()
+        )
+        try:
+            async with (
+                Sandbox(backend=network_backend(kubernetes_config)) as sandbox,
+                await sandbox.create(policy=policy(network=NetworkAccess.NONE)) as instance,
+            ):
+                with pytest.raises(SandboxCapabilityError, match="additive"):
+                    await instance.run(ExecutionRequest(("/bin/true",)))
+        finally:
+            await kubectl(kubernetes_config, "delete", "networkpolicy", name, "--wait=true")
+        assert await owned_pods(kubernetes_config) == pods
+
+    asyncio.run(check())
+
+
+async def schedulable_nodes(config: KubernetesConfig) -> list[str]:
+    nodes = json.loads(await kubectl(config, "get", "nodes", "--output=json"))["items"]
+    return sorted(
+        node["metadata"]["name"]
+        for node in nodes
+        if not node["spec"].get("unschedulable")
+        and not any(
+            taint.get("effect") in ("NoSchedule", "NoExecute")
+            for taint in node["spec"].get("taints") or ()
+        )
+    )
+
+
+async def owned_pod(config: KubernetesConfig, sandbox_id: str) -> dict[str, Any]:
+    stdout = await kubectl(
+        config, "get", "pods", f"--selector={kubernetes._OWNER_LABEL}={sandbox_id}", "-o", "json"
+    )
+    (pod,) = json.loads(stdout)["items"]
+    return pod
+
+
+def test_real_service_account_and_node_pinning(
+    kubernetes_config: KubernetesConfig, kubernetes_multinode: bool
+) -> None:
+    account = f"isolattice-workload-{uuid.uuid4().hex[:8]}"
+
+    async def check() -> None:
+        nodes = await schedulable_nodes(kubernetes_config)
+        assert nodes
+        if kubernetes_multinode:
+            assert len(nodes) >= 2, nodes
+        target = nodes[-1]
+        pods = await owned_pods(kubernetes_config)
+        await kubectl(kubernetes_config, "create", "serviceaccount", account)
+        try:
+            kubeconfig, context, namespace, image, executable = kubernetes_config
+            pinned = KubernetesBackend(
+                kubeconfig=kubeconfig,
+                context=context,
+                namespace=namespace,
+                image=image,
+                executable=executable,
+                command_timeout=30,
+                service_account=account,
+                node_selector={"kubernetes.io/hostname": target},
+            )
+            async with (
+                Sandbox(backend=pinned) as sandbox,
+                await sandbox.create(policy=policy()) as instance,
+            ):
+                handle = await instance.start(
+                    ExecutionRequest(
+                        (
+                            "/bin/sh",
+                            "-c",
+                            "test ! -e /var/run/secrets/kubernetes.io/serviceaccount"
+                            " && echo READY && sleep 120",
+                        ),
+                        timeout=180,
+                    )
+                )
+                output = b""
+                async for chunk in handle.output():
+                    output += chunk.data
+                    if b"READY" in output:
+                        break
+                assert b"READY" in output, output
+                pod = await owned_pod(kubernetes_config, instance.sandbox_id)
+                assert pod["spec"]["serviceAccountName"] == account
+                assert pod["spec"]["automountServiceAccountToken"] is False
+                assert pod["spec"]["nodeSelector"] == {"kubernetes.io/hostname": target}
+                assert pod["spec"]["nodeName"] == target
+                assert await handle.cancel() is not None
+        finally:
+            await kubectl(kubernetes_config, "delete", "serviceaccount", account, "--wait=true")
+        assert await owned_pods(kubernetes_config) == pods
+
+    asyncio.run(check())
+
+
+def test_real_unsatisfiable_node_selector_fails_closed(
+    kubernetes_config: KubernetesConfig,
+) -> None:
+    kubeconfig, context, namespace, image, executable = kubernetes_config
+    pinned = KubernetesBackend(
+        kubeconfig=kubeconfig,
+        context=context,
+        namespace=namespace,
+        image=image,
+        executable=executable,
+        command_timeout=30,
+        startup_timeout=10,
+        node_selector={"isolattice.io/no-such-pool": "absent"},
+    )
+
+    async def check() -> None:
+        pods = await owned_pods(kubernetes_config)
+        async with (
+            Sandbox(backend=pinned) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            with pytest.raises(SandboxError):
+                await instance.run(ExecutionRequest(("/bin/true",)))
+        assert await owned_pods(kubernetes_config) == pods
+
+    asyncio.run(check())
+
+
+def test_real_missing_service_account_is_rejected(kubernetes_config: KubernetesConfig) -> None:
+    kubeconfig, context, namespace, image, executable = kubernetes_config
+    missing = KubernetesBackend(
+        kubeconfig=kubeconfig,
+        context=context,
+        namespace=namespace,
+        image=image,
+        executable=executable,
+        service_account=f"absent-{uuid.uuid4().hex[:8]}",
+    )
+
+    async def check() -> None:
+        async with Sandbox(backend=missing) as sandbox:
+            (report,) = await sandbox.discover()
+            assert not report.available
+            assert report.error is not None
+
+    asyncio.run(check())
+
+
+def test_real_reconcile_removes_orphaned_pods_only(kubernetes_config: KubernetesConfig) -> None:
+    sandbox_id = uuid.uuid4().hex
+    execution_id = uuid.uuid4().hex
+    _, _, namespace, image, _ = kubernetes_config
+
+    def orphan(name: str, execution: str) -> bytes:
+        return json.dumps(
+            {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": {
+                    "name": name,
+                    "namespace": namespace,
+                    "labels": {
+                        kubernetes._OWNER_LABEL: sandbox_id,
+                        kubernetes._EXECUTION_LABEL: execution,
+                    },
+                },
+                "spec": {
+                    "restartPolicy": "Never",
+                    "automountServiceAccountToken": False,
+                    "terminationGracePeriodSeconds": 1,
+                    "securityContext": {
+                        "runAsNonRoot": True,
+                        "runAsUser": 65534,
+                        "seccompProfile": {"type": "RuntimeDefault"},
+                    },
+                    "containers": [
+                        {
+                            "name": "workload",
+                            "image": image,
+                            "imagePullPolicy": "Never",
+                            "command": ["/bin/sleep", "600"],
+                            "securityContext": {
+                                "allowPrivilegeEscalation": False,
+                                "capabilities": {"drop": ["ALL"]},
+                            },
+                        }
+                    ],
+                },
+            }
+        ).encode()
+
+    impostor = f"impostor-{uuid.uuid4().hex[:8]}"
+
+    async def check() -> None:
+        await kubectl(
+            kubernetes_config,
+            "create",
+            "--filename=-",
+            stdin=orphan(f"isolattice-{execution_id}", execution_id),
+        )
+        await kubectl(
+            kubernetes_config, "create", "--filename=-", stdin=orphan(impostor, uuid.uuid4().hex)
+        )
+        try:
+            with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
+                await backend_for(kubernetes_config).reconcile(sandbox_id, fast_termination())
+            remaining = json.loads(
+                await kubectl(
+                    kubernetes_config,
+                    "get",
+                    "pods",
+                    f"--selector={kubernetes._OWNER_LABEL}={sandbox_id}",
+                    "-o",
+                    "json",
+                )
+            )["items"]
+            assert [pod["metadata"]["name"] for pod in remaining] == [impostor]
+        finally:
+            await kubectl(
+                kubernetes_config,
+                "delete",
+                "pod",
+                impostor,
+                f"isolattice-{execution_id}",
+                "--ignore-not-found",
+                "--grace-period=1",
+                "--wait=true",
+            )
+
+    asyncio.run(check())
+
+
+def test_real_least_privilege_operator_runs_and_cleans_up(
+    kubernetes_operator_config: KubernetesConfig,
+) -> None:
+    async def check() -> None:
+        async with (
+            Sandbox(backend=backend_for(kubernetes_operator_config)) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            result = await instance.run(ExecutionRequest(("/bin/echo", "operator")))
+            assert result.exit_code == 0
+            assert result.stdout == b"operator\n"
+            assert (
+                await backend_for(kubernetes_operator_config).reconcile(
+                    instance.sandbox_id, fast_termination()
+                )
+                == ()
+            )
+
+    asyncio.run(check())
+
+
+async def owned_jobs_and_pods(config: KubernetesConfig) -> tuple[set[str], set[str]]:
+    return await owned(config, "jobs"), await owned(config, "pods")
+
+
+async def wait_released(config: KubernetesConfig, before: tuple[set[str], set[str]]) -> None:
+    # Pods of a Foreground-deleted Job may disappear asynchronously after the Job.
+    async with asyncio.timeout(60):
+        while True:
+            if await owned_jobs_and_pods(config) == before:
+                return
+            await asyncio.sleep(1)
+
+
+def test_real_job_execution_attaches_one_pod_and_cleans_up(
+    kubernetes_config: KubernetesConfig,
+) -> None:
+    async def check() -> None:
+        before = await owned_jobs_and_pods(kubernetes_config)
+        async with Sandbox(backend=backend_for(kubernetes_config, workload="job")) as sandbox:
+            (report,) = await sandbox.discover()
+            assert report.available, report.error
+            assert "Job" in report.capabilities[Capability.VERIFIED_TERMINATION].detail
+            async with await sandbox.create(policy=policy()) as instance:
+                result = await instance.run(
+                    ExecutionRequest(
+                        (
+                            "/bin/sh",
+                            "-c",
+                            'IFS= read -r l; echo "job:$l:$(id -u)"; hostname; exit 3',
+                        ),
+                        stdin=b"input\n",
+                    )
+                )
+        assert result.exit_code == 3
+        output, hostname = result.stdout.decode().splitlines()
+        assert output == "job:input:65534"
+        # The Job controller names its Pod after the Job plus a generated suffix.
+        assert re.fullmatch(r"isolattice-[0-9a-f]{32}-[a-z0-9]{5}", hostname), hostname
+        await wait_released(kubernetes_config, before)
+
+    asyncio.run(check())
+
+
+def test_real_job_timeout_and_network_policy_release(
+    kubernetes_config: KubernetesConfig,
+) -> None:
+    async def check() -> None:
+        before = await owned_jobs_and_pods(kubernetes_config)
+        policies = await owned(kubernetes_config, "networkpolicies")
+        backend = network_backend(kubernetes_config, workload="job")
+        async with Sandbox(backend=backend) as sandbox:
+            async with await sandbox.create(policy=policy(network=NetworkAccess.NONE)) as instance:
+                result = await instance.run(ExecutionRequest(("/bin/sh", "-c", NETWORK_PROBE)))
+                assert result.stdout.decode().split() == ["denied"] * 4
+            async with await sandbox.create(policy=policy(execution_timeout=3)) as instance:
+                with pytest.raises(SandboxTimeoutError):
+                    await instance.run(ExecutionRequest(("/bin/sleep", "600")))
+        await wait_released(kubernetes_config, before)
+        await wait_policies_released(kubernetes_config, policies)
+
+    asyncio.run(check())
+
+
+def test_real_reconcile_removes_orphaned_jobs_and_their_pods(
+    kubernetes_config: KubernetesConfig,
+) -> None:
+    sandbox_id = uuid.uuid4().hex
+    execution_id = uuid.uuid4().hex
+    _, _, namespace, image, _ = kubernetes_config
+    labels = {kubernetes._OWNER_LABEL: sandbox_id, kubernetes._EXECUTION_LABEL: execution_id}
+    orphan = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": f"isolattice-{execution_id}",
+            "namespace": namespace,
+            "labels": labels,
+        },
+        "spec": {
+            "backoffLimit": 0,
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": {
+                    "restartPolicy": "Never",
+                    "automountServiceAccountToken": False,
+                    "terminationGracePeriodSeconds": 1,
+                    "securityContext": {
+                        "runAsNonRoot": True,
+                        "runAsUser": 65534,
+                        "seccompProfile": {"type": "RuntimeDefault"},
+                    },
+                    "containers": [
+                        {
+                            "name": "workload",
+                            "image": image,
+                            "imagePullPolicy": "Never",
+                            "command": ["/bin/sleep", "600"],
+                            "securityContext": {
+                                "allowPrivilegeEscalation": False,
+                                "capabilities": {"drop": ["ALL"]},
+                            },
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+    async def check() -> None:
+        before = await owned_jobs_and_pods(kubernetes_config)
+        await kubectl(
+            kubernetes_config, "create", "--filename=-", stdin=json.dumps(orphan).encode()
+        )
+        try:
+            async with asyncio.timeout(120):
+                while True:
+                    if (await owned_jobs_and_pods(kubernetes_config))[1] - before[1]:
+                        break
+                    await asyncio.sleep(1)
+            backend = backend_for(kubernetes_config, workload="job")
+            reports = await backend.reconcile(sandbox_id, fast_termination())
+            assert [report.state for report in reports] == ["terminated"]
+            await wait_released(kubernetes_config, before)
+        finally:
+            await kubectl(
+                kubernetes_config,
+                "delete",
+                "job",
+                f"isolattice-{execution_id}",
+                "--ignore-not-found",
+                "--cascade=foreground",
+                "--wait=true",
+            )
+
+    asyncio.run(check())
+
+
+def test_real_least_privilege_operator_runs_jobs(
+    kubernetes_operator_config: KubernetesConfig,
+) -> None:
+    async def check() -> None:
+        backend = backend_for(kubernetes_operator_config, workload="job")
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy()) as instance,
+        ):
+            result = await instance.run(ExecutionRequest(("/bin/echo", "operator-job")))
+            assert result.stdout == b"operator-job\n"
+            reconciled = await backend_for(kubernetes_operator_config, workload="job").reconcile(
+                instance.sandbox_id, fast_termination()
+            )
+            assert reconciled == ()
+
+    asyncio.run(check())
+
+
 EXAMPLE_CASES = [
     (
         "10-kubernetes",
@@ -252,6 +738,30 @@ EXAMPLE_CASES = [
             "stdin=from the host",
             "greeting=hello",
             "Owned Pod released: True",
+        ),
+    ),
+    (
+        "10-kubernetes",
+        "kubernetes_network_policy.py",
+        (
+            "Backend: kubernetes",
+            "Allowlist: supported",
+            "network=none: denied, denied, denied, denied",
+            "network=allowlist: open, denied, denied, denied",
+            "Owned Pods released: True",
+        ),
+    ),
+    (
+        "10-kubernetes",
+        "kubernetes_job.py",
+        (
+            "Backend: kubernetes",
+            "Workload: one batch/v1 Job per execution, backoffLimit 0",
+            "uid=65534",
+            "Pod created by the Job controller: True",
+            "Owned Job released: True",
+            "Owned Jobs and Pods remaining: 0",
+            "Orphans reconciled after a clean run: 0",
         ),
     ),
 ]

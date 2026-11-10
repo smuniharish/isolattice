@@ -24,7 +24,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import uuid
 from dataclasses import replace
@@ -45,6 +44,7 @@ from ..models import (
     TerminationReport,
 )
 from ..termination import terminate_boundary
+from ._native import export_tree, import_tree
 from .windows import (
     _NO_GRACEFUL_STOP,
     _helper_path,
@@ -387,6 +387,10 @@ def _report(available: bool, less_privileged: bool, error: str | None = None) ->
             state(CapabilityState.SUPPORTED),
             "no network capabilities: outbound, inbound and loopback connections are denied",
         ),
+        Capability.NETWORK_ALLOWLIST: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "AppContainer network capabilities cannot be scoped to destinations",
+        ),
         Capability.PROCESS_ISOLATION: CapabilityEvidence(
             state(CapabilityState.LIMITED),
             "low-integrity AppContainer token cannot open the user's processes or write "
@@ -432,6 +436,10 @@ def _report(available: bool, less_privileged: bool, error: str | None = None) ->
         Capability.WORKSPACE: CapabilityEvidence(
             state(CapabilityState.SUPPORTED),
             "private host directory granted only to the instance AppContainer",
+        ),
+        Capability.PAUSE: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED,
+            "Job Objects have no documented operation that freezes every job process",
         ),
     }
     return BackendReport(
@@ -969,38 +977,8 @@ class _AppContainerSession(BackendSession):
 
     @override
     async def export_workspace(self, destination: Path) -> None:
-        workspace = self._require_workspace()
-
-        def anonymize(member: tarfile.TarInfo) -> tarfile.TarInfo:
-            member.uid = member.gid = 0
-            member.uname = member.gname = ""
-            return member
-
-        def export() -> None:
-            with tarfile.open(destination, mode="x:", format=tarfile.PAX_FORMAT) as bundle:
-                for entry in sorted(workspace.iterdir()):
-                    bundle.add(entry, arcname=entry.name, filter=anonymize)
-
-        try:
-            await asyncio.to_thread(export)
-        except (OSError, tarfile.TarError) as error:
-            raise SandboxBackendError(
-                f"the workspace could not be exported: {type(error).__name__}"
-            ) from error
+        await export_tree(self._require_workspace(), destination)
 
     @override
     async def import_workspace(self, source: Path) -> None:
-        workspace = self._require_workspace()
-
-        def restore() -> None:
-            if any(workspace.iterdir()):
-                raise SandboxBackendError("the workspace must be empty before a restore")
-            with tarfile.open(source, mode="r:") as bundle:
-                bundle.extractall(workspace, filter="data")
-
-        try:
-            await asyncio.to_thread(restore)
-        except (OSError, tarfile.TarError) as error:
-            raise SandboxBackendError(
-                f"the workspace could not be restored: {type(error).__name__}"
-            ) from error
+        await import_tree(self._require_workspace(), source)

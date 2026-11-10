@@ -13,6 +13,10 @@ construction. Building them performs no I/O.
 
 ::: isolattice.NetworkAccess
 
+::: isolattice.EgressRule
+
+::: isolattice.TransportProtocol
+
 ## Execution
 
 ::: isolattice.ExecutionRequest
@@ -38,5 +42,7 @@ construction. Building them performs no I/O.
 ::: isolattice.ArtifactKind
 
 ::: isolattice.ArtifactManifest
+
+::: isolattice.ArtifactSignature
 
 ::: isolattice.validate_artifact_key

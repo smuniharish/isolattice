@@ -536,8 +536,10 @@ jobs:
           uv run --no-sync pytest -m docker $COVERAGE_ARGS --junitxml="$report"
           uv run --no-sync python scripts/check_live_skips.py "$report"
           remaining="$(docker --host "$ISOLATTICE_TEST_DOCKER_HOST" ps -a --filter label=io.isolattice.sandbox --quiet)"
+          remaining="$remaining$(docker --host "$ISOLATTICE_TEST_DOCKER_HOST" volume ls --filter label=io.isolattice.sandbox --quiet)"
+          remaining="$remaining$(docker --host "$ISOLATTICE_TEST_DOCKER_HOST" image ls --all --filter label=io.isolattice.sandbox --quiet)"
           if [ -n "$remaining" ]; then
-            printf 'Owned containers remain:\n%s\n' "$remaining"
+            printf 'Owned containers, volumes or images remain:\n%s\n' "$remaining"
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -550,7 +552,7 @@ jobs:
   live-kubernetes:
     name: Live Kubernetes (kind)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       COVERAGE_FILE: .coverage.live-kubernetes
       ISOLATTICE_TEST_KUBERNETES_CONTEXT: kind-isolattice
@@ -585,19 +587,51 @@ jobs:
             exit "$status"
           }
           trap cleanup EXIT
-          "$kind" create cluster --name isolattice --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --wait 120s
-          # The node pulls the image itself; `kind load` cannot import multi-platform
+          # One control plane and two workers, so node pinning is checked across nodes.
+          printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' 'nodes:' \
+            '- role: control-plane' '- role: worker' '- role: worker' > "$RUNNER_TEMP/kind.yaml"
+          "$kind" create cluster --name isolattice --config "$RUNNER_TEMP/kind.yaml" \
+            --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --wait 180s
+          # Each node pulls the image itself; `kind load` cannot import multi-platform
           # images exported by Docker's containerd image store.
-          docker exec isolattice-control-plane crictl pull "$ISOLATTICE_TEST_KUBERNETES_IMAGE"
+          for node in $("$kind" get nodes --name isolattice); do
+            docker exec "$node" crictl pull "$ISOLATTICE_TEST_KUBERNETES_IMAGE"
+          done
           kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" \
             create namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE"
+          # Least-privilege operator identity from the shipped RBAC manifest.
+          sed "s/ISOLATTICE_NAMESPACE/$ISOLATTICE_TEST_KUBERNETES_NAMESPACE/g" deploy/kubernetes/operator-rbac.yaml \
+            | kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" apply -f -
+          token="$(kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" \
+            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" create token isolattice-operator --duration=2h)"
+          echo "::add-mask::$token"
+          kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" config view --raw --minify \
+            --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" --output 'jsonpath={.clusters[0].cluster.certificate-authority-data}' \
+            | base64 --decode > "$RUNNER_TEMP/cluster-ca.crt"
+          server="$(kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" config view --minify \
+            --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" --output 'jsonpath={.clusters[0].cluster.server}')"
+          export ISOLATTICE_TEST_KUBERNETES_OPERATOR_KUBECONFIG="$RUNNER_TEMP/operator-kubeconfig"
+          export ISOLATTICE_TEST_KUBERNETES_OPERATOR_CONTEXT=isolattice-operator
+          export ISOLATTICE_TEST_KUBERNETES_MULTINODE=1
+          operator=(kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_OPERATOR_KUBECONFIG")
+          "${operator[@]}" config set-cluster isolattice --server="$server" \
+            --certificate-authority="$RUNNER_TEMP/cluster-ca.crt" --embed-certs=true
+          "${operator[@]}" config set-credentials isolattice-operator --token="$token"
+          "${operator[@]}" config set-context isolattice-operator --cluster=isolattice --user=isolattice-operator
+          # The operator identity must not be able to read Secrets or other namespaces.
+          test "$("${operator[@]}" --context isolattice-operator auth can-i get secrets \
+            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" || true)" = no
+          test "$("${operator[@]}" --context isolattice-operator auth can-i create pods \
+            --namespace default || true)" = no
+          test "$("${operator[@]}" --context isolattice-operator auth can-i create jobs.batch \
+            --namespace default || true)" = no
           report="$RUNNER_TEMP/isolattice-kubernetes.xml"
           uv run --no-sync pytest -m kubernetes $COVERAGE_ARGS --junitxml="$report"
           uv run --no-sync python scripts/check_live_skips.py "$report"
           remaining="$(kubectl --kubeconfig "$ISOLATTICE_TEST_KUBERNETES_KUBECONFIG" --context "$ISOLATTICE_TEST_KUBERNETES_CONTEXT" \
-            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" get pods --selector io.isolattice.sandbox --output name)"
+            --namespace "$ISOLATTICE_TEST_KUBERNETES_NAMESPACE" get jobs,pods --selector io.isolattice.sandbox --output name)"
           if [ -n "$remaining" ]; then
-            printf 'Owned Pods remain:\n%s\n' "$remaining"
+            printf 'Owned Jobs or Pods remain:\n%s\n' "$remaining"
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -650,6 +684,42 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-live-linux
+          path: ${{ env.COVERAGE_FILE }}
+          include-hidden-files: true
+          if-no-files-found: error
+
+  live-macos:
+    name: Live macOS Seatbelt on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel]
+    env:
+      COVERAGE_FILE: .coverage.live-macos-${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --all-extras --all-groups
+      - name: Run every Seatbelt case
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/isolattice-macos.xml"
+          uv run --no-sync pytest tests/integration/test_macos_backend.py $COVERAGE_ARGS --junitxml="$report"
+          uv run --no-sync python scripts/check_live_skips.py "$report"
+      - name: Show Seatbelt denials on failure
+        if: failure()
+        run: log show --last 10m --style compact --predicate 'subsystem == "com.apple.sandbox.reporting"' | tail -n 200
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-live-macos-${{ matrix.os }}
           path: ${{ env.COVERAGE_FILE }}
           include-hidden-files: true
           if-no-files-found: error
@@ -721,7 +791,15 @@ jobs:
 
   coverage:
     name: Combined coverage
-    needs: [test, live-podman, live-podman-ssh, live-docker, live-kubernetes, live-linux, live-windows]
+    needs:
+      - test
+      - live-podman
+      - live-podman-ssh
+      - live-docker
+      - live-kubernetes
+      - live-linux
+      - live-macos
+      - live-windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

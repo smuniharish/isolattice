@@ -46,8 +46,8 @@ status: runnable
   `## Run` and `## Expected output` sections.
 - `index`: the directory has no scripts of its own and points to scripts in other
   categories (security, process lifecycle, production workflows, platform specific).
-- `proposed`: the feature is not implemented (remote execution, framework
-  integrations). The directory has no scripts and the README says **Proposed.**
+- `proposed`: the feature is not implemented. The directory has no scripts and the
+  README says **Proposed.** No category README currently uses this status.
 
 Runnable scripts sit next to the README and are named after the backend they
 use: `podman_`, `docker_`, `kubernetes_`, `linux_` or `windows_`. They take explicit
@@ -67,15 +67,21 @@ short report and raise on failure.
 | `07-capabilities-and-backends/podman_capabilities.py` | Podman (rootless) | `--connection`, `--image` |
 | `07-capabilities-and-backends/windows_job_capabilities.py` | Windows Job Object | none |
 | `08-native-backends/linux_namespaces.py` | Linux namespaces | optional `--cgroup-root` (default `ISOLATTICE_LINUX_CGROUP_ROOT`) |
+| `08-native-backends/macos_seatbelt.py` | macOS Seatbelt | none |
 | `08-native-backends/windows_appcontainer.py` | Windows AppContainer | none |
 | `08-native-backends/windows_restricted_token.py` | Windows Job Object with restricted token | optional `--python` |
 | `09-container-integrations/docker_isolated_run.py` | Docker API | `--host`, `--image`, optional `--executable`, `--allow-rootful` |
 | `10-kubernetes/kubernetes_isolated_run.py` | Kubernetes | `--kubeconfig`, `--context`, `--namespace`, `--image`, optional `--executable` |
+| `10-kubernetes/kubernetes_network_policy.py` | Kubernetes with enforcing CNI | Same flags; image also provides `/bin/sh` and `nc` for the network probe |
+| `11-remote-execution/podman_remote.py` | Podman (rootless) behind a loopback `RemoteServer` | `--connection`, `--image`; install `isolattice[remote]` |
 | `12-snapshots/podman_workspace_snapshot.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
+| `12-snapshots/podman_signed_snapshot.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful`; install `isolattice[signing]` |
 | `12-snapshots/podman_container_snapshot.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `13-checkpoints/podman_checkpoint.py` | Podman (rootful, CRIU) | `--connection`, `--image`, `--allow-rootful` |
 | `14-customization/podman_custom_extensions.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `15-observability/podman_event_sink.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
+| `15-observability/podman_otel_metrics.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
+| `16-framework-integrations/podman_fastapi.py` | Podman (rootless) | `--connection`, `--image`, optional `--allow-rootful` |
 | `18-failure-scenarios/podman_failures.py` | Podman (rootless) | `--connection`, `--image` |
 
 Run a script from the repository root:

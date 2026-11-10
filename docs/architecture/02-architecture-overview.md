@@ -8,9 +8,9 @@ integrity and error composition. Backends own enforcement and boundary observati
 
 ![Layered architecture: public API, policy, explicit backend, runtime, verified termination and events](../assets/diagrams/architecture-overview.png)
 
-Podman connections may point at a local socket or a remote engine over `ssh://`. A
-native macOS sandbox backend and an Isolattice remote service protocol are proposed
-and not implemented; they appear dashed. macOS hosts use the container backends.
+Podman connections may point at a local socket or a remote engine over `ssh://`.
+`RemoteBackend` reaches a `RemoteServer` that serves one of the other backends on its
+own host. macOS hosts use the native Seatbelt backend or the container backends.
 
 ## Modules
 
@@ -26,6 +26,7 @@ and not implemented; they appear dashed. macOS hosts use the container backends.
 | `isolattice.events` | `EventSink`, `LoggingEventSink`, `SandboxEvent` and `EventKind` |
 | `isolattice.errors` | The exception hierarchy |
 | `isolattice.testing` | `check_artifact_store()` conformance check |
+| `isolattice.remote` | Optional `RemoteServer`, `RemoteBackend`, the placement strategies and the authentication, admission and placement ABCs |
 
 ## Dependency direction
 

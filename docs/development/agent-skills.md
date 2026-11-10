@@ -28,8 +28,8 @@ security-sensitive work.
 | `container-backend` | Docker, Podman, Podman Desktop and Kubernetes adapters |
 | `linux-sandbox-security` | Namespaces, cgroup delegation, Landlock, seccomp, native launcher |
 | `windows-sandbox-security` | Job Objects, AppContainer, restricted tokens, ACLs, suspended launch, brokers |
-| `macos-sandbox-security` | Evaluating Seatbelt, App Sandbox and signed helpers (proposed backend) |
-| `remote-backend` | Remote protocol, scheduling, authentication, leases, failover (proposed backend) |
+| `macos-sandbox-security` | The macOS Seatbelt backend: profile, launcher, identity and probes |
+| `remote-backend` | Remote service protocol, scheduling, authentication, leases, failover, reconciliation |
 | `snapshot-checkpoint` | Workspace and container snapshots, artifact storage, safe archives, CRIU |
 | `security-review` | Reviewing guarantees, threat boundaries, secret handling, escape prevention, dependencies |
 | `testing-and-validation` | Validator tests, backend conformance, live platform tests, CI evidence |

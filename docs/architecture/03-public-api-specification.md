@@ -22,25 +22,35 @@ architectural contract.
 | Runtime | `Sandbox`, `SandboxInstance`, `ExecutionHandle` |
 | Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `ExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
-| Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
+| Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
 | Backend extension | `Backend`, `BackendSession`, `Boundary` |
 | Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `terminate_boundary` |
 | Command extension | `CommandRunner`, `SubprocessRunner` |
-| Artifacts | `ArtifactStore`, `LocalArtifactStore`, `S3ArtifactStore`, `S3Credentials`, `ArtifactManifest`, `ArtifactKind`, `validate_artifact_key` |
-| Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind` |
+| Artifacts | `ArtifactStore`, `ArtifactSigner`, `ArtifactVerifier`, `LocalArtifactStore`, `S3ArtifactStore`, `S3Credentials`, `ArtifactManifest`, `ArtifactSignature`, `ArtifactKind`, `validate_artifact_key` |
+| Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `RecordingEventSink`, `RedactingEventSink`, `AuditLogEventSink`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |
+| Redaction and diagnostics | `Redactor`, `SecretRedactor`, `RegexRedactor`, `SandboxDiagnostics`, `InstanceDiagnostics` |
 | Errors | `SandboxError`, `SandboxCapabilityError`, `SandboxStateError`, `SandboxBackendError`, `SandboxExecutionError`, `SandboxTimeoutError`, `SandboxTerminationError`, `TerminationVerificationError`, `SandboxArtifactError` |
 | Metadata | `__version__` |
 
-`isolattice.testing` additionally provides `check_artifact_store()` and
+`isolattice.testing` additionally provides `check_artifact_store()`,
+`check_authenticator()`, `check_placement_strategy()`, `check_redactor()` and
 `ConformanceError`.
+The optional `isolattice.otel` module provides `OpenTelemetryMetricsEventSink`
+when the `otel` extra is installed.
+The optional `isolattice.signing` module provides Ed25519 artifact key implementations
+when the `signing` extra is installed.
 
 ## Runtime
 
 ```text
 Sandbox(*, backend: Backend, artifact_store: ArtifactStore | None = None,
+        artifact_signer: ArtifactSigner | None = None,
+        trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] | None = None,
+        require_signed_artifacts: bool = False,
         event_sink: EventSink | None = None, staging_directory: PathLike | None = None)
   async __aenter__() / __aexit__()
   async discover() -> tuple[BackendReport, ...]
+  diagnostics() -> SandboxDiagnostics
   async create(*, policy: SandboxPolicy | None = None,
                workspace_snapshot: str | None = None,
                container_snapshot: str | None = None) -> SandboxInstance
@@ -65,13 +75,19 @@ ExecutionHandle
   output() -> AsyncIterator[OutputChunk]  # one consumer
   async wait() -> ExecutionResult
   async cancel(*, force: bool = False) -> TerminationReport | None
+  paused: bool
+  async pause() -> None
+  async resume() -> None
   async checkpoint(key: str) -> ArtifactManifest
   async snapshot_container(key: str) -> ArtifactManifest
 ```
 
 `Sandbox` defaults `event_sink` to `LoggingEventSink()` and `policy` to
 `SandboxPolicy()`. Artifact operations fail with `SandboxCapabilityError` when no
-`artifact_store` was given.
+`artifact_store` was given. When `require_signed_artifacts=True`, restore rejects
+unsigned manifests and publication requires `artifact_signer`. Any manifest that
+contains a signature always requires a matching explicitly trusted verifier.
+Private-key storage and trusted-key distribution remain caller responsibilities.
 
 ## Models
 
@@ -100,6 +116,7 @@ BackendReport(name, available, capabilities: Mapping[Capability, CapabilityEvide
               limitations=(), error=None)
 CapabilityEvidence(state: CapabilityState, detail: str)
 ArtifactManifest(kind: ArtifactKind, backend, format, archive, sha256, size, created_at)
+ArtifactSignature(algorithm, key_id, value)
 ```
 
 ## Execution semantics
@@ -119,7 +136,12 @@ ArtifactManifest(kind: ArtifactKind, backend, format, archive, sha256, size, cre
   verification, and `close()` equals `stop()`. Concurrent calls share one owned stop
   task; repeated calls return its outcome.
 - `snapshot()` requires `workspace=True` and no active execution.
-  `checkpoint()` and `snapshot_container()` require a running execution.
+  `checkpoint()` and `snapshot_container()` require a running execution that is not
+  paused.
+- `pause()` freezes a running execution's whole boundary and `resume()` thaws it;
+  both need a backend reporting `PAUSE`, otherwise `SandboxCapabilityError`. The
+  execution deadline keeps running while paused, and cancelling, stopping or timing
+  out a paused execution resumes it before verified termination.
 
 ## Example
 

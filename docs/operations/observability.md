@@ -23,6 +23,7 @@ object is attached as `record.isolattice_event` for structured handlers.
 | `SANDBOX_CREATED`, `SANDBOX_CLOSED` | An instance is created or closed. |
 | `SANDBOX_CLEANUP_FAILED` | Closing an instance failed. |
 | `EXECUTION_STARTED`, `EXECUTION_FINISHED`, `EXECUTION_FAILED` | An execution starts, finishes or fails. |
+| `EXECUTION_PAUSED`, `EXECUTION_RESUMED` | An execution was frozen or resumed. |
 | `TERMINATION_UNKNOWN` | Termination could not be verified within the deadline. |
 | `LATE_CLEANUP_FINISHED`, `LATE_CLEANUP_FAILED` | Cleanup that continued after its deadline ended. |
 | `ARTIFACT_PUBLISHED`, `ARTIFACT_RESTORED` | A snapshot or checkpoint was stored or restored. |
@@ -53,6 +54,30 @@ class CountingSink(EventSink):
 events and export them from a separate task. If a sink raises, Isolattice logs
 and suppresses the exception, so telemetry never interrupts cleanup.
 
-OpenTelemetry and metrics exporters are proposed but not built in; an
-`EventSink` is the integration point. See the
+## OpenTelemetry metrics
+
+Install the optional extra and pass a meter from the application's provider:
+
+```shell
+pip install "isolattice[otel]"
+```
+
+```python
+from opentelemetry import metrics
+
+from isolattice.otel import OpenTelemetryMetricsEventSink
+
+event_sink = OpenTelemetryMetricsEventSink(metrics.get_meter("my-service.isolattice"))
+sandbox = Sandbox(backend=backend, event_sink=event_sink)
+```
+
+Configure the OpenTelemetry SDK provider, metric reader and exporter in the
+application. The adapter records a counter named
+`isolattice.lifecycle.events`, with `isolattice.event.kind` as its sole attribute.
+The event-kind domain is finite; sandbox IDs, execution IDs, event details,
+artifact keys and workload data are not included. It counts events only; it does
+not create spans or provide an audit log. For a tamper-evident audit log, bounded
+in-memory retention, redaction and diagnostics, see
+[audit, redaction and diagnostics](../api/observability.md). See the
+[OpenTelemetry API reference](../api/otel.md) and
 [observability architecture](../architecture/18-observability.md).

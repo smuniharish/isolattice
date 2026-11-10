@@ -12,7 +12,8 @@ Passed to `Sandbox.create(policy=...)`; `None` means `SandboxPolicy()`.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `network` | `NetworkAccess` | `NONE` | `NONE`, `ENABLED` or `ALLOWLIST` (always rejected); see [network isolation](../guides/network-isolation.md) |
+| `network` | `NetworkAccess` | `NONE` | `NONE`, `ENABLED` or `ALLOWLIST`; see [network isolation](../guides/network-isolation.md) |
+| `egress_allowlist` | `tuple[EgressRule, ...]` | `()` | Nonempty exactly for `ALLOWLIST`; implemented on Kubernetes with a probe image |
 | `read_only_root` | `bool` | `True` | Mount the root filesystem read-only |
 | `memory_bytes` | `int` or `None` | `None` | Per-execution memory cap in bytes |
 | `cpu_cores` | `float` or `None` | `None` | Per-execution hard CPU quota in cores |
@@ -22,7 +23,8 @@ Passed to `Sandbox.create(policy=...)`; `None` means `SandboxPolicy()`.
 | `scratch_inodes` | `int` or `None` | `None` | Inode (file and directory) cap for `/tmp`; needs `scratch_bytes` |
 | `workspace` | `bool` | `False` | Create a persistent per-instance workspace |
 | `required_capabilities` | `tuple[Capability, ...]` | `()` | Capabilities that must be SUPPORTED, or creation fails |
-| `execution_timeout` | `float` | `30.0` | Default seconds per execution; `ExecutionRequest.timeout` overrides it |
+| `execution_timeout` | `float` | `30.0` | Seconds after backend launch; `ExecutionRequest.timeout` overrides it |
+| `startup_timeout` | `float` | `120.0` | Seconds for boundary allocation and verified backend start, separate from execution |
 | `max_concurrent_executions` | `int` | `4` | Active executions allowed per instance |
 | `output_queue_chunks` | `int` | `16` | Streamed chunks (up to 64 KiB each) buffered before backpressure |
 | `stdout_limit` | `int` | `1048576` | Bytes of stdout kept in `ExecutionResult`; `0` keeps none |
@@ -36,6 +38,8 @@ Validation at construction:
   `scratch_bytes` or `workspace=True` respectively; requiring `SNAPSHOTS` needs
   `workspace=True` or `read_only_root=False`.
 - `scratch_inodes` requires `scratch_bytes`.
+- `egress_allowlist` must be nonempty for `ALLOWLIST` and empty for other modes;
+  duplicate rules are rejected. Requiring `NETWORK_ALLOWLIST` needs `ALLOWLIST`.
 
 Backend-specific acceptance is summarized in the
 [capability matrix](capabilities.md#backend-matrix) and the guides for
@@ -88,6 +92,18 @@ On Windows backends `argv[0]` must be an absolute path with a drive letter.
 | `NONE` | `none` |
 | `ENABLED` | `enabled` |
 | `ALLOWLIST` | `allowlist` |
+
+## EgressRule
+
+Frozen destination rule used by `SandboxPolicy.egress_allowlist`.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `cidr` | `str` | required | Canonical IPv4 or IPv6 network, with no host bits (for example `1.1.1.1/32`) |
+| `ports` | `tuple[int, ...]` | `()` | Unique numeric ports from 1 to 65535; empty means all ports of the chosen protocol |
+| `protocol` | `TransportProtocol` | `TCP` | `TCP`, `UDP` or `SCTP` |
+
+No hostname resolution or implicit DNS access is performed.
 
 ## Example
 

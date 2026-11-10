@@ -4,8 +4,8 @@ Follow [AGENTS.md](../AGENTS.md) and the
 [architecture decisions](../docs/architecture/22-architecture-decision-records.md).
 Container, Pod, namespace and AppContainer backends share the host (or node)
 kernel, so kernel, engine, runtime or cluster exploits are out of scope; the
-Windows Job Object backend is not a security boundary. The native macOS backend
-and remote execution remain proposed.
+Windows Job Object backend is not a security boundary. The macOS Seatbelt backend
+runs workloads as the calling user on the shared host kernel.
 Get architecture approval for new subsystems; never advertise proposed or
 limited capabilities as production-qualified support.
 

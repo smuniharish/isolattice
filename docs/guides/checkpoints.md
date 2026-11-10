@@ -90,7 +90,9 @@ What happens:
    --export`. The source keeps running; cancel it when you are done with it. The call
    raises `SandboxStateError` unless the execution is running.
 2. The archive and its SHA-256 manifest are published under `key`, with an
-   `artifact.published` event.
+   `artifact.published` event. Optional caller-configured signing applies to
+   checkpoints as well as filesystem snapshots; see the
+   [signing API](../api/signing.md).
 3. `instance.restore(key, timeout=...)` fetches the archive, re-verifies size and
    digest, and checks that the checkpointed container spec still has the hardened
    shape (unprivileged user, no capabilities, read-only root, private namespaces, no
