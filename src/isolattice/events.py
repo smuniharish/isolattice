@@ -33,6 +33,8 @@ class EventKind(StrEnum):
     EXECUTION_PAUSED = "execution.paused"
     EXECUTION_RESUMED = "execution.resumed"
     EXECUTION_RESTARTING = "execution.restarting"
+    PREFERENCE_UNMET = "capability.preference-unmet"
+    ARTIFACT_DELETED = "artifact.deleted"
 
 
 _WARNINGS = frozenset(
@@ -41,6 +43,7 @@ _WARNINGS = frozenset(
         EventKind.TERMINATION_UNKNOWN,
         EventKind.LATE_CLEANUP_FINISHED,
         EventKind.LATE_CLEANUP_FAILED,
+        EventKind.PREFERENCE_UNMET,
     }
 )
 

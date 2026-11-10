@@ -580,6 +580,136 @@ EXAMPLE_CASES = [
         "podman",
     ),
     (
+        "16-framework-integrations",
+        "podman_starlette.py",
+        (
+            "Primes below 5000: 669",
+            "Fibonacci(90): 2880067194370816120",
+            "Unknown job: 404",
+            "Lifespan cleanup: completed",
+        ),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_asyncio_service.py",
+        (
+            "Concurrent clients served: 3",
+            "square 12 -> 144",
+            "reverse isolattice -> ecittalosi",
+            "Unknown job: refused",
+            "Server closed before sandbox cleanup: True",
+        ),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_jupyter.py",
+        (
+            "Mean: 2.94",
+            "Stdev: 0.336",
+            "Released: True",
+            "Runaway cell terminated: True",
+            "Sandbox closed",
+        ),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_ml_training.py",
+        ("Training: trained", "Model parameters: 3", "Held-out accuracy above 95%: True"),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_data_processing.py",
+        (
+            "Input write: denied",
+            "Rows processed: 6",
+            "Revenue east: 82.47",
+            "Revenue north: 29.99",
+            "Revenue south: 22.50",
+            "Host input unchanged: True",
+        ),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_llm_code.py",
+        (
+            "answer: 385",
+            "steal-secret: absent",
+            "exfiltrate: blocked",
+            "overwrite-system: read-only",
+            "infinite-loop: timed out and terminated",
+        ),
+        "podman-python",
+    ),
+    (
+        "16-framework-integrations",
+        "podman_background_workers.py",
+        (
+            "Jobs processed: 8",
+            "Failed jobs: [4]",
+            "Outputs: 0, 10, 20, 30, failed, 50, 60, 70",
+            "Pool released after workers stopped: True",
+        ),
+        "podman-python",
+    ),
+    (
+        "17-production-workflows",
+        "podman_multi_tenant.py",
+        (
+            "acme usage: (2, 268435456)",
+            "acme third instance: refused",
+            "globex unaffected: True",
+            "Outputs: acme-1, acme-2, globex-1",
+            "acme usage after release: (0, 0)",
+            "Unbounded memory claim: refused",
+            "acme admitted again: acme-again",
+        ),
+        "podman",
+    ),
+    (
+        "17-production-workflows",
+        "podman_code_runner_service.py",
+        (
+            "alice: 42",
+            "alice with network: refused (SandboxCapabilityError)",
+            "alice without memory limit: refused (SandboxCapabilityError)",
+            "mallory: refused (SandboxCapabilityError)",
+            "unknown token: refused (SandboxBackendError)",
+            "Open sessions after requests: 0",
+            "Unreconciled sessions: 0",
+        ),
+        "podman",
+    ),
+    (
+        "17-production-workflows",
+        "podman_failover.py",
+        (
+            "Before outage: job-1 on primary",
+            "Primary closed with sessions open: 0",
+            "After outage: job-2 on standby",
+            "Unreconciled sessions: 0",
+        ),
+        "podman",
+    ),
+    (
+        "17-production-workflows",
+        "podman_production_service.py",
+        (
+            "Debug policy refused by baseline: True",
+            "Tenant instances in use: 2",
+            "Shutdown signal: SIGINT",
+            "Tenant instances after shutdown: 0",
+            "Job outputs: ['10', 'bye', 'hello', 'token=[REDACTED]']",
+            "Audit log verified: True",
+            "Token in audit log: False",
+        ),
+        "podman",
+    ),
+    (
         "03-security",
         "podman_mounts_network.py",
         (
@@ -635,9 +765,13 @@ def test_runnable_examples(
             "podman_otel_metrics.py",
             "podman_otel_tracing.py",
             "podman_fastapi.py",
+            "podman_starlette.py",
+            "podman_jupyter.py",
             "podman_signed_snapshot.py",
             "podman_remote.py",
             "podman_remote_authenticator.py",
+            "podman_code_runner_service.py",
+            "podman_failover.py",
         }
         or os.name != "nt"
         else str(Path(sys.base_prefix) / "python.exe")
@@ -658,6 +792,13 @@ def test_runnable_examples(
         )
     )
     assert code == 0, (stdout, stderr)
+    if filename == "podman_jupyter.py" and sys.platform == "win32":
+        # Windows kernels have no IPC transport; ipykernel always reports its localhost TCP.
+        stderr = b"".join(
+            line
+            for line in stderr.splitlines(keepends=True)
+            if b"Kernel is running over TCP without encryption" not in line
+        )
     assert stderr == b"", stderr
     for text in expected:
         assert text in stdout.decode()
@@ -856,6 +997,46 @@ def test_real_devices_are_denied(podman_config: tuple[str, str]) -> None:
         assert b"BLOCK=" not in result.stdout
         assert b"HOST_DEVICE" not in result.stdout
         assert b"DONE\n" in result.stdout
+
+    asyncio.run(check())
+
+
+def test_real_usage_reads_the_container_cgroup(podman_config: tuple[str, str]) -> None:
+    connection, image = podman_config
+    # 32 MiB in the tmpfs is charged to the container's memory cgroup.
+    probe = (
+        "dd if=/dev/zero of=/tmp/fill bs=1048576 count=32 2>/dev/null; "
+        "end=$(($(date +%s) + 2)); while [ $(date +%s) -lt $end ]; do :; done; "
+        "sleep 60 & echo ready; sleep 60; echo done"
+    )
+
+    async def check() -> None:
+        backend = PodmanBackend(connection=connection, image=image)
+        policy = SandboxPolicy(
+            scratch_bytes=64 * 1048576, execution_timeout=120, termination=fast_termination()
+        )
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
+            async for chunk in handle.output():
+                if b"ready" in chunk.data:
+                    break
+            first = await handle.usage()
+            await asyncio.sleep(0.5)
+            second = await handle.usage()
+            report = await handle.cancel()
+        assert first.memory_bytes is not None
+        assert first.memory_bytes >= 32 * 1048576
+        assert first.processes is not None
+        assert first.processes >= 3
+        assert first.cpu_seconds is not None
+        assert first.cpu_seconds >= 0.5
+        assert second.cpu_seconds is not None
+        assert second.cpu_seconds >= first.cpu_seconds
+        assert report is not None
+        assert report.resources_released
 
     asyncio.run(check())
 

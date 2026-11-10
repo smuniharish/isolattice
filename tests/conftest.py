@@ -156,4 +156,10 @@ def example_config(request: pytest.FixtureRequest) -> tuple[str, str, bool]:
     if profile == "podman-checkpoint":
         connection, image = _checkpoint_connection()
         return connection, image, True
+    if profile == "podman-python":
+        # Framework examples run Python inside the container, so they need a Python image.
+        if not os.environ.get("ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE"):
+            pytest.skip("set ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE to a local Python image")
+        connection, _ = _connection("ISOLATTICE_TEST_PODMAN")
+        return connection, os.environ["ISOLATTICE_TEST_PODMAN_PYTHON_IMAGE"], False
     pytest.fail(f"unknown example profile: {profile!r}")

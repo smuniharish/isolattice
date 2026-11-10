@@ -25,10 +25,12 @@ from typing import TYPE_CHECKING, Self, override
 
 from aiohttp import WSMsgType, web
 
+from .._artifacts import stage, unstage
 from .._async import discard_remaining, raise_combined, reap_attach, root_exit, settle
 from ..backend import Backend, BackendSession, Boundary
 from ..contracts import ExtensionPoint
 from ..errors import (
+    SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxError,
@@ -57,7 +59,10 @@ from ._wire import (
     CHANNEL_STDIN_EOF,
     CHANNEL_STDOUT,
     CHUNK_SIZE,
+    DIGEST_HEADER,
+    MAX_ARTIFACT_BYTES,
     MAX_FRAME,
+    SHA256,
     TICKET_HEADER,
 )
 
@@ -76,9 +81,9 @@ _RECONCILE_INTERVAL = 30.0
 _JOURNAL_RETENTION = 7 * 24 * 3600.0
 _DRAIN_TIMEOUT = 5.0
 _MAX_BODY = 4 * 1024 * 1024
+_TRANSFER_CHUNK = 1024 * 1024
 _NOT_PROXIED = (
     Capability.SNAPSHOTS,
-    Capability.CHECKPOINTS,
     Capability.PAUSE,
     Capability.BIND_MOUNTS,
 )
@@ -172,6 +177,8 @@ class _Execution:
     attached: web.WebSocketResponse | None = None
     force: asyncio.Event = field(default_factory=asyncio.Event)
     termination: asyncio.Task[TerminationReport] | None = None
+    # The uploaded checkpoint of a restored execution, kept until it is terminated.
+    staging: Path | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -224,6 +231,8 @@ def _classify(error: BaseException) -> tuple[str, int, str, TerminationReport | 
             return "termination", 500, str(error), error.report
         case SandboxCapabilityError():
             return "capability", 422, str(error), None
+        case SandboxArtifactError():
+            return "artifact", 422, str(error), None
         case SandboxStateError():
             return "state", 409, str(error), None
         case SandboxExecutionError():
@@ -434,12 +443,17 @@ class RemoteServer:
                 web.get("/v1/capabilities", self._capabilities),
                 web.post("/v1/sessions", self._create_session),
                 web.post(session + "/heartbeat", self._heartbeat),
+                web.get(session + "/environment", self._environment),
+                web.post(session + "/environment/check", self._check_environment),
+                web.post(session + "/restores/{execution_id}", self._restore_execution),
                 web.delete(session, self._delete_session),
                 web.post(session + "/executions", self._create_execution),
                 web.post(execution + "/start", self._start_execution),
                 web.get(execution + "/exit", self._exit_code),
                 web.post(execution + "/terminate", self._terminate_execution),
                 web.post(execution + "/force", self._force_execution),
+                web.post(execution + "/checkpoint", self._checkpoint_execution),
+                web.get(execution + "/usage", self._usage),
                 web.get("/v1/attach", self._attach),
             ]
         )
@@ -616,13 +630,7 @@ class RemoteServer:
                 raise _ApiError("conflict", 409, "the execution was already terminated")
             execution = session.executions.get(execution_id)
             if execution is None:
-                running = sum(
-                    1
-                    for item in session.executions.values()
-                    if item.termination is None or not item.termination.done()
-                )
-                if running >= session.policy.max_concurrent_executions:
-                    raise _ApiError("capacity", 503, "the session is at max_concurrent_executions")
+                self._admit_execution(session)
                 execution = _Execution(
                     execution_id,
                     digest,
@@ -639,6 +647,16 @@ class RemoteServer:
         boundary = await asyncio.shield(created)
         return web.json_response({"name": boundary.name})
 
+    @staticmethod
+    def _admit_execution(session: _Session) -> None:
+        running = sum(
+            1
+            for item in session.executions.values()
+            if item.termination is None or not item.termination.done()
+        )
+        if running >= session.policy.max_concurrent_executions:
+            raise _ApiError("capacity", 503, "the session is at max_concurrent_executions")
+
     async def _create(self, session: _Session, execution: _Execution) -> Boundary:
         def register(boundary: Boundary) -> None:
             if execution.boundary is not None and execution.boundary is not boundary:
@@ -647,6 +665,154 @@ class RemoteServer:
 
         return await session.backend.create_boundary(
             execution.request, session.sandbox_id, execution.execution_id, register
+        )
+
+    async def _environment(self, request: web.Request) -> web.Response:
+        session = self._active(request)
+        environment = await session.backend.artifact_environment()
+        return web.json_response({"environment": dict(environment)})
+
+    async def _check_environment(self, request: web.Request) -> web.Response:
+        session = self._active(request)
+        body = _wire.fields(await _body(request), "environment check", "environment")
+        await session.backend.check_restore_environment(
+            _wire.decode_environment(body["environment"])
+        )
+        return web.json_response({})
+
+    def _running_boundary(self, execution: _Execution) -> Boundary:
+        started = execution.started
+        if (
+            execution.boundary is None
+            or started is None
+            or not started.done()
+            or started.cancelled()
+            or started.exception() is not None
+            or execution.termination is not None
+        ):
+            raise _ApiError("state", 409, "the execution is not running")
+        return execution.boundary
+
+    async def _usage(self, request: web.Request) -> web.Response:
+        session = self._active(request)
+        boundary = self._running_boundary(self._execution(request, session))
+        usage = await session.backend.boundary_usage(boundary)
+        return web.json_response(_wire.encode_usage(usage))
+
+    async def _checkpoint_execution(self, request: web.Request) -> web.StreamResponse:
+        session = self._active(request)
+        execution = self._execution(request, session)
+        body = _wire.fields(await _body(request), "checkpoint request", "leave_running")
+        leave_running = body["leave_running"]
+        if type(leave_running) is not bool:
+            raise _wire.WireError("leave_running must be a boolean")
+        boundary = self._running_boundary(execution)
+        staging = await stage(None)
+        try:
+            archive = staging / "checkpoint"
+            await session.backend.checkpoint(boundary, archive, leave_running=leave_running)
+            size, digest = await asyncio.to_thread(_wire.file_digest, archive)
+            if size > MAX_ARTIFACT_BYTES:
+                raise SandboxArtifactError("the checkpoint exceeds the remote transfer limit")
+            response = web.StreamResponse(
+                headers={DIGEST_HEADER: digest, "Content-Type": "application/octet-stream"}
+            )
+            response.content_length = size
+            handle = await asyncio.to_thread(archive.open, "rb")
+            try:
+                await response.prepare(request)
+                while chunk := await asyncio.to_thread(handle.read, _TRANSFER_CHUNK):
+                    await response.write(chunk)
+            finally:
+                await asyncio.to_thread(handle.close)
+            await response.write_eof()
+            return response
+        finally:
+            await unstage(staging)
+
+    async def _restore_execution(self, request: web.Request) -> web.Response:
+        session = self._active(request)
+        execution_id = _wire.identifier(request.match_info["execution_id"], "execution")
+        expected = request.headers.get(DIGEST_HEADER, "")
+        if SHA256.fullmatch(expected) is None:
+            raise _wire.WireError(f"{DIGEST_HEADER} must be a lowercase SHA-256 digest")
+        length = request.content_length
+        if length is None or not 0 < length <= MAX_ARTIFACT_BYTES:
+            raise _wire.WireError("a checkpoint upload needs a Content-Length within its limit")
+        digest = "restore:" + expected
+        async with session.lock:
+            if execution_id in session.tombstones:
+                raise _ApiError("conflict", 409, "the execution was already terminated")
+            execution = session.executions.get(execution_id)
+            if execution is not None:
+                if execution.digest != digest:
+                    raise _ApiError(
+                        "conflict", 409, "the execution ID was used for another request"
+                    )
+                upload = False
+            else:
+                self._admit_execution(session)
+                execution = _Execution(
+                    execution_id,
+                    digest,
+                    ExecutionRequest(argv=(_wire.RESTORED_ARGV,)),
+                    asyncio.Queue(session.policy.output_queue_chunks),
+                )
+                session.executions[execution_id] = execution
+                upload = True
+        if upload:
+            await self._receive_checkpoint(request, session, execution, expected, length)
+        created = execution.created
+        if created is None:
+            raise _ApiError("state", 409, "the checkpoint upload is still in progress")
+        boundary = await asyncio.shield(created)
+        return web.json_response({"name": boundary.name})
+
+    async def _receive_checkpoint(
+        self,
+        request: web.Request,
+        session: _Session,
+        execution: _Execution,
+        expected: str,
+        length: int,
+    ) -> None:
+        staging = await stage(None)
+        archive = staging / "checkpoint"
+        try:
+            hasher = hashlib.sha256()
+            size = 0
+            handle = await asyncio.to_thread(archive.open, "xb")
+            try:
+                async for chunk in request.content.iter_chunked(_TRANSFER_CHUNK):
+                    size += len(chunk)
+                    if size > length:
+                        raise _wire.WireError("the checkpoint upload exceeds its Content-Length")
+                    hasher.update(chunk)
+                    await asyncio.to_thread(handle.write, chunk)
+            finally:
+                await asyncio.to_thread(handle.close)
+            if size != length or hasher.hexdigest() != expected:
+                raise _wire.WireError("the uploaded checkpoint does not match its digest")
+            async with session.lock:
+                if execution.termination is not None:
+                    raise _ApiError("state", 409, "the execution was terminated during upload")
+                execution.staging = staging
+                execution.created = asyncio.create_task(self._restore(session, execution, archive))
+        except BaseException:
+            async with session.lock:
+                if execution.termination is None and execution.created is None:
+                    session.executions.pop(execution.execution_id, None)
+            await unstage(staging)
+            raise
+
+    async def _restore(self, session: _Session, execution: _Execution, archive: Path) -> Boundary:
+        def register(boundary: Boundary) -> None:
+            if execution.boundary is not None and execution.boundary is not boundary:
+                raise SandboxBackendError("backend attempted to replace an owned boundary")
+            execution.boundary = boundary
+
+        return await session.backend.restore_boundary(
+            archive, session.sandbox_id, execution.execution_id, register
         )
 
     async def _start_execution(self, request: web.Request) -> web.Response:
@@ -864,6 +1030,12 @@ class RemoteServer:
                 )
         if execution.attached is not None:
             await execution.attached.close()
+        if execution.staging is not None:
+            staging, execution.staging = execution.staging, None
+            try:
+                await unstage(staging)
+            except BaseException as error:
+                failures.append(error)
         raise_combined("remote boundary cleanup failed", *failures)
         if report is None:
             raise SandboxBackendError("the backend returned no termination report")

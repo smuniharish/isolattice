@@ -18,10 +18,59 @@ from .contracts import ExtensionPoint
 from .errors import SandboxCapabilityError
 from .models import BackendReport, Capability, CapabilityState, SandboxPolicy
 
-__all__ = ["BackendResolver", "Candidate", "CapabilityResolver", "select_backend"]
+__all__ = [
+    "BackendResolver",
+    "Candidate",
+    "CapabilityResolver",
+    "policy_compatibility",
+    "select_backend",
+]
 
 MAX_CANDIDATES = 64
 MAX_REASON = 300
+
+
+def policy_compatibility(
+    policy: SandboxPolicy,
+    report: BackendReport,
+    *,
+    max_evidence_age: float | None = None,
+    now: float | None = None,
+) -> tuple[str, ...]:
+    """Explain why ``report`` cannot satisfy ``policy``; empty when it can.
+
+    Only required capabilities are checked; preferences never make a backend
+    incompatible. With ``max_evidence_age``, evidence older than that many seconds
+    (or stamped in the future) is refused as stale.
+    """
+    if not isinstance(policy, SandboxPolicy):
+        raise TypeError("policy must be a SandboxPolicy")
+    if not isinstance(report, BackendReport):
+        raise TypeError("report must be a BackendReport")
+    if not report.available:
+        return (f"unavailable: {report.error or 'no reason reported'}",)
+    reasons: list[str] = []
+    if max_evidence_age is not None and not report.is_fresh(max_evidence_age, now=now):
+        reasons.append(
+            f"evidence is {report.age(now=now):.0f}s old, beyond the {max_evidence_age}s limit"
+        )
+    for capability in policy.required_capabilities:
+        evidence = report.capabilities.get(capability)
+        if evidence is None:
+            reasons.append(f"{capability.value} has no evidence")
+        elif evidence.state is not CapabilityState.SUPPORTED:
+            reasons.append(f"{capability.value} is {evidence.state.value}")
+    return tuple(reasons)
+
+
+def unmet_preferences(policy: SandboxPolicy, report: BackendReport) -> tuple[Capability, ...]:
+    """Return the policy's preferred capabilities that ``report`` does not support."""
+    return tuple(
+        capability
+        for capability in policy.preferred_capabilities
+        if (evidence := report.capabilities.get(capability)) is None
+        or evidence.state is not CapabilityState.SUPPORTED
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,20 +81,13 @@ class Candidate:
     report: BackendReport | None
     error: str | None = None
 
-    def unsatisfied(self, policy: SandboxPolicy) -> tuple[str, ...]:
+    def unsatisfied(
+        self, policy: SandboxPolicy, *, max_evidence_age: float | None = None
+    ) -> tuple[str, ...]:
         """Return why this candidate cannot satisfy ``policy``; empty when it can."""
         if self.report is None:
             return (f"discovery failed: {self.error}",)
-        if not self.report.available:
-            return (f"unavailable: {self.report.error or 'no reason reported'}",)
-        reasons: list[str] = []
-        for capability in policy.required_capabilities:
-            evidence = self.report.capabilities.get(capability)
-            if evidence is None:
-                reasons.append(f"{capability.value} has no evidence")
-            elif evidence.state is not CapabilityState.SUPPORTED:
-                reasons.append(f"{capability.value} is {evidence.state.value}")
-        return tuple(reasons)
+        return policy_compatibility(policy, self.report, max_evidence_age=max_evidence_age)
 
 
 class BackendResolver(ExtensionPoint):
@@ -67,35 +109,55 @@ class CapabilityResolver(BackendResolver):
     Args:
         prefer: Capabilities that are not required but break ties: among the
             candidates satisfying the policy, the one supporting the most preferred
-            capabilities wins, and earlier candidates win equal counts.
+            capabilities wins, and earlier candidates win equal counts. The policy's
+            own ``preferred_capabilities`` are added to this list.
+        max_evidence_age: Refuse candidates whose discovery evidence is older than
+            this many seconds.
     """
 
-    def __init__(self, *, prefer: Sequence[Capability] = ()) -> None:
+    def __init__(
+        self, *, prefer: Sequence[Capability] = (), max_evidence_age: float | None = None
+    ) -> None:
         if isinstance(prefer, (str, bytes)) or not all(
             isinstance(item, Capability) for item in prefer
         ):
             raise TypeError("prefer must be a sequence of Capability values")
+        if max_evidence_age is not None and (
+            isinstance(max_evidence_age, bool)
+            or not isinstance(max_evidence_age, (int, float))
+            or not max_evidence_age > 0
+            or max_evidence_age == float("inf")
+        ):
+            raise ValueError("max_evidence_age must be a positive, finite number of seconds")
         self._prefer = tuple(dict.fromkeys(prefer))
+        self._max_age = max_evidence_age
 
-    def _score(self, candidate: Candidate) -> int:
+    def _score(self, policy: SandboxPolicy, candidate: Candidate) -> int:
         assert candidate.report is not None
+        wanted = dict.fromkeys((*self._prefer, *policy.preferred_capabilities))
         return sum(
             1
-            for capability in self._prefer
+            for capability in wanted
             if (evidence := candidate.report.capabilities.get(capability)) is not None
             and evidence.state is CapabilityState.SUPPORTED
         )
 
     async def resolve(self, policy: SandboxPolicy, candidates: Sequence[Candidate]) -> Backend:
         """Return the best satisfying candidate or explain every refusal."""
-        eligible = [candidate for candidate in candidates if not candidate.unsatisfied(policy)]
+        age = self._max_age
+        eligible = [
+            candidate
+            for candidate in candidates
+            if not candidate.unsatisfied(policy, max_evidence_age=age)
+        ]
         if not eligible:
             reasons = "; ".join(
-                f"#{index} {_name(candidate)}: {', '.join(candidate.unsatisfied(policy))}"
+                f"#{index} {_name(candidate)}: "
+                f"{', '.join(candidate.unsatisfied(policy, max_evidence_age=age))}"
                 for index, candidate in enumerate(candidates, 1)
             )
             raise SandboxCapabilityError(f"no backend satisfies the policy ({reasons})")
-        best = max(eligible, key=self._score)
+        best = max(eligible, key=lambda candidate: self._score(policy, candidate))
         return best.backend
 
 

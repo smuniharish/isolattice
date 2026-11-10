@@ -753,3 +753,85 @@ def test_linux_examples(
     for text in expected:
         assert text in completed.stdout.decode()
     assert subgroups(linux_cgroup_root) == []
+
+
+PLATFORM_REPORT = ROOT / "examples" / "19-platform-specific" / "platform_report.py"
+
+
+def test_platform_report_gates_on_discovered_evidence(linux_cgroup_root: str) -> None:
+    environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    environment.pop("ISOLATTICE_LINUX_CGROUP_ROOT", None)
+    configured = subprocess.run(
+        [
+            sys.executable,
+            str(PLATFORM_REPORT),
+            "--cgroup-root",
+            linux_cgroup_root,
+            "--require",
+            "linux-namespaces",
+        ],
+        capture_output=True,
+        timeout=120,
+        env=environment,
+        check=False,
+    )
+    assert configured.returncode == 0, configured
+    assert configured.stderr == b"", configured.stderr
+    assert "linux-namespaces: available=True (" in configured.stdout.decode()
+    assert "Required backends available: linux-namespaces" in configured.stdout.decode()
+    unconfigured = subprocess.run(
+        [sys.executable, str(PLATFORM_REPORT), "--require", "linux-namespaces"],
+        capture_output=True,
+        timeout=120,
+        env=environment,
+        check=False,
+    )
+    assert unconfigured.returncode == 1, unconfigured
+    assert "linux-namespaces: not configured" in unconfigured.stdout.decode()
+    assert unconfigured.stderr.decode().strip() == (
+        "required backend unavailable: linux-namespaces"
+    )
+    assert subgroups(linux_cgroup_root) == []
+
+
+def test_usage_reads_the_cgroup_of_the_whole_tree(backend: LinuxNamespaceBackend) -> None:
+    code = """
+        import subprocess, sys, time
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        block = bytearray(64 * 1024 * 1024)
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end:
+            pass
+        print("ready", flush=True)
+        time.sleep(60)
+    """
+
+    async def check() -> None:
+        async with (
+            Sandbox(backend=backend) as sandbox,
+            await sandbox.create(
+                policy=policy(memory_bytes=256 << 20, process_limit=16)
+            ) as instance,
+        ):
+            handle = await instance.start(python(code))
+            seen = b""
+            async for chunk in handle.output():
+                seen += chunk.data
+                if b"ready" in seen:
+                    break
+            first = await handle.usage()
+            await asyncio.sleep(0.2)
+            second = await handle.usage()
+            report = await handle.cancel()
+        assert first.processes is not None
+        assert first.processes >= 2
+        assert first.memory_bytes is not None
+        assert first.memory_bytes >= 64 * 1024 * 1024
+        assert first.cpu_seconds is not None
+        assert first.cpu_seconds >= 0.5
+        assert second.cpu_seconds is not None
+        assert second.cpu_seconds >= first.cpu_seconds
+        assert report is not None
+        assert report.resources_released
+
+    asyncio.run(check())

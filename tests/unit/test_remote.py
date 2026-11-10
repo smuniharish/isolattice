@@ -33,17 +33,21 @@ from isolattice import (
     CapabilityState,
     EgressRule,
     ExecutionRequest,
+    LocalArtifactStore,
     NetworkAccess,
     ResourceBudget,
+    ResourceUsage,
     Sandbox,
+    SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
     TerminationReport,
+    TerminationVerificationError,
 )
-from isolattice.backend import Backend
+from isolattice.backend import Backend, Boundary
 from isolattice.remote import (
     Authenticator,
     EndpointStatus,
@@ -66,9 +70,10 @@ from isolattice.testing import (
     check_placement_strategy,
 )
 from tests.unit.test_async_runtime import FakeSession, request
+from tests.unit.test_runtime_artifacts import WorkspaceSession
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
     from pathlib import Path
 
 ALICE = "a" * 40
@@ -913,5 +918,263 @@ def test_strategies_choose_where_sessions_run(tmp_path: Path) -> None:
                 )
             with pytest.raises(TypeError, match="PlacementStrategy"):
                 RemoteBackend(endpoints, placement=object())  # pyrefly: ignore[bad-argument-type]
+
+    asyncio.run(check())
+
+
+# Checkpoint migration
+
+
+class MigratingSession(WorkspaceSession):
+    """Checkpoints, restores and reports usage; records the environments it checks."""
+
+    def __init__(self, root: Path, environment: dict[str, str]) -> None:
+        super().__init__(root)
+        self.environment = environment
+        self.checked: list[dict[str, str]] = []
+
+    @override
+    async def artifact_environment(self) -> Mapping[str, str]:
+        return self.environment
+
+    @override
+    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+        self.checked.append(dict(recorded))
+        if recorded and recorded != self.environment:
+            raise SandboxArtifactError("the checkpoint was taken on an incompatible engine")
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        return ResourceUsage(memory_bytes=4096, cpu_seconds=0.5, processes=1)
+
+
+class MigratingBackend(ServedBackend):
+    def __init__(self, root: Path, environment: dict[str, str]) -> None:
+        super().__init__()
+        self.root = root
+        self.environment = environment
+        self.migrating: dict[str, MigratingSession] = {}
+
+    @override
+    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        session = MigratingSession(self.root, self.environment)
+        self.migrating[sandbox_id] = session
+        return session  # pyrefly: ignore[bad-return]
+
+
+def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> None:
+    artifacts = tmp_path / "store"
+    artifacts.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    engine = {"engine": "test-1"}
+
+    async def check() -> None:
+        first = MigratingBackend(tmp_path, engine)
+        second = MigratingBackend(tmp_path, engine)
+        async with serving(tmp_path, first) as source, serving(tmp_path, second) as target:
+            for backend, server in ((first, source), (second, target)):
+                remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+                report = await remote.discover()
+                assert report.capabilities[Capability.SNAPSHOTS].state is (
+                    CapabilityState.UNSUPPORTED
+                )
+                del backend
+            store = LocalArtifactStore(artifacts)
+            async with (
+                Sandbox(
+                    backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                    artifact_store=store,
+                    staging_directory=staging,
+                ) as sandbox,
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
+            ):
+                handle = await instance.start(request("import time; time.sleep(30)"))
+                [origin] = first.migrating.values()
+                await origin.started.wait()
+                await handle.started()
+                usage = await handle.usage()
+                assert usage.memory_bytes == 4096
+                manifest = await handle.checkpoint("moved", leave_running=False)
+                assert origin.leave_running == [False]
+                assert dict(manifest.metadata) == engine
+                report = await handle.cancel()
+                assert report is not None
+                assert report.resources_released
+            async with (
+                Sandbox(
+                    backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                    artifact_store=store,
+                    staging_directory=staging,
+                ) as sandbox,
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
+            ):
+                restored = await instance.restore("moved")
+                [destination] = second.migrating.values()
+                await destination.restored_event.wait()
+                assert destination.checked == [engine]
+                assert destination.restored[0].startswith(b"checkpoint:")
+                await destination.started.wait()
+                await restored.cancel(force=True)
+            assert list(staging.iterdir()) == []
+
+    asyncio.run(check())
+
+
+def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path) -> None:
+    store = LocalArtifactStore(tmp_path / "store")
+    (tmp_path / "store").mkdir()
+
+    async def check() -> None:
+        first = MigratingBackend(tmp_path, {"engine": "old"})
+        second = MigratingBackend(tmp_path, {"engine": "new"})
+        async with serving(tmp_path, first) as source, serving(tmp_path, second) as target:
+            async with (
+                Sandbox(
+                    backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                    artifact_store=store,
+                ) as sandbox,
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
+            ):
+                handle = await instance.start(request("import time; time.sleep(30)"))
+                [origin] = first.migrating.values()
+                await origin.started.wait()
+                await handle.started()
+                await handle.checkpoint("old")
+                await handle.cancel(force=True)
+            async with (
+                Sandbox(
+                    backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                    artifact_store=store,
+                ) as sandbox,
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
+            ):
+                with pytest.raises(SandboxArtifactError, match="incompatible engine"):
+                    await instance.restore("old")
+                [destination] = second.migrating.values()
+                assert destination.restored == []
+
+    asyncio.run(check())
+
+
+def test_restore_upload_is_verified_and_bounded(tmp_path: Path) -> None:
+    async def check() -> None:
+        backend = MigratingBackend(tmp_path, {})
+        async with serving(tmp_path, backend) as server:
+            status, created = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=key()
+            )
+            assert status == 200
+            path = f"/v1/sessions/{created['session']}/restores/{uuid.uuid4().hex}"
+            payload = b"checkpoint:archive"
+            good = hashlib.sha256(payload).hexdigest()
+            auth = {"Authorization": f"Bearer {ALICE}"}
+            async with aiohttp.ClientSession() as http:
+                for headers, data, expected in (
+                    ({_wire.DIGEST_HEADER: "0" * 64}, payload, "does not match its digest"),
+                    ({_wire.DIGEST_HEADER: "nope"}, payload, "SHA-256"),
+                    ({_wire.DIGEST_HEADER: good}, b"", "Content-Length"),
+                ):
+                    async with http.post(
+                        server.url + path, data=data, headers={**auth, **headers}
+                    ) as response:
+                        assert response.status == 400
+                        assert expected in (await response.json())["error"]["message"]
+                async with http.post(
+                    server.url + path, data=payload, headers={**auth, _wire.DIGEST_HEADER: good}
+                ) as response:
+                    assert response.status == 200
+                [session] = backend.migrating.values()
+                assert session.restored == [payload]
+                # The same execution ID cannot be reused for another archive.
+                other = hashlib.sha256(b"other").hexdigest()
+                async with http.post(
+                    server.url + path, data=b"other", headers={**auth, _wire.DIGEST_HEADER: other}
+                ) as response:
+                    assert response.status == 409
+            await call(server, "DELETE", f"/v1/sessions/{created['session']}")
+            assert session.closed == 1
+
+    asyncio.run(check())
+
+
+def test_usage_and_checkpoint_codecs() -> None:
+    usage = ResourceUsage(memory_bytes=1, memory_peak_bytes=2, cpu_seconds=0.5, processes=3)
+    assert _wire.decode_usage(_wire.encode_usage(usage)) == usage
+    with pytest.raises(_wire.WireError):
+        _wire.decode_usage({**_wire.encode_usage(usage), "extra": 1})
+    with pytest.raises(_wire.WireError):
+        _wire.decode_usage({**_wire.encode_usage(usage), "processes": -1})
+    with pytest.raises(_wire.WireError, match="too many"):
+        _wire.decode_environment({f"k{index}": "v" for index in range(33)})
+    with pytest.raises(_wire.WireError):
+        _wire.decode_environment(["engine"])
+
+
+# Disconnects
+
+
+async def eventually(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(10):
+        while not condition():  # noqa: ASYNC110 - polls test-owned state without an event
+            await asyncio.sleep(0.01)
+
+
+def test_lost_attach_connection_fails_and_still_terminates(tmp_path: Path) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            async with (
+                Sandbox(backend=remote) as sandbox,
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
+            ):
+                handle = await instance.start(request("import time; time.sleep(60)"))
+                await handle.started()
+                [served] = server._sessions.values()
+                [execution] = served.executions.values()
+                await eventually(lambda: execution.attached is not None)
+                assert execution.attached is not None
+                await execution.attached.close()
+                with pytest.raises(SandboxBackendError, match="attach connection was lost"):
+                    await handle.wait()
+            [session] = backend.sessions.values()
+            assert session.terminations == 1
+            assert all(process.returncode is not None for process in session.processes.values())
+
+    asyncio.run(check())
+
+
+def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)], request_timeout=2.0)
+            policy = SandboxPolicy(
+                termination=TerminationPolicy(graceful_timeout=0.5, cleanup_deadline=2.0)
+            )
+            sandbox = Sandbox(backend=remote)
+            instance = await sandbox.create(policy=policy)
+            handle = await instance.start(request("import time; time.sleep(60)"))
+            await handle.started()
+            # The server releases its sessions; the client can no longer verify.
+            await server.close()
+            with pytest.raises(TerminationVerificationError) as failure:
+                await handle.cancel()
+            report = failure.value.report
+            assert report is not None
+            assert report.state == "unknown"
+            assert not report.resources_released
+            with pytest.raises(BaseExceptionGroup) as stopped:
+                await instance.close()
+            assert stopped.group_contains(TerminationVerificationError, match="retained")
+            await eventually(lambda: not instance.pending_late_cleanups)
+            # The retained session is the operator's to reconcile; it stays unreachable.
+            with pytest.raises(SandboxBackendError, match="could not be reached"):
+                await instance._session.close()
+            with pytest.raises(BaseExceptionGroup):
+                await sandbox.close()
+            [session] = backend.sessions.values()
+            assert session.terminations == 1
 
     asyncio.run(check())

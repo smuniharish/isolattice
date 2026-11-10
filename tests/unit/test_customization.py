@@ -37,6 +37,7 @@ from isolattice import (
     PolicyValidator,
     Redactor,
     ResourceBudget,
+    ResourceController,
     Sandbox,
     SandboxCapabilityError,
     SandboxPolicy,
@@ -118,6 +119,7 @@ def test_every_public_extension_point_is_versioned() -> None:
         PolicyValidator,
         Redactor,
         RemoteAdmission,
+        ResourceController,
         TerminationDriver,
     ):
         assert ExtensionPoint in point.__bases__, point

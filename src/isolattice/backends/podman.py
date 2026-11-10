@@ -34,6 +34,7 @@ from ..models import (
     ExecutionRequest,
     NetworkAccess,
     ResourceBudget,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -353,6 +354,13 @@ def _report(
         ),
         Capability.CHECKPOINTS: _checkpoint_evidence(available, engine),
         Capability.PAUSE: _pause_evidence(available, engine),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            CapabilityState.SUPPORTED
+            if available and engine is not None and engine.cgroup_version == "v2"
+            else CapabilityState.UNSUPPORTED,
+            "engine-reported cgroup v2 statistics of the owned container: memory, "
+            "cumulative CPU time and process count; peak memory is not reported",
+        ),
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
             "nosuid nodev binds of symlink-resolved host paths, read-only and noexec "
@@ -908,6 +916,35 @@ def _validate_spec(data: bytes) -> None:
             raise SandboxArtifactError("checkpoint spec binds a path outside engine storage")
 
 
+def _version_tuple(text: str, parts: int) -> tuple[int, ...] | None:
+    match = re.match(r"\D*?(\d+(?:\.\d+)*)", text)
+    if match is None:
+        return None
+    numbers = tuple(int(item) for item in match.group(1).split("."))
+    return (*numbers, *([0] * parts))[:parts]
+
+
+def _environment_conflicts(recorded: Mapping[str, str], current: Mapping[str, str]) -> list[str]:
+    """Explain why a checkpoint from ``recorded`` cannot restore in ``current``."""
+    problems = [
+        f"{key} differs"
+        for key in ("host.arch", "oci.runtime", "image.id")
+        if recorded.get(key) != current.get(key)
+    ]
+    for key, parts, label in (
+        ("podman.version", 1, "Podman major version differs"),
+        ("host.kernel", 2, "kernel is older than the capturing kernel"),
+        ("oci.version", 3, "OCI runtime is older than the capturing runtime"),
+    ):
+        old = _version_tuple(recorded.get(key, ""), parts)
+        new = _version_tuple(current.get(key, ""), parts)
+        if old is None or new is None:
+            problems.append(f"{key} is missing or unparsable")
+        elif (old != new) if key == "podman.version" else (new < old):
+            problems.append(label)
+    return problems
+
+
 def _inspect_checkpoint(source: Path) -> int | None:
     """Validate a Podman checkpoint export; return the last pre-checkpoint log timestamp."""
     found: dict[str, bytes] = {}
@@ -994,6 +1031,7 @@ class _PodmanSession(BackendSession):
         self._checkpoints = checkpoints
         self._read_only_root = read_only_root
         self._image_id = engine.image_id
+        self._environment: dict[str, str] | None = None
         self._import_attempted = False
         self._pod_name: str | None = None
         self._pod: tuple[str, str] | None = None
@@ -1613,17 +1651,25 @@ class _PodmanSession(BackendSession):
             )
 
     @override
-    async def checkpoint(self, boundary: Boundary, destination: Path) -> None:
+    async def checkpoint(
+        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+    ) -> None:
         self._require_checkpoints()
         observation = await _PodmanDriver(self._engine, self, boundary).observe()
         if observation.state is not BoundaryState.RUNNING:
             raise SandboxExecutionError("only a running Podman container can be checkpointed")
+        # Uncompressed so the runtime can scan the archive for configured secrets.
+        # CRIU refuses to dump an established TCP connection without this flag; restore
+        # closes such connections because Podman cannot keep them under a new name.
         await _invoke(
             self._engine,
             "container checkpoint",
             "container",
             "checkpoint",
-            "--leave-running",
+            *(("--leave-running",) if leave_running else ()),
+            "--tcp-established",
+            "--compress",
+            "none",
             "--export",
             str(destination),
             boundary.boundary_id,
@@ -1649,6 +1695,7 @@ class _PodmanSession(BackendSession):
                 "container restore",
                 "container",
                 "restore",
+                "--tcp-close",
                 "--import",
                 str(source),
                 "--name",
@@ -1790,6 +1837,71 @@ class _PodmanSession(BackendSession):
             resume.error,
             resume.interrupted,
         )
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        if self._engine.cgroup_version != "v2":
+            raise SandboxCapabilityError("Podman resource usage requires a cgroup v2 engine")
+        result = await _invoke(
+            self._engine,
+            "container stats",
+            "stats",
+            "--no-stream",
+            "--no-reset",
+            "--format",
+            "{{json .}}",
+            "--",
+            boundary.boundary_id,
+        )
+        stats = _object(result.stdout, "container stats")
+        if stats.get("ContainerID") != boundary.boundary_id:
+            raise SandboxBackendError("Podman reported statistics for a different container")
+        values: dict[str, int] = {}
+        for key in ("MemUsage", "CPUNano", "PIDs"):
+            value = stats.get(key)
+            if type(value) is not int or value < 0:
+                raise SandboxBackendError(f"Podman reported an invalid {key}")
+            values[key] = value
+        return ResourceUsage(
+            memory_bytes=values["MemUsage"],
+            cpu_seconds=values["CPUNano"] / 1e9,
+            processes=values["PIDs"],
+        )
+
+    @override
+    async def artifact_environment(self) -> Mapping[str, str]:
+        if self._environment is None:
+            result = await _invoke(self._engine, "artifact environment", "info", "--format", "json")
+            info = _object(result.stdout, "artifact environment")
+            host = _mapping(info.get("host"), "host")
+            runtime = _mapping(host.get("ociRuntime"), "OCI runtime")
+            version = _mapping(info.get("version"), "engine version")
+            values = {
+                "podman.version": version.get("Version"),
+                "host.arch": host.get("arch"),
+                "host.kernel": host.get("kernel"),
+                "oci.runtime": runtime.get("name"),
+                "oci.version": str(runtime.get("version", "")).split("\n", 1)[0],
+            }
+            environment = {"image.id": self._image_id}
+            for key, value in values.items():
+                if not isinstance(value, str) or not value or len(value) > 200:
+                    raise SandboxBackendError(f"Podman reported an invalid {key}")
+                environment[key] = value
+            self._environment = environment
+        return dict(self._environment)
+
+    @override
+    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+        if not recorded:
+            # Manifests published before environment recording carry nothing to compare.
+            return
+        current = await self.artifact_environment()
+        problems = _environment_conflicts(recorded, current)
+        if problems:
+            raise SandboxArtifactError(
+                "checkpoint was captured in an incompatible environment: " + "; ".join(problems)
+            )
 
     @override
     async def pause_boundary(self, boundary: Boundary) -> None:
@@ -1950,6 +2062,14 @@ class _PodmanDriver(TerminationDriver):
             code = state.get("ExitCode")
             if type(code) is int:
                 return Observation(BoundaryState.EXITED, code)
+        # A checkpoint without --leave-running stops the tree but keeps the last Pid.
+        if (
+            status == "exited"
+            and state.get("Running") is False
+            and state.get("Checkpointed") is True
+            and type(state.get("ExitCode")) is int
+        ):
+            return Observation(BoundaryState.EXITED, state["ExitCode"])
         return Observation(
             BoundaryState.UNKNOWN,
             detail=f"Podman returned an uncertain container state ({str(status)[:40]})",

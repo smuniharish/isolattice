@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -19,6 +20,7 @@ from .._async import settle
 from ..backend import Backend, BackendSession, Boundary
 from ..backends._cli import reap_client
 from ..errors import (
+    SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxExecutionError,
@@ -32,6 +34,7 @@ from ..models import (
     CapabilityEvidence,
     CapabilityState,
     ExecutionRequest,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -40,14 +43,17 @@ from . import _wire
 from ._placement import EndpointStatus, LeastLoadedPlacement, PlacementStrategy
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
 
 __all__ = ["RemoteBackend", "RemoteEndpoint"]
 
 _MAX_RESPONSE = 4 * 1024 * 1024
+# A checkpoint transfer may take long overall, but never stalls longer than this.
+_TRANSFER_IDLE = 300.0
+_TRANSFER_CHUNK = 1024 * 1024
 _NOT_PROXIED = (
     Capability.SNAPSHOTS,
-    Capability.CHECKPOINTS,
     Capability.PAUSE,
     Capability.BIND_MOUNTS,
 )
@@ -147,6 +153,8 @@ def _remote_error(status: int, payload: object) -> Exception:
     match kind:
         case "capability":
             return SandboxCapabilityError(message)
+        case "artifact":
+            return SandboxArtifactError(message)
         case "state" | "conflict" | "not_found":
             return SandboxStateError(message)
         case "execution":
@@ -159,6 +167,20 @@ def _remote_error(status: int, payload: object) -> Exception:
             return _CapacityError(message)
         case _:
             return SandboxBackendError(message)
+
+
+def _decode(status: int, data: bytes) -> _wire.JSON:
+    if len(data) > _MAX_RESPONSE:
+        raise SandboxBackendError("the remote response exceeded its 4 MiB limit")
+    try:
+        payload: object = json.loads(data)
+    except ValueError:
+        payload = None
+    if status >= 400:
+        raise _remote_error(status, payload)
+    if not isinstance(payload, dict):
+        raise SandboxBackendError("the remote server returned an invalid response")
+    return payload
 
 
 class _Api:
@@ -197,17 +219,101 @@ class _Api:
             raise _TransportError(
                 f"remote endpoint {self.endpoint.base} could not be reached: {type(error).__name__}"
             ) from error
-        if len(data) > _MAX_RESPONSE:
-            raise SandboxBackendError("the remote response exceeded its 4 MiB limit")
+        return _decode(status, data)
+
+    def _transfer_error(self, error: BaseException) -> _TransportError:
+        return _TransportError(
+            f"the checkpoint transfer with {self.endpoint.base} failed: {type(error).__name__}"
+        )
+
+    async def download(
+        self,
+        path: str,
+        body: _wire.JSON,
+        destination: Path,
+        *,
+        timeout: float,  # noqa: ASYNC109 - bounds connecting, not the transfer
+    ) -> None:
+        """Stream an archive to ``destination``, verifying its size and digest."""
+        hasher = hashlib.sha256()
+        size = 0
         try:
-            payload: object = json.loads(data)
-        except ValueError:
-            payload = None
-        if status >= 400:
-            raise _remote_error(status, payload)
-        if not isinstance(payload, dict):
-            raise SandboxBackendError("the remote server returned an invalid response")
-        return payload
+            async with self._http.request(
+                "POST",
+                self.endpoint.base + path,
+                json=body,
+                headers={"Authorization": f"Bearer {self.endpoint.token}"},
+                ssl=self._ssl,
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=max(timeout, 1.0), sock_read=_TRANSFER_IDLE
+                ),
+                allow_redirects=False,
+            ) as response:
+                if response.status >= 400:
+                    _decode(response.status, await response.content.read(_MAX_RESPONSE + 1))
+                expected = response.headers.get(_wire.DIGEST_HEADER, "")
+                length = response.content_length
+                if (
+                    _wire.SHA256.fullmatch(expected) is None
+                    or length is None
+                    or not 0 < length <= _wire.MAX_ARTIFACT_BYTES
+                ):
+                    raise SandboxBackendError(
+                        "the remote checkpoint response has no valid digest or length"
+                    )
+                handle = await asyncio.to_thread(destination.open, "xb")
+                try:
+                    async for chunk in response.content.iter_chunked(_TRANSFER_CHUNK):
+                        size += len(chunk)
+                        if size > length:
+                            raise SandboxArtifactError(
+                                "the remote checkpoint exceeded its declared length"
+                            )
+                        hasher.update(chunk)
+                        await asyncio.to_thread(handle.write, chunk)
+                finally:
+                    await asyncio.to_thread(handle.close)
+        except (aiohttp.ClientError, TimeoutError) as error:
+            raise self._transfer_error(error) from error
+        if size != length or hasher.hexdigest() != expected:
+            raise SandboxArtifactError("the remote checkpoint does not match its digest")
+
+    async def upload(
+        self,
+        path: str,
+        source: Path,
+        *,
+        timeout: float,  # noqa: ASYNC109 - bounds connecting, not the transfer
+    ) -> _wire.JSON:
+        """Stream ``source`` with its digest and return the JSON response."""
+        size, digest = await asyncio.to_thread(_wire.file_digest, source)
+        if not 0 < size <= _wire.MAX_ARTIFACT_BYTES:
+            raise SandboxArtifactError("the checkpoint is empty or exceeds the transfer limit")
+        handle = await asyncio.to_thread(source.open, "rb")
+        try:
+            async with self._http.request(
+                "POST",
+                self.endpoint.base + path,
+                data=handle,
+                headers={
+                    "Authorization": f"Bearer {self.endpoint.token}",
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(size),
+                    _wire.DIGEST_HEADER: digest,
+                },
+                ssl=self._ssl,
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=max(timeout, 1.0), sock_read=_TRANSFER_IDLE
+                ),
+                allow_redirects=False,
+            ) as response:
+                data = await response.content.read(_MAX_RESPONSE + 1)
+                status = response.status
+        except (aiohttp.ClientError, TimeoutError) as error:
+            raise self._transfer_error(error) from error
+        finally:
+            await asyncio.to_thread(handle.close)
+        return _decode(status, data)
 
     async def retry(
         self,
@@ -256,7 +362,7 @@ def _reject_unproxied(policy: SandboxPolicy) -> None:
     if unproxied:
         raise SandboxCapabilityError(
             f"remote sessions do not carry {', '.join(unproxied)}; "
-            "run snapshots, checkpoints and pause on the server host"
+            "run snapshots, pause and bind mounts on the server host"
         )
 
 
@@ -268,7 +374,11 @@ class RemoteBackend(Backend):
     placed in the order chosen by ``placement`` (by default the healthy endpoint
     with the most free capacity first) and fails over only
     when an endpoint definitively rejects it; it never fails over when acceptance
-    is unknown. Snapshots and checkpoints are not carried by the protocol.
+    is unknown. Execution checkpoints and resource usage are proxied when the
+    server's backend supports them: archives stream with a SHA-256 digest and are
+    bounded at 16 GiB, so a checkpoint taken on one server with
+    ``leave_running=False`` can be restored on another to move the workload.
+    Snapshots, pause and bind mounts are not carried by the protocol.
 
     Args:
         endpoints: Servers to place sessions on.
@@ -498,6 +608,16 @@ class _RemoteSession(BackendSession):
     def _execution_path(self, boundary: Boundary) -> str:
         return f"{self._path}/executions/{boundary.execution_id}"
 
+    def _boundary(self, sandbox_id: str, execution_id: str) -> Boundary:
+        _wire.identifier(execution_id, "execution_id")
+        return Boundary(
+            f"{self._remote_id}/{execution_id}",
+            f"remote execution {execution_id} in session {self._remote_id} "
+            f"on {self._api.endpoint.base}",
+            sandbox_id,
+            execution_id,
+        )
+
     @override
     async def create_boundary(
         self,
@@ -506,14 +626,7 @@ class _RemoteSession(BackendSession):
         execution_id: str,
         register: Callable[[Boundary], None],
     ) -> Boundary:
-        _wire.identifier(execution_id, "execution_id")
-        boundary = Boundary(
-            f"{self._remote_id}/{execution_id}",
-            f"remote execution {execution_id} in session {self._remote_id} "
-            f"on {self._api.endpoint.base}",
-            sandbox_id,
-            execution_id,
-        )
+        boundary = self._boundary(sandbox_id, execution_id)
         # Registered before the request, so an unknown outcome is still terminated.
         register(boundary)
         await self._api.retry(
@@ -523,6 +636,62 @@ class _RemoteSession(BackendSession):
             self._deadline(self._policy.startup_timeout),
         )
         return boundary
+
+    @override
+    async def restore_boundary(
+        self,
+        source: Path,
+        sandbox_id: str,
+        execution_id: str,
+        register: Callable[[Boundary], None],
+    ) -> Boundary:
+        boundary = self._boundary(sandbox_id, execution_id)
+        # Registered before the upload, so an unknown outcome is still terminated.
+        register(boundary)
+        await self._api.upload(
+            f"{self._path}/restores/{execution_id}", source, timeout=self._policy.startup_timeout
+        )
+        return boundary
+
+    @override
+    async def checkpoint(
+        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+    ) -> None:
+        await self._api.download(
+            self._execution_path(boundary) + "/checkpoint",
+            {"leave_running": leave_running},
+            destination,
+            timeout=self._timeout,
+        )
+
+    @override
+    async def artifact_environment(self) -> Mapping[str, str]:
+        response = await self._api.retry(
+            "GET", self._path + "/environment", None, self._deadline(self._timeout)
+        )
+        try:
+            return _wire.decode_environment(response.get("environment"))
+        except _wire.WireError as error:
+            raise SandboxBackendError(f"the remote environment is invalid: {error}") from error
+
+    @override
+    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+        await self._api.retry(
+            "POST",
+            self._path + "/environment/check",
+            {"environment": dict(recorded)},
+            self._deadline(self._timeout),
+        )
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        response = await self._api.retry(
+            "GET", self._execution_path(boundary) + "/usage", None, self._deadline(self._timeout)
+        )
+        try:
+            return _wire.decode_usage(response)
+        except _wire.WireError as error:
+            raise SandboxBackendError(f"the remote usage reading is invalid: {error}") from error
 
     @override
     async def start_boundary(

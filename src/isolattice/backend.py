@@ -16,12 +16,13 @@ from .errors import SandboxCapabilityError
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from .models import (
         BackendReport,
         ExecutionRequest,
+        ResourceUsage,
         SandboxPolicy,
         TerminationPolicy,
         TerminationReport,
@@ -151,13 +152,47 @@ class BackendSession(ExtensionPoint):
         """
         raise SandboxCapabilityError("this backend session has no workspace to restore")
 
-    async def checkpoint(self, boundary: Boundary, destination: Path) -> None:
-        """Checkpoint a running boundary to ``destination``, leaving it running.
+    async def checkpoint(
+        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+    ) -> None:
+        """Checkpoint a running boundary to ``destination``.
+
+        With ``leave_running=False`` the workload must not run after its state was
+        captured, so a restore elsewhere moves it instead of duplicating it; the
+        runtime then terminates and verifies the boundary as usual.
 
         Raises:
             SandboxCapabilityError: The session does not support checkpoints.
         """
         raise SandboxCapabilityError("this backend session does not support checkpoints")
+
+    async def artifact_environment(self) -> Mapping[str, str]:
+        """Describe the engine state a checkpoint depends on.
+
+        The runtime records the values in every execution checkpoint's manifest,
+        signs them with it and passes them back to :meth:`check_restore_environment`
+        before the checkpoint is restored. Snapshots are portable and record nothing.
+        """
+        return {}
+
+    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+        """Refuse a checkpoint whose recorded environment this session cannot restore.
+
+        ``recorded`` is empty for checkpoints published before environments were
+        recorded; the restore itself then remains the only compatibility check.
+
+        Raises:
+            SandboxArtifactError: The recorded environment is incompatible.
+        """
+        return
+
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        """Read the current resource usage of a running boundary.
+
+        Raises:
+            SandboxCapabilityError: The session cannot observe resource usage.
+        """
+        raise SandboxCapabilityError("this backend session does not report resource usage")
 
     async def restore_boundary(
         self,

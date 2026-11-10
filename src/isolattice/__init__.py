@@ -28,6 +28,7 @@ from .errors import (
     SandboxCapabilityError,
     SandboxError,
     SandboxExecutionError,
+    SandboxQuotaError,
     SandboxStateError,
     SandboxTerminationError,
     SandboxTimeoutError,
@@ -35,6 +36,7 @@ from .errors import (
 )
 from .events import EventKind, EventSink, LoggingEventSink, SandboxEvent
 from .models import (
+    DISABLEABLE_CAPABILITIES,
     ArtifactKind,
     ArtifactManifest,
     ArtifactSignature,
@@ -49,6 +51,7 @@ from .models import (
     NetworkAccess,
     OutputChunk,
     ResourceBudget,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -67,12 +70,21 @@ from .observability import (
     Redactor,
     RegexRedactor,
     SandboxDiagnostics,
+    SandboxHealth,
     SecretRedactor,
     verify_audit_log,
 )
-from .resolution import BackendResolver, Candidate, CapabilityResolver, select_backend
+from .quotas import QuotaResourceController, ResourceClaim, ResourceController
+from .resolution import (
+    BackendResolver,
+    Candidate,
+    CapabilityResolver,
+    policy_compatibility,
+    select_backend,
+)
 from .runtime import ExecutionHandle, Sandbox, SandboxInstance
 from .s3 import S3ArtifactStore, S3Credentials
+from .shutdown import ShutdownSignals, default_shutdown_signals, shutdown_on_signals
 from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier, LocalArtifactStore
 from .supervision import (
     FailedAttempt,
@@ -90,6 +102,7 @@ except PackageNotFoundError:  # pragma: no cover - only when run from an uninsta
 
 __all__ = [
     "CONTRACT_VERSION",
+    "DISABLEABLE_CAPABILITIES",
     "ArtifactKind",
     "ArtifactManifest",
     "ArtifactSignature",
@@ -136,11 +149,15 @@ __all__ = [
     "OutputChunk",
     "PodmanBackend",
     "PolicyValidator",
+    "QuotaResourceController",
     "RecordingEventSink",
     "RedactingEventSink",
     "Redactor",
     "RegexRedactor",
     "ResourceBudget",
+    "ResourceClaim",
+    "ResourceController",
+    "ResourceUsage",
     "RestartPolicy",
     "S3ArtifactStore",
     "S3Credentials",
@@ -152,13 +169,16 @@ __all__ = [
     "SandboxError",
     "SandboxEvent",
     "SandboxExecutionError",
+    "SandboxHealth",
     "SandboxInstance",
     "SandboxPolicy",
     "SandboxPool",
+    "SandboxQuotaError",
     "SandboxStateError",
     "SandboxTerminationError",
     "SandboxTimeoutError",
     "SecretRedactor",
+    "ShutdownSignals",
     "SubprocessRunner",
     "SupervisedResult",
     "TerminationDriver",
@@ -170,12 +190,15 @@ __all__ = [
     "WindowsAppContainerBackend",
     "WindowsJobBackend",
     "__version__",
+    "default_shutdown_signals",
     "extension_points",
     "inherit_environment",
     "load_trusted_plugin",
+    "policy_compatibility",
     "policy_from_mapping",
     "run_supervised",
     "select_backend",
+    "shutdown_on_signals",
     "terminate_boundary",
     "validate_artifact_key",
     "verify_audit_log",

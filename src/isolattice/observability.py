@@ -19,7 +19,7 @@ from ._async import raise_combined
 from .contracts import ExtensionPoint
 from .errors import SandboxError, SandboxStateError
 from .events import EventSink, SandboxEvent
-from .models import ExecutionResult, OutputChunk
+from .models import BackendReport, ExecutionResult, OutputChunk
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterable, Iterable
@@ -36,6 +36,7 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "SandboxDiagnostics",
+    "SandboxHealth",
     "SecretRedactor",
     "verify_audit_log",
 ]
@@ -622,3 +623,44 @@ class SandboxDiagnostics:
             or item.state == "failed"
             for item in self.instances
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxHealth:
+    """A live health and capacity reading of a :class:`~isolattice.Sandbox` owner.
+
+    Attributes:
+        backend_available: Whether discovery just reported the backend available.
+        report: The fresh discovery report, or ``None`` when discovery failed.
+        error: Why discovery failed or the backend is unavailable.
+        diagnostics: In-memory owner state at the time of the reading.
+        max_instances: The owner's instance capacity, or ``None`` when unbounded.
+    """
+
+    backend_available: bool
+    report: BackendReport | None
+    error: str | None
+    diagnostics: SandboxDiagnostics
+    max_instances: int | None
+
+    @property
+    def instances(self) -> int:
+        """Instances the owner currently tracks."""
+        return len(self.diagnostics.instances)
+
+    @property
+    def remaining_capacity(self) -> int | None:
+        """Instances that can still be created, or ``None`` when unbounded."""
+        if self.max_instances is None:
+            return None
+        return max(0, self.max_instances - self.instances)
+
+    @property
+    def healthy(self) -> bool:
+        """Whether the backend is available and no cleanup is pending or failed."""
+        return self.backend_available and self.diagnostics.healthy
+
+    @property
+    def accepting(self) -> bool:
+        """Whether ``create()`` can currently admit another instance."""
+        return self.healthy and self.diagnostics.state == "open" and self.remaining_capacity != 0

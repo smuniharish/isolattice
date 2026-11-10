@@ -29,6 +29,7 @@ from .errors import (
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxExecutionError,
+    SandboxQuotaError,
     SandboxStateError,
     SandboxTimeoutError,
     TerminationVerificationError,
@@ -40,14 +41,18 @@ from .models import (
     ArtifactManifest,
     ArtifactSignature,
     BackendReport,
+    Capability,
     ExecutionRequest,
     ExecutionResult,
     OutputChunk,
+    ResourceUsage,
     SandboxPolicy,
     TerminationReport,
     validate_artifact_key,
 )
-from .observability import InstanceDiagnostics, SandboxDiagnostics
+from .observability import InstanceDiagnostics, SandboxDiagnostics, SandboxHealth
+from .quotas import ResourceClaim, ResourceController, validate_tenant
+from .resolution import unmet_preferences
 from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier
 
 if TYPE_CHECKING:
@@ -61,6 +66,10 @@ _DRAIN_TIMEOUT = 5.0
 _MAX_ARTIFACT_BYTES = 16 * 1024**3
 _MAX_ARCHIVE_MEMBERS = 1_000_000
 _RESTORED_ARGV = "isolattice-restored-checkpoint"
+_SCAN_CHUNK = 1024 * 1024
+_MAX_ARTIFACT_SECRETS = 64
+_MIN_SECRET_BYTES = 4
+_MAX_SECRET_BYTES = 4096
 _logger = logging.getLogger("isolattice")
 
 
@@ -78,6 +87,26 @@ def _sole_error(grouped: BaseExceptionGroup[BaseException]) -> BaseException:
     while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
         error = error.exceptions[0]
     return error
+
+
+def _require_enabled(policy: SandboxPolicy, capability: Capability, action: str) -> None:
+    if capability in policy.disabled_capabilities:
+        raise SandboxCapabilityError(
+            f"{action} is refused because the policy disables {capability.value}"
+        )
+
+
+def _contains_secret(archive: Path, secrets: tuple[bytes, ...]) -> bool:
+    """Stream ``archive`` and report whether any secret appears in its raw bytes."""
+    overlap = max(len(secret) for secret in secrets) - 1
+    tail = b""
+    with archive.open("rb") as file:
+        while chunk := file.read(_SCAN_CHUNK):
+            window = tail + chunk
+            if any(secret in window for secret in secrets):
+                return True
+            tail = window[-overlap:] if overlap else b""
+    return False
 
 
 def _capture(buffer: bytearray, data: bytes, limit: int) -> bool:
@@ -108,7 +137,20 @@ async def _publish(
     try:
         archive = staging / "archive"
         await produce(archive)
+        secrets = owner._artifact_secrets
+        if secrets and await asyncio.to_thread(_contains_secret, archive, secrets):
+            raise SandboxArtifactError(
+                "the artifact contains a configured secret and was not published"
+            )
+        # Only process state depends on the capturing engine; file archives are portable.
+        environment = (
+            await session.artifact_environment()
+            if kind is ArtifactKind.EXECUTION_CHECKPOINT
+            else {}
+        )
         manifest = await _artifacts.seal(kind, session.backend_name, archive_format, archive, key)
+        if environment:
+            manifest = replace(manifest, metadata=environment)
         if owner._artifact_signer is not None:
             signer = owner._artifact_signer
             algorithm = signer.algorithm
@@ -189,6 +231,8 @@ async def _fetch(
             archive_format=archive_format,
             max_bytes=_MAX_ARTIFACT_BYTES,
         )
+        if kind is ArtifactKind.EXECUTION_CHECKPOINT:
+            await session.check_restore_environment(manifest.metadata)
         if validate is not None:
             await validate(archive)
     except BaseException as error:
@@ -251,6 +295,7 @@ class ExecutionHandle:
         self._cancel_requested = False
         self._artifact_lock = asyncio.Lock()
         self._paused = False
+        self._moving = False
         self._observed = False
         self._stdout = bytearray()
         self._stderr = bytearray()
@@ -356,6 +401,61 @@ class ExecutionHandle:
         """Whether :meth:`pause` took effect and no later :meth:`resume` has succeeded."""
         return self._paused
 
+    @property
+    def state(self) -> Literal["starting", "running", "paused", "cleaning_up", "finished"]:
+        """The execution's lifecycle state.
+
+        ``starting`` covers boundary allocation and backend start, ``running`` begins
+        once the workload was launched, ``cleaning_up`` once the workload ended or
+        was stopped and ``finished`` once termination was verified or failed.
+        """
+        if self._task.done():
+            return "finished"
+        if self._cleanup_deadline is not None or self._cancel_requested:
+            return "cleaning_up"
+        if self._paused:
+            return "paused"
+        return "running" if self._launched.is_set() else "starting"
+
+    @property
+    def boundary_id(self) -> str | None:
+        """The backend's immutable identity of this execution's boundary, once allocated."""
+        return None if self._boundary is None else self._boundary.boundary_id
+
+    @property
+    def boundary_name(self) -> str | None:
+        """The backend resource name used in reconciliation notes, once allocated."""
+        return None if self._boundary is None else self._boundary.name
+
+    async def started(self) -> None:
+        """Wait until the workload was launched inside its verified boundary.
+
+        Raises:
+            SandboxStateError: The execution ended before its workload started;
+                :meth:`wait` reports why.
+        """
+        launched = asyncio.create_task(self._launched.wait())
+        try:
+            await asyncio.wait((launched, self._task), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            launched.cancel()
+            await asyncio.gather(launched, return_exceptions=True)
+        if not self._launched.is_set():
+            raise SandboxStateError("the execution ended before its workload started")
+
+    async def usage(self) -> ResourceUsage:
+        """Read the current resource usage of this running execution's boundary.
+
+        Raises:
+            SandboxStateError: The execution is not running.
+            SandboxCapabilityError: The backend cannot report resource usage.
+        """
+        boundary = self._running_boundary("observed")
+        usage = await self._session.boundary_usage(boundary)
+        if not isinstance(usage, ResourceUsage):
+            raise SandboxBackendError("backend returned no ResourceUsage")
+        return usage
+
     async def pause(self) -> None:
         """Freeze every process of this running execution until :meth:`resume`.
 
@@ -367,6 +467,7 @@ class ExecutionHandle:
             SandboxStateError: The execution is not running or is already paused.
             SandboxCapabilityError: The backend does not support pausing.
         """
+        _require_enabled(self._instance.policy, Capability.PAUSE, "pausing")
         async with self._artifact_lock:
             boundary = self._running_boundary("paused")
             if self._paused:
@@ -391,17 +492,40 @@ class ExecutionHandle:
             self._paused = False
         self._instance._emit(EventKind.EXECUTION_RESUMED, self.execution_id)
 
-    async def checkpoint(self, key: str) -> ArtifactManifest:
-        """Checkpoint the running workload into the artifact store, leaving it running.
+    async def checkpoint(self, key: str, *, leave_running: bool = True) -> ArtifactManifest:
+        """Checkpoint the running workload into the artifact store.
 
         The archive contains workload memory and must be protected like the workload.
 
         Args:
             key: A new artifact key; see :func:`isolattice.validate_artifact_key`.
+            leave_running: With ``False`` the workload is stopped as part of the
+                checkpoint, so restoring it elsewhere moves it rather than copying
+                it. This execution then ends as cancelled; :meth:`cancel` returns
+                its verified termination report. If the checkpoint fails after the
+                backend stopped the workload, the execution also ends as cancelled.
 
         Returns:
             The integrity manifest published with the checkpoint.
         """
+        if not isinstance(leave_running, bool):
+            raise TypeError("leave_running must be a bool")
+        _require_enabled(self._instance.policy, Capability.CHECKPOINTS, "checkpointing")
+
+        async def produce(archive: Path) -> None:
+            if leave_running:
+                await self._session.checkpoint(boundary, archive)
+                return
+            # Set first: once the backend stops the workload, its exit is not a result.
+            self._moving = True
+            try:
+                await self._session.checkpoint(boundary, archive, leave_running=False)
+            except BaseException:
+                if not self._task.done() and self._work is not None and not self._work.done():
+                    self._moving = False
+                raise
+            self._request_stop()
+
         async with self._artifact_lock:
             boundary = self._running_boundary("checkpointed")
             self._require_unpaused("checkpointing")
@@ -413,7 +537,7 @@ class ExecutionHandle:
                 ArtifactKind.EXECUTION_CHECKPOINT,
                 _artifacts.CHECKPOINT_FORMAT,
                 key,
-                lambda archive: self._session.checkpoint(boundary, archive),
+                produce,
             )
 
     async def snapshot_container(self, key: str) -> ArtifactManifest:
@@ -434,6 +558,7 @@ class ExecutionHandle:
             await self._session.snapshot_boundary(boundary, archive)
             await _validate_rootfs(archive)
 
+        _require_enabled(self._instance.policy, Capability.SNAPSHOTS, "snapshotting")
         async with self._artifact_lock:
             boundary = self._running_boundary("snapshotted")
             self._require_unpaused("snapshotting")
@@ -641,6 +766,9 @@ class ExecutionHandle:
             failure.report = self._termination
         if failure is None and interrupted is not None:
             failure = interrupted
+        if failure is None and self._moving:
+            # A moving checkpoint stopped the workload; its exit status is not a result.
+            failure = asyncio.CancelledError()
         self._output_done.set()
         raise_combined("execution and cleanup failed", failure, cleanup.error)
         if exit_code is None or self._termination is None:
@@ -753,14 +881,24 @@ class SandboxInstance:
     """An async owner of independent, per-execution backend boundaries."""
 
     def __init__(
-        self, owner: Sandbox, session: BackendSession, policy: SandboxPolicy, sandbox_id: str
+        self,
+        owner: Sandbox,
+        session: BackendSession,
+        policy: SandboxPolicy,
+        sandbox_id: str,
+        *,
+        unmet_preferences: tuple[Capability, ...] = (),
+        claim: ResourceClaim | None = None,
     ) -> None:
         self._owner = owner
         self._session = session
         self.policy = policy
         self.sandbox_id = sandbox_id
+        self.unmet_preferences = unmet_preferences
+        """Preferred capabilities the backend did not support when it was created."""
+        self._claim = claim
         self._lock = asyncio.Lock()
-        self._state = "ready"
+        self._state: Literal["ready", "stopping", "closed", "failed"] = "ready"
         self._active: set[ExecutionHandle] = set()
         self._unobserved: dict[ExecutionHandle, BaseException] = {}
         self._cleanup_failures: list[BaseException] = []
@@ -791,6 +929,11 @@ class SandboxInstance:
             EventKind.LATE_CLEANUP_FINISHED,
             released=report is not None and report.resources_released,
         )
+
+    @property
+    def state(self) -> Literal["ready", "stopping", "closed", "failed"]:
+        """``ready`` while accepting executions, then ``stopping``, ``closed`` or ``failed``."""
+        return self._state
 
     @property
     def pending_late_cleanups(self) -> int:
@@ -898,6 +1041,13 @@ class SandboxInstance:
                 failures.append(close.error)
             if close.interrupted is not None:
                 failures.append(close.interrupted)
+        if not failures and self._claim is not None:
+            # Claims are returned only after cleanup was verified; failures keep them.
+            claim, self._claim = self._claim, None
+            release = await settle(asyncio.create_task(self._owner._release_claim(claim)))
+            failures.extend(
+                error for error in (release.error, release.interrupted) if error is not None
+            )
         if failures:
             self._state = "failed"
             self._emit(EventKind.SANDBOX_CLEANUP_FAILED, failures=len(failures))
@@ -952,6 +1102,7 @@ class SandboxInstance:
         """
         if not self.policy.workspace:
             raise SandboxCapabilityError("snapshots require a policy with workspace=True")
+        _require_enabled(self.policy, Capability.SNAPSHOTS, "snapshotting")
 
         async def produce(archive: Path) -> None:
             await self._session.export_workspace(archive)
@@ -983,6 +1134,7 @@ class SandboxInstance:
         Returns:
             The handle of the resumed execution.
         """
+        _require_enabled(self.policy, Capability.CHECKPOINTS, "restoring a checkpoint")
         request = ExecutionRequest(argv=(_RESTORED_ARGV,), timeout=timeout)
         staging, archive = await _fetch(
             self._owner,
@@ -1034,6 +1186,10 @@ class Sandbox:
         event_sink: EventSink | None = None,
         staging_directory: str | os.PathLike[str] | None = None,
         policy_validators: Sequence[PolicyValidator] = (),
+        artifact_secrets: Sequence[str | bytes] = (),
+        max_instances: int | None = None,
+        resource_controller: ResourceController | None = None,
+        tenant: str = "default",
     ) -> None:
         """Own instances of ``backend``.
 
@@ -1054,6 +1210,14 @@ class Sandbox:
                 workload memory, so it must be as protected as the workload.
             policy_validators: Admission checks run in order by ``create()`` before
                 any backend work; any refusal or failure refuses the policy.
+            artifact_secrets: Values that must never leave in a snapshot or
+                checkpoint. Each archive's raw bytes are scanned before
+                publication and refused if any value appears; encoded, compressed
+                or split copies are not detected.
+            max_instances: The most instances this owner may hold at once.
+            resource_controller: Admits every instance's
+                :class:`~isolattice.ResourceClaim` before backend work.
+            tenant: The tenant this owner's claims are charged to.
 
         Raises:
             TypeError: If an argument has the wrong type.
@@ -1098,6 +1262,31 @@ class Sandbox:
         if not all(isinstance(validator, PolicyValidator) for validator in validators):
             raise TypeError("policy_validators must contain PolicyValidator instances")
         self._policy_validators = validators
+        if isinstance(artifact_secrets, (str, bytes)) or not isinstance(artifact_secrets, Sequence):
+            raise TypeError("artifact_secrets must be a sequence of str or bytes")
+        secrets: list[bytes] = []
+        for secret in artifact_secrets:
+            if not isinstance(secret, (str, bytes)):
+                raise TypeError("artifact_secrets must contain str or bytes values")
+            data = secret.encode() if isinstance(secret, str) else bytes(secret)
+            if not _MIN_SECRET_BYTES <= len(data) <= _MAX_SECRET_BYTES:
+                raise ValueError(
+                    f"artifact secrets must be {_MIN_SECRET_BYTES} to {_MAX_SECRET_BYTES} bytes"
+                )
+            secrets.append(data)
+        if len(secrets) > _MAX_ARTIFACT_SECRETS:
+            raise ValueError(f"at most {_MAX_ARTIFACT_SECRETS} artifact secrets are supported")
+        self._artifact_secrets = tuple(dict.fromkeys(secrets))
+        if max_instances is not None and (type(max_instances) is not int or max_instances < 1):
+            raise ValueError("max_instances must be a positive integer or None")
+        self._max_instances = max_instances
+        self._admitting = 0
+        if resource_controller is not None and not isinstance(
+            resource_controller, ResourceController
+        ):
+            raise TypeError("resource_controller must be a ResourceController")
+        self._resource_controller = resource_controller
+        self._tenant = validate_tenant(tenant)
         self._backend = backend
         self._artifact_store = artifact_store
         self._artifact_signer = artifact_signer
@@ -1154,6 +1343,52 @@ class Sandbox:
             await self.close()
         except BaseException as cleanup:
             raise_combined("sandbox body and cleanup failed", exc, cleanup)
+
+    async def _release_claim(self, claim: ResourceClaim) -> None:
+        if self._resource_controller is not None:
+            await self._resource_controller.release(claim)
+
+    async def health(self) -> SandboxHealth:
+        """Probe the backend now and combine the result with the owner's capacity.
+
+        Discovery failures are reported in the result instead of raised.
+        """
+        diagnostics = self.diagnostics()
+        try:
+            report = await self._backend.discover()
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"[:300]
+            return SandboxHealth(False, None, detail, diagnostics, self._max_instances)
+        if not isinstance(report, BackendReport):
+            return SandboxHealth(
+                False,
+                None,
+                "discover() returned no BackendReport",
+                diagnostics,
+                self._max_instances,
+            )
+        return SandboxHealth(
+            report.available, report, report.error, diagnostics, self._max_instances
+        )
+
+    async def list_artifacts(self, prefix: str = "") -> tuple[str, ...]:
+        """Return the sorted keys of complete artifacts whose key starts with ``prefix``.
+
+        Raises:
+            SandboxCapabilityError: No artifact store is configured, or it cannot list.
+        """
+        if not isinstance(prefix, str):
+            raise TypeError("prefix must be a string")
+        keys = await self._require_store().list(prefix)
+        return tuple(sorted(key for key in keys if key.startswith(prefix)))
+
+    async def delete_artifact(self, key: str) -> bool:
+        """Delete an artifact and its manifest; return whether one existed."""
+        validate_artifact_key(key)
+        deleted = await self._require_store().delete(key)
+        if deleted:
+            self._emit(EventKind.ARTIFACT_DELETED, "", "", None, key=key)
+        return deleted
 
     async def discover(self) -> tuple[BackendReport, ...]:
         """Probe the backend and return its capability reports."""
@@ -1212,11 +1447,71 @@ class Sandbox:
                 self._require_store()
         if workspace_snapshot is not None and not selected.workspace:
             raise SandboxCapabilityError("restoring a snapshot requires workspace=True")
+        if workspace_snapshot is not None or container_snapshot is not None:
+            _require_enabled(selected, Capability.SNAPSHOTS, "restoring a snapshot")
         if self._state != "open":
             raise SandboxStateError("sandbox owner is closed")
         run_validators(self._policy_validators, selected)
+        async with self._lock:
+            if self._state != "open":
+                raise SandboxStateError("sandbox owner is closed")
+            if (
+                self._max_instances is not None
+                and len(self._instances) + self._admitting >= self._max_instances
+            ):
+                raise SandboxQuotaError(
+                    f"this sandbox owner already holds its maximum of {self._max_instances} "
+                    "instances"
+                )
+            self._admitting += 1
+        try:
+            return await self._admit(selected, workspace_snapshot, container_snapshot)
+        finally:
+            self._admitting -= 1
+
+    async def _preferences(self, policy: SandboxPolicy) -> tuple[Capability, ...]:
+        if not policy.preferred_capabilities:
+            return ()
+        report = await self._backend.discover()
+        if not isinstance(report, BackendReport):
+            raise SandboxBackendError("discover() returned no BackendReport")
+        unmet = (
+            unmet_preferences(policy, report)
+            if report.available
+            else (policy.preferred_capabilities)
+        )
+        if unmet and not policy.accept_unmet_preferences:
+            names = ", ".join(item.value for item in unmet)
+            raise SandboxCapabilityError(
+                f"preferred capabilities are not supported: {names}; set "
+                "accept_unmet_preferences=True to run without them"
+            )
+        return unmet
+
+    async def _admit(
+        self,
+        selected: SandboxPolicy,
+        workspace_snapshot: str | None,
+        container_snapshot: str | None,
+    ) -> SandboxInstance:
+        unmet = await self._preferences(selected)
         sandbox_id = uuid.uuid4().hex
-        session = await self._backend.prepare(selected, sandbox_id)
+        claim: ResourceClaim | None = None
+        if self._resource_controller is not None:
+            claim = ResourceClaim.from_policy(self._tenant, sandbox_id, selected)
+            await self._resource_controller.acquire(claim)
+        try:
+            session = await self._backend.prepare(selected, sandbox_id)
+        except BaseException as error:
+            if claim is None:
+                raise
+            release = await settle(asyncio.create_task(self._release_claim(claim)))
+            raise_with_cleanup(
+                "instance preparation and quota release failed",
+                error,
+                release.error,
+                release.interrupted,
+            )
         try:
             if container_snapshot is not None:
                 await self._import(
@@ -1241,17 +1536,32 @@ class Sandbox:
             async with self._lock:
                 if self._state != "open":
                     raise SandboxStateError("sandbox owner closed during backend preparation")
-                instance = SandboxInstance(self, session, selected, sandbox_id)
+                instance = SandboxInstance(
+                    self, session, selected, sandbox_id, unmet_preferences=unmet, claim=claim
+                )
                 self._instances.add(instance)
         except BaseException as error:
             close = await settle(asyncio.create_task(session.close()))
+            release_errors: tuple[BaseException | None, ...] = ()
+            if claim is not None and close.error is None and close.interrupted is None:
+                release = await settle(asyncio.create_task(self._release_claim(claim)))
+                release_errors = (release.error, release.interrupted)
             raise_with_cleanup(
                 "instance preparation and session cleanup failed",
                 error,
                 close.interrupted,
                 close.error,
+                *release_errors,
             )
         self._emit(EventKind.SANDBOX_CREATED, sandbox_id, session.backend_name, None)
+        if unmet:
+            self._emit(
+                EventKind.PREFERENCE_UNMET,
+                sandbox_id,
+                session.backend_name,
+                None,
+                capabilities=",".join(item.value for item in unmet),
+            )
         return instance
 
     async def _import(

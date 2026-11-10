@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 import tomllib
@@ -222,6 +223,48 @@ def nav_targets(value: object) -> list[str]:
     if isinstance(value, dict):
         return [target for item in value.values() for target in nav_targets(item)]
     raise ValidationError("navigation: expected string, list or mapping")
+
+
+def _imported_modules(tree: ast.AST) -> list[str]:
+    return [
+        name
+        for node in ast.walk(tree)
+        for name in (
+            [node.module]
+            if isinstance(node, ast.ImportFrom) and node.module
+            else [alias.name for alias in node.names]
+            if isinstance(node, ast.Import)
+            else []
+        )
+    ]
+
+
+def _executed_notebooks(tree: ast.AST, directory: Path) -> list[Path]:
+    """Return the sibling notebooks a runner names as string constants."""
+    return [
+        directory / node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.endswith(".ipynb")
+        and "/" not in node.value
+        and "\\" not in node.value
+        and (directory / node.value).is_file()
+    ]
+
+
+def _notebook_code(path: Path, context: str) -> ast.Module:
+    try:
+        notebook = json.loads(path.read_text(encoding="utf-8"))
+        cells = notebook["cells"]
+        sources = [
+            "".join(cell["source"]) if isinstance(cell["source"], list) else cell["source"]
+            for cell in cells
+            if cell["cell_type"] == "code"
+        ]
+        return ast.parse("\n".join(sources))
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
+        raise ValidationError(f"{context}: invalid notebook {path.name}") from error
 
 
 @dataclass
@@ -508,24 +551,19 @@ class RepositoryValidator:
                                 raise ValidationError(
                                     f"{identifier}: invalid {key} source"
                                 ) from error
+                            # Platform evidence (category 19) is produced by the
+                            # repository's own CI tooling, so its tests exercise scripts/.
+                            roots = ("isolattice", "scripts") if category == 19 else ("isolattice",)
+                            imported = _imported_modules(source)
+                            if key == "runnable_examples":
+                                # A notebook runner exercises the runtime through the
+                                # sibling notebook it executes.
+                                for notebook in _executed_notebooks(source, target.parent):
+                                    imported += _imported_modules(
+                                        _notebook_code(notebook, identifier)
+                                    )
                             imports_runtime = any(
-                                (
-                                    isinstance(node, ast.ImportFrom)
-                                    and node.module is not None
-                                    and (
-                                        node.module == "isolattice"
-                                        or node.module.startswith("isolattice.")
-                                    )
-                                )
-                                or (
-                                    isinstance(node, ast.Import)
-                                    and any(
-                                        alias.name == "isolattice"
-                                        or alias.name.startswith("isolattice.")
-                                        for alias in node.names
-                                    )
-                                )
-                                for node in ast.walk(source)
+                                name.split(".", 1)[0] in roots for name in imported
                             )
                             if not imports_runtime:
                                 raise ValidationError(
@@ -566,6 +604,14 @@ class RepositoryValidator:
         except ValidationError as error:
             self.error(path, str(error))
 
+    def compatibility(self) -> None:
+        # Imported here: running this file as a script puts only scripts/ on sys.path.
+        from scripts.compatibility_matrix import PAGE, stale_matrix
+
+        error = stale_matrix(self.root)
+        if error is not None:
+            self.error(self.root / PAGE, error)
+
     def run(self) -> list[str]:
         self.inventory()
         self.documents()
@@ -573,6 +619,7 @@ class RepositoryValidator:
         self.examples()
         self.configuration()
         self.coverage()
+        self.compatibility()
         return self.errors
 
 
@@ -583,6 +630,7 @@ def main() -> int:
     root = args.root.resolve()
     if not root.is_dir():
         parser.error(f"repository root does not exist: {root}")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     errors = RepositoryValidator(root).run()
     if errors:
         for error in errors:

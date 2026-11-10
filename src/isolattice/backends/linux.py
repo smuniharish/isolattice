@@ -47,6 +47,7 @@ from ..models import (
     ExecutionRequest,
     NetworkAccess,
     ResourceBudget,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -111,6 +112,44 @@ def _read(path: Path) -> str:
         return path.read_text(encoding="ascii")
     except OSError as error:
         raise SandboxBackendError(f"could not read {path.name}: {type(error).__name__}") from error
+
+
+def _cgroup_usage(leaf: Path) -> ResourceUsage:
+    """Read a leaf's cgroup v2 counters; absent files leave their fields unset."""
+
+    def optional(name: str) -> str | None:
+        try:
+            return (leaf / name).read_text(encoding="ascii")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise SandboxBackendError(f"could not read {name}: {type(error).__name__}") from error
+
+    def integer(name: str) -> int | None:
+        text = optional(name)
+        if text is None:
+            return None
+        try:
+            return int(text.strip())
+        except ValueError as error:
+            raise SandboxBackendError(f"{name} is not an integer") from error
+
+    cpu: float | None = None
+    stat = optional("cpu.stat")
+    if stat is not None:
+        for line in stat.splitlines():
+            name, _, value = line.partition(" ")
+            if name == "usage_usec":
+                try:
+                    cpu = int(value) / 1_000_000
+                except ValueError as error:
+                    raise SandboxBackendError("cpu.stat usage_usec is invalid") from error
+    return ResourceUsage(
+        memory_bytes=integer("memory.current"),
+        memory_peak_bytes=integer("memory.peak"),
+        cpu_seconds=cpu,
+        processes=integer("pids.current"),
+    )
 
 
 def _write(path: Path, value: str) -> None:
@@ -325,6 +364,11 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
         ),
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "host bind mounts are not implemented for this backend"
+        ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            state(CapabilityState.SUPPORTED),
+            "memory.current, memory.peak, cpu.stat and pids.current of the owned "
+            "execution leaf; files the kernel lacks are reported as unknown",
         ),
     }
     return BackendReport(
@@ -722,6 +766,10 @@ class _LinuxSession(BackendSession):
         if leaf is None:
             raise SandboxBackendError("the boundary is not owned by this Linux session")
         return leaf
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        return await asyncio.to_thread(_cgroup_usage, self._owned_leaf(boundary))
 
     @override
     async def pause_boundary(self, boundary: Boundary) -> None:

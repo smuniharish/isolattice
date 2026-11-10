@@ -29,6 +29,7 @@ from ..models import (
     ExecutionRequest,
     NetworkAccess,
     ResourceBudget,
+    ResourceUsage,
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
@@ -95,6 +96,10 @@ class _JobHandle(ABC):
     @abstractmethod
     def peak_memory(self) -> int:
         """Return the job's peak committed memory in bytes."""
+
+    @abstractmethod
+    def cpu_seconds(self) -> float:
+        """Return the user and kernel CPU time of every process the job ever held."""
 
     @abstractmethod
     def terminate(self) -> None:
@@ -367,6 +372,12 @@ if sys.platform == "win32":
             return int(self._query(_JOB_EXTENDED_LIMITS, _ExtendedLimit()).PeakJobMemoryUsed)
 
         @override
+        def cpu_seconds(self) -> float:
+            accounting = self._query(_JOB_BASIC_ACCOUNTING, _Accounting())
+            # Job accounting counts 100-nanosecond intervals.
+            return (int(accounting.TotalUserTime) + int(accounting.TotalKernelTime)) / 1e7
+
+        @override
         def terminate(self) -> None:
             if not _kernel32.TerminateJobObject(self._open(), _TERMINATED_EXIT_CODE):
                 raise _failure("TerminateJobObject")
@@ -484,6 +495,23 @@ def _supported_host() -> str | None:
     return "Windows Job Objects require Windows"
 
 
+_USAGE_EVIDENCE = (
+    "Job Object accounting: peak committed job memory, cumulative user and kernel CPU "
+    "time and active processes; current memory is not reported"
+)
+
+
+def job_usage(job: _JobHandle | None) -> ResourceUsage:
+    """Read a job's accounting counters."""
+    if job is None or job.closed:
+        raise SandboxBackendError("the boundary has no open Job Object owned by this session")
+    return ResourceUsage(
+        memory_peak_bytes=job.peak_memory(),
+        cpu_seconds=job.cpu_seconds(),
+        processes=job.active_processes(),
+    )
+
+
 def _report(
     available: bool, error: str | None = None, *, restricted_token: bool = False
 ) -> BackendReport:
@@ -565,6 +593,9 @@ def _report(
         ),
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "Windows backends have no mount namespace"
+        ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            state(CapabilityState.SUPPORTED), _USAGE_EVIDENCE
         ),
     }
     identity = (
@@ -864,6 +895,10 @@ class _WindowsJobSession(BackendSession):
             await _discard(process)
             raise
         return process
+
+    @override
+    async def boundary_usage(self, boundary: Boundary) -> ResourceUsage:
+        return job_usage(self._jobs.get(boundary.boundary_id))
 
     @override
     async def workload_exited(self, boundary: Boundary) -> None:

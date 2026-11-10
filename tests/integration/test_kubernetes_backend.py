@@ -720,6 +720,102 @@ def test_real_least_privilege_operator_runs_jobs(
     asyncio.run(check())
 
 
+WORKSPACE_SCRIPT = (
+    'if [ -f /workspace/note ]; then cat /workspace/note; else echo "$(id -u):$(hostname)" '
+    '> /workspace/note && echo written; fi; stat -c "%u:%g:%a" /workspace/note'
+)
+
+
+async def run_workspace_twice(backend: KubernetesBackend, config: KubernetesConfig) -> str:
+    """Write from one Pod and read from another; return the instance's sandbox ID."""
+    async with (
+        Sandbox(backend=backend) as sandbox,
+        await sandbox.create(
+            policy=policy(workspace=True, required_capabilities=(Capability.WORKSPACE,))
+        ) as instance,
+    ):
+        assert instance.workspace_path == "/workspace"
+        claim = f"isolattice-{instance.sandbox_id}-workspace"
+        listing = json.loads(await kubectl(config, "get", "pvc", claim, "--output=json"))
+        assert listing["metadata"]["labels"][kubernetes._OWNER_LABEL] == instance.sandbox_id
+        assert listing["spec"]["accessModes"] == ["ReadWriteOnce"]
+        first = await instance.run(ExecutionRequest(("/bin/sh", "-c", WORKSPACE_SCRIPT)))
+        second = await instance.run(ExecutionRequest(("/bin/sh", "-c", WORKSPACE_SCRIPT)))
+        assert first.exit_code == second.exit_code == 0, (first.stderr, second.stderr)
+        written, owner = first.stdout.decode().split()
+        note, owner_again = second.stdout.decode().split()
+        assert written == "written"
+        assert owner == owner_again
+        assert owner.startswith("65534:")
+        uid, writer = note.split(":")
+        assert uid == "65534"
+        # Each execution is a separate Pod; only the claim carried the file across.
+        assert writer.startswith(f"isolattice-{first.execution_id}")
+        return instance.sandbox_id
+
+
+@pytest.mark.parametrize("workload", ["pod", "job"])
+def test_real_workspace_claim_persists_across_pods_and_is_released(
+    kubernetes_config: KubernetesConfig, workload: str
+) -> None:
+    async def check() -> None:
+        before = await owned(kubernetes_config, "persistentvolumeclaims")
+        workloads = await owned_jobs_and_pods(kubernetes_config)
+        backend = backend_for(kubernetes_config, workload=workload, workspace_bytes=64 * 2**20)
+        report = await backend.discover()
+        assert report.capabilities[Capability.WORKSPACE].state is CapabilityState.SUPPORTED
+        await run_workspace_twice(backend, kubernetes_config)
+        # Close deletes the claim by UID and waits until the API server stops reporting it.
+        assert await owned(kubernetes_config, "persistentvolumeclaims") == before
+        await wait_released(kubernetes_config, workloads)
+
+    asyncio.run(check())
+
+
+def test_real_workspace_requires_configuration(kubernetes_config: KubernetesConfig) -> None:
+    async def check() -> None:
+        async with Sandbox(backend=backend_for(kubernetes_config)) as sandbox:
+            with pytest.raises(SandboxCapabilityError, match="workspace_bytes"):
+                await sandbox.create(policy=policy(workspace=True))
+
+    asyncio.run(check())
+
+
+def test_real_orphaned_workspace_claim_is_reconciled(kubernetes_config: KubernetesConfig) -> None:
+    async def check() -> None:
+        backend = backend_for(kubernetes_config, workspace_bytes=64 * 2**20)
+        sandbox_id = uuid.uuid4().hex
+        # A prepared but never-closed session stands in for a crashed owner.
+        await backend.prepare(policy(workspace=True), sandbox_id)
+        claim = f"isolattice-{sandbox_id}-workspace"
+        stdout = await kubectl(
+            kubernetes_config,
+            "get",
+            "pvc",
+            f"--selector={kubernetes._OWNER_LABEL}={sandbox_id}",
+            "--output=jsonpath={.items[*].metadata.name}",
+        )
+        assert stdout.decode().split() == [claim]
+        assert await backend.reconcile(sandbox_id, fast_termination()) == ()
+        stdout = await kubectl(
+            kubernetes_config, "get", "pvc", claim, "--ignore-not-found", "--output=name"
+        )
+        assert stdout == b""
+
+    asyncio.run(check())
+
+
+def test_real_least_privilege_operator_uses_a_workspace(
+    kubernetes_operator_config: KubernetesConfig,
+) -> None:
+    async def check() -> None:
+        backend = backend_for(kubernetes_operator_config, workspace_bytes=64 * 2**20)
+        sandbox_id = await run_workspace_twice(backend, kubernetes_operator_config)
+        assert await backend.reconcile(sandbox_id, fast_termination()) == ()
+
+    asyncio.run(check())
+
+
 EXAMPLE_CASES = [
     (
         "10-kubernetes",
@@ -762,6 +858,19 @@ EXAMPLE_CASES = [
             "Owned Job released: True",
             "Owned Jobs and Pods remaining: 0",
             "Orphans reconciled after a clean run: 0",
+        ),
+    ),
+    (
+        "10-kubernetes",
+        "kubernetes_workspace.py",
+        (
+            "Backend: kubernetes",
+            "Workspace: supported",
+            "Workspace path: /workspace",
+            "uid=65534",
+            "Second Pod read the first Pod's file: True",
+            "Owned claim released on close: True",
+            "Orphaned claim reconciled: True",
         ),
     ),
 ]

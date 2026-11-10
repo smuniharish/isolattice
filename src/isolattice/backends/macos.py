@@ -277,6 +277,9 @@ def _report(host: _Host, error: str | None = None) -> BackendReport:
         Capability.BIND_MOUNTS: CapabilityEvidence(
             CapabilityState.UNSUPPORTED, "the Seatbelt backend has no mount namespace"
         ),
+        Capability.RESOURCE_MONITORING: CapabilityEvidence(
+            CapabilityState.UNSUPPORTED, "the Seatbelt backend has no resource accounting group"
+        ),
     }
     version = f" (macOS {host.version})" if host.version else ""
     return BackendReport(
