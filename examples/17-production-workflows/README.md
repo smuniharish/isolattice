@@ -95,6 +95,15 @@ Token in audit log: False
   releases every quota claim and produces a verifiable audit log without the secret.
 - [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
   runs every script against a real engine; CI runs them over a local socket and SSH.
+- [`tests/integration/test_production_hardening.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_production_hardening.py)
+  runs each script as a deployment would: with `-X dev -W error`, in a scrubbed
+  environment holding a host-only canary secret. It inspects every workload
+  container as soon as Podman creates it, independently of the backend. The test
+  requires a read-only root, no capabilities, `no-new-privileges`, user 65534,
+  disabled networking, private namespaces and no restart policy. It also requires
+  that the canary never reaches a container or the output, that no owned container,
+  pod or volume is left behind, and that stderr carries nothing but sub-second
+  asyncio slow-callback notices.
 
 ## Cleanup
 

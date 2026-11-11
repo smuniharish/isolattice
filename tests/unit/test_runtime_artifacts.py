@@ -56,6 +56,7 @@ class WorkspaceSession(FakeSession):
         self.checkpoints: list[Path] = []
         self.leave_running: list[bool] = []
         self.restored: list[bytes] = []
+        self.kept_connections: list[bool] = []
         self.restored_event = asyncio.Event()
 
     @property
@@ -108,7 +109,10 @@ class WorkspaceSession(FakeSession):
         sandbox_id: str,
         execution_id: str,
         register: Callable[[Boundary], None],
+        *,
+        keep_connections: bool = False,
     ) -> Boundary:
+        self.kept_connections.append(keep_connections)
         self.restored.append(await asyncio.to_thread(source.read_bytes))
         self.restored_event.set()
         boundary = Boundary(
@@ -196,6 +200,18 @@ def test_policy_validates_new_budgets_and_required_settings() -> None:
     with pytest.raises(ValueError, match="set scratch_bytes too"):
         SandboxPolicy(scratch_inodes=64)
     assert SandboxPolicy(scratch_bytes=1024, scratch_inodes=64).scratch_inodes == 64
+    with pytest.raises(ValueError, match="workspace_bytes must be positive"):
+        SandboxPolicy(workspace=True, workspace_bytes=0)
+    with pytest.raises(TypeError):
+        SandboxPolicy(workspace=True, workspace_bytes=True)
+    with pytest.raises(ValueError, match="set workspace=True too"):
+        SandboxPolicy(workspace_bytes=4096)
+    capped = SandboxPolicy(
+        workspace=True,
+        workspace_bytes=4096,
+        required_capabilities=(Capability.WORKSPACE, Capability.DISK_LIMIT),
+    )
+    assert capped.workspace_bytes == 4096
     for capability in (
         Capability.INSTANCE_LIMITS,
         Capability.DISK_LIMIT,
@@ -674,6 +690,13 @@ def test_checkpoint_and_restore_wiring(tmp_path: Path) -> None:
             await session.restored_event.wait()
             assert session.restored == [b"checkpoint:" + handle.execution_id.encode()]
             await restored.cancel(force=True)
+            with pytest.raises(TypeError, match="keep_connections"):
+                await instance.restore("run", keep_connections=1)  # pyrefly: ignore[bad-argument-type]
+            session.restored_event.clear()
+            kept = await instance.restore("run", keep_connections=True)
+            await session.restored_event.wait()
+            assert session.kept_connections == [False, True]
+            await kept.cancel(force=True)
         assert list((tmp_path / "staging").iterdir()) == []
 
     asyncio.run(check())

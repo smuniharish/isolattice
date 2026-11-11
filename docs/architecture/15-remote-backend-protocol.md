@@ -43,7 +43,7 @@ All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 | Usage | `GET …/executions/{id}/usage` | The boundary's current `ResourceUsage` |
 | Checkpoint | `POST …/executions/{id}/checkpoint` | Body `{"leave_running": bool}`; streams the archive with its SHA-256 digest header |
 | Environment | `GET /v1/sessions/{id}/environment`, `POST …/environment/check` | The server's artifact environment; refuses an incompatible recorded one |
-| Restore | `POST /v1/sessions/{id}/restores/{execution_id}` | Uploads a digest-checked archive and restores it as a new execution; idempotent on the execution ID |
+| Restore | `POST /v1/sessions/{id}/restores/{execution_id}` | Uploads a digest-checked archive and restores it as a new execution; optional `?keep_connections=true` (the only accepted query); idempotent on the execution ID and mode |
 
 ## Idempotency and lost responses
 

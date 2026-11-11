@@ -279,11 +279,13 @@ class ExecutionHandle:
         *,
         restore_source: Path | None = None,
         staging: Path | None = None,
+        keep_connections: bool = False,
     ) -> None:
         self._instance = instance
         self._session = session
         self._request = request
         self._restore_source = restore_source
+        self._keep_connections = keep_connections
         self._staging = staging
         self.execution_id = execution_id
         self._boundary: Boundary | None = None
@@ -370,6 +372,16 @@ class ExecutionHandle:
     async def _allocate(self) -> Boundary:
         if self._restore_source is not None:
             try:
+                # The keyword is passed only when requested, so sessions written before
+                # it existed keep working for ordinary restores.
+                if self._keep_connections:
+                    return await self._session.restore_boundary(
+                        self._restore_source,
+                        self._instance.sandbox_id,
+                        self.execution_id,
+                        self._register_boundary,
+                        keep_connections=True,
+                    )
                 return await self._session.restore_boundary(
                     self._restore_source,
                     self._instance.sandbox_id,
@@ -1124,16 +1136,31 @@ class SandboxInstance:
                 produce,
             )
 
-    async def restore(self, key: str, *, timeout: float | None = None) -> ExecutionHandle:  # noqa: ASYNC109 - the resumed execution's timeout
+    async def restore(
+        self,
+        key: str,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109 - the resumed execution's timeout
+        keep_connections: bool = False,
+    ) -> ExecutionHandle:
         """Resume a verified execution checkpoint as a new owned execution.
+
+        CRIU always restores into a new process tree; it cannot merge state into a
+        process that is already running.
 
         Args:
             key: The artifact key of an execution checkpoint from this backend.
             timeout: Execution timeout for the resumed workload.
+            keep_connections: Restore the checkpoint's established TCP connections
+                open instead of closing them. Backends that cannot do so refuse the
+                restore with ``SandboxCapabilityError`` before it starts; see the
+                backend's checkpoint documentation for its conditions.
 
         Returns:
             The handle of the resumed execution.
         """
+        if type(keep_connections) is not bool:
+            raise TypeError("keep_connections must be a bool")
         _require_enabled(self.policy, Capability.CHECKPOINTS, "restoring a checkpoint")
         request = ExecutionRequest(argv=(_RESTORED_ARGV,), timeout=timeout)
         staging, archive = await _fetch(
@@ -1158,6 +1185,7 @@ class SandboxInstance:
                     uuid.uuid4().hex,
                     restore_source=archive,
                     staging=staging,
+                    keep_connections=keep_connections,
                 )
                 self._active.add(handle)
         except BaseException as error:

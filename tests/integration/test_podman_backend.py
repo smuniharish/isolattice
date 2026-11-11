@@ -456,6 +456,29 @@ EXAMPLE_CASES = [
         "podman-checkpoint",
     ),
     (
+        "13-checkpoints",
+        "podman_workspace_checkpoint.py",
+        (
+            "Checkpointed and stopped after the counter reached 5",
+            "Restored execution continued from",
+            "to 59",
+            "Workspace log lines without a gap: 60",
+            "Owned containers and workspace released: True",
+        ),
+        "podman-checkpoint",
+    ),
+    (
+        "04-resource-management",
+        "podman_workspace_quota.py",
+        (
+            "Write of 8 MiB into a 4 MiB workspace: refused",
+            "Bytes written before the cap: True",
+            "Workspace persisted between executions: True",
+            "Workspace volume and holder pod released: True",
+        ),
+        "podman",
+    ),
+    (
         "06-async-and-cancellation",
         "podman_stream_cancel.py",
         ("Termination: terminated", "Owned container released: True"),

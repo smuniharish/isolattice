@@ -125,7 +125,11 @@ the container before executing argv.
 - `scratch_bytes` mounts a size-capped `/tmp` tmpfs charged to the memory cgroup.
   Podman's tmpfs options do not accept `nr_inodes`, so `scratch_inodes` is rejected.
 - `workspace=True` creates an owned named volume at `/workspace`, removed when the
-  instance closes. Volumes have no quota.
+  instance closes. Volumes have no quota unless `workspace_bytes` is set: the volume
+  is then a size-capped tmpfs (`size=<bytes>,nodev,nosuid`), kept mounted by an owned
+  holder pod with `--network none` so its data
+  survives between executions. Every execution re-verifies the volume options and
+  the holder before it starts. The data lives in the engine host's memory.
 - `instance_budget` creates one owned pod per instance; its memory and CPU budgets are
   shared by all executions. Aggregate process budgets are rejected.
 - `network=NetworkAccess.ENABLED` attaches the engine's rootless user-mode network
@@ -189,11 +193,16 @@ execution and its whole process tree (it keeps running unless
 `leave_running=False`) and `SandboxInstance.restore(key)` resumes it in another
 instance. The manifest records the Podman, kernel, OCI runtime and image versions,
 and restore refuses an incompatible engine; CRIU versions are not compared.
-With crun, established TCP connections are closed on restore (`--tcp-close`).
-runc's restore cannot close them, so on runc a checkpoint of a workload holding an
-established TCP connection fails with `SandboxBackendError`, and a restored
-workload's loopback interface is down. Checkpoints cannot be combined with
-workspaces, instance budgets, a writable root, bind mounts or enabled networking.
+With crun, established TCP connections are closed on restore (`--tcp-close`)
+unless `restore(key, keep_connections=True)` asks to keep them; that needs the
+source container to be gone, because the restore reuses its name before renaming
+it. runc's restore cannot close or keep them, so on runc a checkpoint of a workload
+holding an established TCP connection fails with `SandboxBackendError`,
+`keep_connections=True` is refused, and a restored workload's loopback interface
+is down. Checkpoints cannot be combined with instance budgets, a writable root,
+bind mounts or enabled networking. A workspace volume is left out of the archive
+(`--ignore-volumes`), so a workspace checkpoint restores only into the instance
+that took it.
 Archives contain workload memory; treat them as sensitive, trusted restore inputs.
 
 ```python
@@ -230,11 +239,11 @@ memory is not reported.
 | `PROCESS_ISOLATION` | LIMITED | Private PID namespace; hostile-workload qualification incomplete |
 | `VERIFIED_TERMINATION` | LIMITED | Engine-reported state and owned container removal |
 | `ENVIRONMENT_ISOLATION` | LIMITED | Image environment removed; explicit values are visible to the engine |
-| `RESOURCE_LIMITS` | LIMITED | Needs a delegated controller; workspace volumes have no quota |
+| `RESOURCE_LIMITS` | LIMITED | Needs a delegated controller; uncapped workspace volumes have no quota |
 | `MEMORY_LIMIT`, `CPU_LIMIT`, `PROCESS_LIMIT` | SUPPORTED / UNSUPPORTED | SUPPORTED only when the matching controller is delegated on cgroup v2 |
 | `SNAPSHOTS` | SUPPORTED | Workspace volume export/import and root-filesystem exports |
 | `WORKSPACE` | SUPPORTED | Owned named volume at `/workspace` |
-| `DISK_LIMIT` | SUPPORTED | Size-capped `/tmp` only; cannot be required with a workspace or writable root |
+| `DISK_LIMIT` | SUPPORTED | Size-capped `/tmp` and, with `workspace_bytes`, workspace; cannot be required with an uncapped workspace or a writable root |
 | `INSTANCE_LIMITS` | SUPPORTED on rootful | Pod `memory.max` and `cpu.max`; UNSUPPORTED rootless |
 | `CHECKPOINTS` | LIMITED on rootful | CRIU, enabled only when required; UNSUPPORTED rootless |
 | `PAUSE` | SUPPORTED on cgroup v2 or rootful | `podman pause` freezes the container cgroup; UNSUPPORTED rootless on cgroup v1 |
@@ -283,8 +292,10 @@ versions, hosts or adversarial workloads. Examples:
 [hello](https://github.com/smuniharish/isolattice/blob/main/examples/01-getting-started/podman_hello.py),
 [limits](https://github.com/smuniharish/isolattice/blob/main/examples/04-resource-management/podman_limits.py),
 [instance budget](https://github.com/smuniharish/isolattice/blob/main/examples/04-resource-management/podman_instance_budget.py),
+[workspace quota](https://github.com/smuniharish/isolattice/blob/main/examples/04-resource-management/podman_workspace_quota.py),
 [container snapshot](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_container_snapshot.py),
-[checkpoint](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py).
+[checkpoint](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py),
+[workspace checkpoint](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_workspace_checkpoint.py).
 
 ## Related
 

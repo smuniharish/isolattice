@@ -40,15 +40,15 @@ categories:
   - id: resources
     category: 4
     status: partial
-    features: [cpu, memory, scratch-disk-bytes, disk-inodes, process-count, wall-time, aggregate-accounting, monitoring]
+    features: [cpu, memory, scratch-disk-bytes, disk-inodes, workspace-disk-bytes, process-count, wall-time, aggregate-accounting, monitoring]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/05-policy-model.md]
     examples: examples/04-resource-management/README.md
     security: docs/security/threat-model.md
     planned_tests: [exact-budget-enforcement, descendant-accounting, cleanup-under-pressure]
-    implemented: [cpu, memory, scratch-disk-bytes, disk-inodes, process-count, wall-time, aggregate-accounting, monitoring]
+    implemented: [cpu, memory, scratch-disk-bytes, disk-inodes, workspace-disk-bytes, process-count, wall-time, aggregate-accounting, monitoring]
     tests: [tests/unit/test_production_controls.py, tests/unit/test_podman_contract.py, tests/unit/test_properties.py, tests/unit/test_podman_instance_contract.py, tests/unit/test_runtime_artifacts.py, tests/unit/test_docker_contract.py, tests/unit/test_kubernetes_contract.py, tests/integration/test_podman_resources.py, tests/integration/test_podman_backend.py, tests/integration/test_podman_instance.py, tests/integration/test_windows_backend.py, tests/integration/test_linux_backend.py, tests/integration/test_docker_backend.py, tests/integration/test_windows_appcontainer.py]
-    runnable_examples: [examples/04-resource-management/podman_limits.py, examples/04-resource-management/podman_instance_budget.py, examples/04-resource-management/windows_job_limits.py]
+    runnable_examples: [examples/04-resource-management/podman_limits.py, examples/04-resource-management/podman_instance_budget.py, examples/04-resource-management/podman_workspace_quota.py, examples/04-resource-management/windows_job_limits.py]
   - id: lifecycle
     category: 5
     status: partial
@@ -154,9 +154,9 @@ categories:
     examples: examples/13-checkpoints/README.md
     security: docs/security/best-practices.md
     planned_tests: [real-position-restore, corrupt-state, incompatible-runtime, source-recovery]
-    implemented: [memory-registers-threads-position, descriptors-process-tree, criu-runtime, compatibility, checkpoint-storage]
+    implemented: [memory-registers-threads-position, descriptors-process-tree, supported-sockets, backend-state, criu-runtime, compatibility, checkpoint-storage]
     tests: [tests/unit/test_runtime_artifacts.py, tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/unit/test_podman_contract.py, tests/unit/test_podman_instance_contract.py, tests/integration/test_remote_podman.py, tests/integration/test_podman_instance.py, tests/integration/test_podman_backend.py]
-    runnable_examples: [examples/13-checkpoints/podman_checkpoint.py]
+    runnable_examples: [examples/13-checkpoints/podman_checkpoint.py, examples/13-checkpoints/podman_workspace_checkpoint.py]
   - id: customization
     category: 14
     status: partial
@@ -196,14 +196,14 @@ categories:
   - id: production
     category: 17
     status: partial
-    features: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application]
+    features: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application, deployment-hardening]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/17-security-threat-model.md, docs/architecture/15-remote-backend-protocol.md]
     examples: examples/17-production-workflows/README.md
     security: docs/security/threat-model.md
     planned_tests: [deployment-hardening]
-    implemented: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application]
-    tests: [tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py]
+    implemented: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application, deployment-hardening]
+    tests: [tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py, tests/integration/test_production_hardening.py]
     runnable_examples: [examples/17-production-workflows/podman_multi_tenant.py, examples/17-production-workflows/podman_code_runner_service.py, examples/17-production-workflows/podman_failover.py, examples/17-production-workflows/podman_production_service.py]
   - id: failures
     category: 18

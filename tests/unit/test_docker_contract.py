@@ -115,6 +115,7 @@ def test_allow_rootful_must_be_a_bool() -> None:
         SandboxPolicy(instance_budget=ResourceBudget(memory_bytes=2**26)),
         SandboxPolicy(required_capabilities=(Capability.MEMORY_LIMIT,)),
         SandboxPolicy(memory_bytes=1024),
+        SandboxPolicy(workspace=True, workspace_bytes=1 << 20),
     ],
 )
 def test_unsupported_policies_are_rejected_before_contacting_the_engine(

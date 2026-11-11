@@ -16,6 +16,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     PodmanBackend,
+    SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxError,
@@ -889,7 +890,7 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
         monkeypatch.setattr(podman._PodmanDriver, "observe", observe)
         monkeypatch.setattr(session, "artifact_environment", environment)
         monkeypatch.setattr(podman, "_invoke", invoke)
-        monkeypatch.setattr(podman, "_inspect_checkpoint", lambda _: 0.0)
+        monkeypatch.setattr(podman, "_inspect_checkpoint", lambda *_: podman._Checkpoint(0, None))
         await session.checkpoint(boundary(), archive, leave_running=leave_running)
         with pytest.raises(_cli.CommandError):
             await session.restore_boundary(archive, "a" * 32, "b" * 32, lambda _: None)
@@ -902,5 +903,173 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
         assert "--name" in restore
         # Podman refuses --tcp-established together with --name on restore.
         assert "--tcp-established" not in restore
+        assert "--ignore-volumes" not in checkpoint
+        assert "--ignore-volumes" not in restore
+
+    asyncio.run(check())
+
+
+_ORIGINAL = f"isolattice-{'c' * 32}-{'d' * 32}"
+_RESTORED_ID = "e" * 64
+
+
+def _keep_session(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[object, ...]],
+    *,
+    runtime: str = "crun",
+    original_exists: bool = False,
+    rename_fails: bool = False,
+    renamed: bool = False,
+    workspace: bool = False,
+) -> podman._PodmanSession:
+    session = podman._PodmanSession(engine(), sandbox_id="a" * 32)
+    session._checkpoints = True
+    if workspace:
+        session._volume = f"isolattice-{'a' * 32}-workspace"
+        session._volume_ready = True
+
+    async def owned(kind: str, name: str) -> dict[str, object]:
+        return {"Name": name}
+
+    async def environment() -> dict[str, str]:
+        return {"oci.runtime": runtime}
+
+    async def validate(_: Boundary, __: object) -> None:
+        return None
+
+    async def invoke(_: object, operation: str, *args: object, **__: object) -> object:
+        calls.append(args)
+        if operation == "checkpointed container check":
+            return _cli.CommandResult(b"", b"", 0 if original_exists else 1)
+        if operation == "container restore":
+            return _cli.CommandResult(_RESTORED_ID.encode() + b"\n", b"", 0)
+        if operation == "restored container rename":
+            if rename_fails:
+                raise _cli.CommandError("rename failed", possibly_accepted=True)
+            return _cli.CommandResult(b"", b"", 0)
+        if operation == "restored container rename check":
+            name = f"isolattice-{'a' * 32}-{'b' * 32}" if renamed else _ORIGINAL
+            return _cli.CommandResult(json.dumps(name).encode(), b"", 0)
+        raise AssertionError(operation)
+
+    monkeypatch.setattr(session, "_owned", owned)
+    monkeypatch.setattr(session, "artifact_environment", environment)
+    monkeypatch.setattr(session, "_validate", validate)
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    monkeypatch.setattr(
+        podman, "_inspect_checkpoint", lambda *_: podman._Checkpoint(None, _ORIGINAL)
+    )
+    return session
+
+
+def test_keeping_connections_restores_under_the_checkpointed_name_then_renames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        calls: list[tuple[object, ...]] = []
+        session = _keep_session(monkeypatch, calls)
+        registered: list[Boundary] = []
+        restored = await session.restore_boundary(
+            tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+        )
+        assert registered == [restored]
+        assert restored.boundary_id == _RESTORED_ID
+        assert restored.name == f"isolattice-{'a' * 32}-{'b' * 32}"
+        exists, restore, rename = calls
+        assert exists == ("container", "exists", _ORIGINAL)
+        assert "--tcp-established" in restore
+        assert "--name" not in restore
+        assert "--tcp-close" not in restore
+        assert rename == ("rename", _RESTORED_ID, restored.name)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("renamed", [True, False])
+def test_failed_rename_keeps_the_restored_container_owned(
+    renamed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        calls: list[tuple[object, ...]] = []
+        session = _keep_session(monkeypatch, calls, rename_fails=True, renamed=renamed)
+        registered: list[Boundary] = []
+        with pytest.raises(_cli.CommandError, match="rename failed"):
+            await session.restore_boundary(
+                tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+            )
+        # Registered before the rename, under whichever name the container really has.
+        [owned] = registered
+        assert owned.boundary_id == _RESTORED_ID
+        assert owned.name == (f"isolattice-{'a' * 32}-{'b' * 32}" if renamed else _ORIGINAL)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "message"),
+    [
+        ({"runtime": "runc"}, SandboxCapabilityError, "needs the crun OCI runtime"),
+        ({"runtime": "/usr/bin/runc"}, SandboxCapabilityError, "needs the crun OCI runtime"),
+        ({"original_exists": True}, SandboxExecutionError, "still exists"),
+    ],
+)
+def test_keeping_connections_refuses_before_restoring(
+    changes: dict[str, Any],
+    error: type[Exception],
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        calls: list[tuple[object, ...]] = []
+        session = _keep_session(monkeypatch, calls, **changes)
+        registered: list[Boundary] = []
+        with pytest.raises(error, match=message):
+            await session.restore_boundary(
+                tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+            )
+        assert registered == []
+        assert not any("restore" in call for call in calls)
+
+    asyncio.run(check())
+
+
+def test_keeping_connections_needs_an_isolattice_checkpoint_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        calls: list[tuple[object, ...]] = []
+        session = _keep_session(monkeypatch, calls)
+        for name in (None, "other", f"{_ORIGINAL}x"):
+            monkeypatch.setattr(
+                podman, "_inspect_checkpoint", lambda *_, n=name: podman._Checkpoint(None, n)
+            )
+            with pytest.raises(SandboxArtifactError, match="no Isolattice container name"):
+                await session.restore_boundary(
+                    tmp_path / "c.tar", "a" * 32, "b" * 32, lambda _: None, keep_connections=True
+                )
+        assert calls == []
+
+    asyncio.run(check())
+
+
+def test_workspace_checkpoints_leave_the_volume_with_the_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        calls: list[tuple[object, ...]] = []
+        session = _keep_session(monkeypatch, calls, workspace=True)
+        inspected: list[object] = []
+
+        def inspect(_: Path, workspace: object = None) -> podman._Checkpoint:
+            inspected.append(workspace)
+            return podman._Checkpoint(None, _ORIGINAL)
+
+        monkeypatch.setattr(podman, "_inspect_checkpoint", inspect)
+        await session.restore_boundary(tmp_path / "c.tar", "a" * 32, "b" * 32, lambda _: None)
+        [restore] = calls
+        assert "--ignore-volumes" in restore
+        assert inspected == [session._volume]
 
     asyncio.run(check())

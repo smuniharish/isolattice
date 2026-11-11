@@ -40,7 +40,7 @@ required `CHECKPOINTS` at LIMITED because it then runs a live CRIU probe.
 | `SNAPSHOTS` | `snapshots` | Workspace or container snapshots | `workspace=True` or `read_only_root=False` |
 | `CHECKPOINTS` | `checkpoints` | CRIU checkpoint and restore | - |
 | `INSTANCE_LIMITS` | `instance_limits` | One budget shared by an instance | `instance_budget` |
-| `DISK_LIMIT` | `disk_limit` | Size cap on `/tmp` scratch | `scratch_bytes` |
+| `DISK_LIMIT` | `disk_limit` | Size cap on `/tmp` scratch or the workspace | `scratch_bytes` or `workspace_bytes` |
 | `WORKSPACE` | `workspace` | Persistent per-instance workspace | `workspace=True` |
 | `PAUSE` | `pause` | A running execution can be frozen and resumed | - |
 | `BIND_MOUNTS` | `bind_mounts` | Host paths are mounted with verified options | `mounts` (added automatically) |

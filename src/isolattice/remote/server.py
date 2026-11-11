@@ -739,7 +739,12 @@ class RemoteServer:
         length = request.content_length
         if length is None or not 0 < length <= MAX_ARTIFACT_BYTES:
             raise _wire.WireError("a checkpoint upload needs a Content-Length within its limit")
-        digest = "restore:" + expected
+        unknown = set(request.query) - {"keep_connections"}
+        flag = request.query.getall("keep_connections", [])
+        if unknown or len(flag) > 1 or any(value != "true" for value in flag):
+            raise _wire.WireError("a restore accepts only keep_connections=true")
+        keep_connections = bool(flag)
+        digest = ("restore-keep:" if keep_connections else "restore:") + expected
         async with session.lock:
             if execution_id in session.tombstones:
                 raise _ApiError("conflict", 409, "the execution was already terminated")
@@ -761,7 +766,9 @@ class RemoteServer:
                 session.executions[execution_id] = execution
                 upload = True
         if upload:
-            await self._receive_checkpoint(request, session, execution, expected, length)
+            await self._receive_checkpoint(
+                request, session, execution, expected, length, keep_connections
+            )
         created = execution.created
         if created is None:
             raise _ApiError("state", 409, "the checkpoint upload is still in progress")
@@ -775,6 +782,7 @@ class RemoteServer:
         execution: _Execution,
         expected: str,
         length: int,
+        keep_connections: bool,
     ) -> None:
         staging = await stage(None)
         archive = staging / "checkpoint"
@@ -797,7 +805,9 @@ class RemoteServer:
                 if execution.termination is not None:
                     raise _ApiError("state", 409, "the execution was terminated during upload")
                 execution.staging = staging
-                execution.created = asyncio.create_task(self._restore(session, execution, archive))
+                execution.created = asyncio.create_task(
+                    self._restore(session, execution, archive, keep_connections)
+                )
         except BaseException:
             async with session.lock:
                 if execution.termination is None and execution.created is None:
@@ -805,12 +815,18 @@ class RemoteServer:
             await unstage(staging)
             raise
 
-    async def _restore(self, session: _Session, execution: _Execution, archive: Path) -> Boundary:
+    async def _restore(
+        self, session: _Session, execution: _Execution, archive: Path, keep_connections: bool
+    ) -> Boundary:
         def register(boundary: Boundary) -> None:
             if execution.boundary is not None and execution.boundary is not boundary:
                 raise SandboxBackendError("backend attempted to replace an owned boundary")
             execution.boundary = boundary
 
+        if keep_connections:
+            return await session.backend.restore_boundary(
+                archive, session.sandbox_id, execution.execution_id, register, keep_connections=True
+            )
         return await session.backend.restore_boundary(
             archive, session.sandbox_id, execution.execution_id, register
         )

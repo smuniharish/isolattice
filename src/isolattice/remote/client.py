@@ -644,12 +644,17 @@ class _RemoteSession(BackendSession):
         sandbox_id: str,
         execution_id: str,
         register: Callable[[Boundary], None],
+        *,
+        keep_connections: bool = False,
     ) -> Boundary:
         boundary = self._boundary(sandbox_id, execution_id)
         # Registered before the upload, so an unknown outcome is still terminated.
         register(boundary)
+        query = "?keep_connections=true" if keep_connections else ""
         await self._api.upload(
-            f"{self._path}/restores/{execution_id}", source, timeout=self._policy.startup_timeout
+            f"{self._path}/restores/{execution_id}{query}",
+            source,
+            timeout=self._policy.startup_timeout,
         )
         return boundary
 

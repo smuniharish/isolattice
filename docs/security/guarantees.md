@@ -31,7 +31,7 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
 | `PROCESS_LIMIT` | S [^1] | S [^2] | U | S [^1] | S | S |
 | `INSTANCE_LIMITS` | S [^3] | U | U | S [^1] | U | S |
 | `DISK_LIMIT` | S [^4] | L | L | S [^4] | U | U |
-| `WORKSPACE` | S | S [^7] | U | S | U | S |
+| `WORKSPACE` | S | S [^7] | S with `workspace_bytes`; otherwise U | S | U | S |
 | `SNAPSHOTS` | S | S [^7] | U | S | U | S |
 | `CHECKPOINTS` | L [^5] | U | U | U | U | U |
 | `PAUSE` | S [^6] | S [^6] | U | S | U | U |
@@ -41,8 +41,12 @@ States when the backend is available. **S** = `SUPPORTED`, **L** = `LIMITED`,
     delegated; otherwise `UNSUPPORTED`.
 [^2]: Requires an engine that reports cgroup v2.
 [^3]: Rootful Podman only, memory and CPU (no aggregate process budget).
-[^4]: Size-capped `/tmp` tmpfs. Workspaces and a writable container root have no quota.
-[^5]: Rootful Podman with CRIU only; cannot be combined with workspaces or instance budgets.
+[^4]: Size-capped `/tmp` tmpfs. On Podman, `workspace_bytes` also caps the workspace
+    as a tmpfs volume in host memory; uncapped workspaces and a writable container
+    root have no quota.
+[^5]: Rootful Podman with CRIU only; cannot be combined with instance budgets.
+    Workspace checkpoints restore only into the instance that took them, and
+    `keep_connections=True` needs crun.
 [^6]: Requires cgroup v2 or a rootful engine; the engine freezes the container's cgroup.
 [^7]: Docker Engine only; `UNSUPPORTED` on Podman's Docker-compatible API.
     Root-filesystem snapshots also need the freezer from [^6]; without it

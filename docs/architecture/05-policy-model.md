@@ -18,6 +18,7 @@ downgraded silently.
 | `scratch_bytes` | `None` | Size of the writable scratch area |
 | `scratch_inodes` | `None` | Inode cap for the scratch area; requires `scratch_bytes` |
 | `workspace` | `False` | Persistent workspace shared by executions; enables workspace snapshots |
+| `workspace_bytes` | `None` | Workspace size cap; requires `workspace`; enforced by Podman as a tmpfs volume |
 | `mounts` | `()` | Up to 16 `BindMount` host paths; read-only, `nosuid`, `nodev` and `noexec` unless stated; adds `BIND_MOUNTS` to `required_capabilities` |
 | `egress_proxy` | `None` | `http://IP:PORT` or `socks5://IP:PORT` exported as proxy variables; needs `ALLOWLIST` and a rule permitting the proxy |
 | `required_capabilities` | `()` | Capabilities that must be `SUPPORTED`, or the instance is not created |
@@ -56,8 +57,8 @@ Invalid values raise `TypeError` or `ValueError` on construction: wrong types,
 non-positive or non-finite limits and timeouts, a `ResourceBudget` without any
 limit, or non-`Capability` entries. Requiring `INSTANCE_LIMITS`, `DISK_LIMIT`,
 `WORKSPACE` or `SNAPSHOTS` without the matching policy setting (`instance_budget`,
-`scratch_bytes`, `workspace`, or a workspace or writable root) is a `ValueError`, as
-is `scratch_inodes` without `scratch_bytes`.
+`scratch_bytes` or `workspace_bytes`, `workspace`, or a workspace or writable root) is a `ValueError`, as
+is `scratch_inodes` without `scratch_bytes` or `workspace_bytes` without `workspace`.
 Requiring `BIND_MOUNTS` without `mounts` is a `ValueError`. Mount targets must be
 normalized absolute paths, must not nest, and must avoid `/`, `/proc`, `/sys`,
 `/dev`, `/tmp`, `/run` and `/workspace`. An `egress_proxy` must use a literal IP

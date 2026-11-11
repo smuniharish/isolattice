@@ -231,6 +231,7 @@ def encode_policy(policy: SandboxPolicy) -> JSON:
         "scratch_bytes": policy.scratch_bytes,
         "scratch_inodes": policy.scratch_inodes,
         "workspace": policy.workspace,
+        "workspace_bytes": policy.workspace_bytes,
         "required_capabilities": [item.value for item in policy.required_capabilities],
         "execution_timeout": policy.execution_timeout,
         "startup_timeout": policy.startup_timeout,
@@ -260,6 +261,7 @@ def decode_policy(value: object) -> SandboxPolicy:
             scratch_bytes=_optional_integer(data["scratch_bytes"], "scratch_bytes"),
             scratch_inodes=_optional_integer(data["scratch_inodes"], "scratch_inodes"),
             workspace=_boolean(data["workspace"], "workspace"),
+            workspace_bytes=_optional_integer(data["workspace_bytes"], "workspace_bytes"),
             required_capabilities=tuple(
                 _enum(Capability, item, "required capability") for item in required
             ),

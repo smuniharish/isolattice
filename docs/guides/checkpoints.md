@@ -35,8 +35,9 @@ For files only, use [snapshots](snapshots.md) instead; they work on more backend
 - A policy that requires `Capability.CHECKPOINTS`. At `Sandbox.create()` the backend
   then checkpoints a throwaway hardened probe container to prove CRIU works, and fails
   closed if it does not.
-- The policy must not set `workspace=True`, an `instance_budget` or
-  `read_only_root=False`; Podman rejects those together with checkpoints.
+- The policy must not set an `instance_budget` or `read_only_root=False`; Podman
+  rejects those together with checkpoints. `workspace=True` is allowed: see
+  [workspaces](#workspaces).
 
 ## Checkpoint and restore
 
@@ -119,16 +120,55 @@ CRIU restores the whole process tree in the container: memory, registers, thread
 inherited file descriptors and files on the container's tmpfs. Sockets depend on
 the engine's OCI runtime:
 
-- **crun:** established TCP connections are dumped but closed on restore
-  (`--tcp-close`), so peers see a reset; reconnect after a restore.
-- **runc:** its restore cannot close connections, so checkpointing a workload
-  that holds an established TCP connection fails with `SandboxBackendError`.
-  Listening sockets are restored, but the restored container's loopback interface
-  is down, so even local connections fail.
+- **crun:** established TCP connections are dumped. By default they are closed on
+  restore (`--tcp-close`), so peers see a reset; reconnect after a restore. Pass
+  `keep_connections=True` to restore them alive instead (see below).
+- **runc:** its restore can neither close nor re-establish connections, so
+  checkpointing a workload that holds an established TCP connection fails with
+  `SandboxBackendError`, and `keep_connections=True` raises
+  `SandboxCapabilityError`. Listening sockets are restored, but the restored
+  container's loopback interface is down, so even local connections fail.
 
-Nothing restores into an already running process. The environment check does not
-compare CRIU versions or kernel configuration, so a restore can still fail; it
-then fails closed.
+### Keeping TCP connections
+
+With crun, `restore(key, keep_connections=True)` re-establishes the connections
+CRIU dumped, so both ends of a connection inside the workload keep their state:
+
+```python
+async def move_with_connections(source_handle, target) -> None:
+    # The source must be stopped by the dump and removed before the restore.
+    await source_handle.checkpoint("checkpoints/server", leave_running=False)
+    await source_handle.cancel()
+    resumed = await target.restore("checkpoints/server", keep_connections=True)
+    await resumed.wait()
+```
+
+Podman restores such a container only under its original name, so the restore
+refuses with `SandboxExecutionError` while the checkpointed container still exists,
+then renames the restored container to the target instance's owned name. Because
+checkpoints need `network=NetworkAccess.NONE`, the kept connections are loopback
+connections inside the workload. The live test keeps a client and server connected
+across a move and checks that no message is lost.
+
+### Workspaces
+
+An instance with `workspace=True` can checkpoint its executions. The workspace
+volume is not copied into the archive (`--ignore-volumes`): it stays with the
+instance, and the restore checks that the archived container spec mounts exactly
+this instance's workspace. A workspace checkpoint therefore restores only into the
+instance that took it; any other instance refuses it with `SandboxArtifactError`.
+Use a [workspace snapshot](snapshots.md) to carry files elsewhere. See the
+[workspace checkpoint example](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_workspace_checkpoint.py).
+
+### Not supported
+
+- Restoring into an already running process: CRIU always creates a new process
+  tree, so a restore starts a new execution.
+- Checkpoints on rootless engines: CRIU needs host root to restore the network
+  namespace, so rootless Podman reports `CHECKPOINTS` unsupported.
+
+The environment check does not compare CRIU versions or kernel configuration, so a
+restore can still fail; it then fails closed.
 
 Through the [remote service](remote-execution.md), the same calls move a workload
 between servers; archives up to 16 GiB are transferred and digest-checked.
@@ -143,5 +183,6 @@ service, because staged checkpoints hold workload memory.
 ## Examples and design
 
 - [Checkpoint example](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py)
+- [Workspace checkpoint example](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_workspace_checkpoint.py)
 - [Checkpoint architecture](../architecture/14-checkpoint-architecture.md)
 - [Podman backend](../backends/podman.md)

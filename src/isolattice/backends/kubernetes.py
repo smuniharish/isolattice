@@ -588,6 +588,12 @@ class KubernetesBackend(Backend):
         if not policy.read_only_root:
             raise SandboxCapabilityError("a writable container root is not implemented")
         if policy.workspace:
+            if policy.workspace_bytes is not None:
+                raise SandboxCapabilityError(
+                    "Kubernetes cannot guarantee a policy workspace_bytes cap: the StorageClass "
+                    "decides whether a claim size is enforced; size the claim with the "
+                    "backend's workspace_bytes instead"
+                )
             if self._workspace_bytes is None:
                 raise SandboxCapabilityError(
                     "Kubernetes workspaces need workspace_bytes, which gives each instance "

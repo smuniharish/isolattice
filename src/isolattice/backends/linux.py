@@ -537,6 +537,8 @@ class LinuxNamespaceBackend(Backend):
             raise SandboxCapabilityError("the Linux namespace backend supports only network=NONE")
         if not policy.read_only_root:
             raise SandboxCapabilityError("the Linux namespace backend always uses a read-only root")
+        if policy.workspace_bytes is not None:
+            raise SandboxCapabilityError("the Linux namespace backend cannot cap the workspace")
         if policy.workspace and Capability.DISK_LIMIT in policy.required_capabilities:
             raise SandboxCapabilityError(
                 "workspaces have no quota; DISK_LIMIT cannot be required with a workspace"

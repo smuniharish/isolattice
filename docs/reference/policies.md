@@ -22,6 +22,7 @@ Passed to `Sandbox.create(policy=...)`; `None` means `SandboxPolicy()`.
 | `scratch_bytes` | `int` or `None` | `None` | Size cap for the per-execution `/tmp` |
 | `scratch_inodes` | `int` or `None` | `None` | Inode (file and directory) cap for `/tmp`; needs `scratch_bytes` |
 | `workspace` | `bool` | `False` | Create a persistent per-instance workspace |
+| `workspace_bytes` | `int` or `None` | `None` | Size cap for the workspace; needs `workspace=True`; Podman only |
 | `mounts` | `tuple[BindMount, ...]` | `()` | Host paths exposed in the sandbox; implemented on Podman |
 | `egress_proxy` | `str` or `None` | `None` | Proxy URL exported to every execution; needs `ALLOWLIST` |
 | `required_capabilities` | `tuple[Capability, ...]` | `()` | Capabilities that must be SUPPORTED, or creation fails |
@@ -37,9 +38,14 @@ Validation at construction:
 
 - Numbers must be positive (`stdout_limit` and `stderr_limit` may be `0`).
 - Requiring `INSTANCE_LIMITS`, `DISK_LIMIT` or `WORKSPACE` needs `instance_budget`,
-  `scratch_bytes` or `workspace=True` respectively; requiring `SNAPSHOTS` needs
+  `scratch_bytes` or `workspace_bytes`, or `workspace=True` respectively; requiring
+  `SNAPSHOTS` needs
   `workspace=True` or `read_only_root=False`.
 - `scratch_inodes` requires `scratch_bytes`.
+- `workspace_bytes` must be a positive integer and requires `workspace=True`.
+  Podman mounts the workspace as a size-capped tmpfs in host memory; every other
+  backend refuses it. With it, `DISK_LIMIT` may be required together with
+  `workspace=True` on Podman.
 - `egress_allowlist` must be nonempty for `ALLOWLIST` and empty for other modes;
   duplicate rules are rejected. Requiring `NETWORK_ALLOWLIST` needs `ALLOWLIST`.
 - At most 16 `mounts`, with distinct targets that do not nest. Any mount adds

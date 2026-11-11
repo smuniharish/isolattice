@@ -233,6 +233,7 @@ def test_policy_and_request_codecs_round_trip() -> None:
         scratch_bytes=1 << 20,
         scratch_inodes=100,
         workspace=True,
+        workspace_bytes=1 << 22,
         required_capabilities=(Capability.WORKSPACE, Capability.NETWORK_ALLOWLIST),
         execution_timeout=12.5,
         startup_timeout=60.0,
@@ -271,6 +272,10 @@ def test_policy_and_request_codecs_round_trip() -> None:
         lambda body: body.update(network="EVERYWHERE"),
         lambda body: body.update(required_capabilities=["not-a-capability"]),
         lambda body: body.update(egress_allowlist=[{"cidr": "10.0.0.1/8"}]),
+        lambda body: body.pop("workspace_bytes"),
+        lambda body: body.update(workspace_bytes=4096),
+        lambda body: body.update(workspace=True, workspace_bytes=0),
+        lambda body: body.update(workspace=True, workspace_bytes="4096"),
     ],
 )
 def test_policy_decoder_rejects_malformed_input(mutate: Any) -> None:
@@ -1009,9 +1014,10 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
                 ) as sandbox,
                 await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
             ):
-                restored = await instance.restore("moved")
+                restored = await instance.restore("moved", keep_connections=True)
                 [destination] = second.migrating.values()
                 await destination.restored_event.wait()
+                assert destination.kept_connections == [True]
                 assert destination.checked == [engine]
                 assert destination.restored[0].startswith(b"checkpoint:")
                 await destination.started.wait()
@@ -1080,12 +1086,33 @@ def test_restore_upload_is_verified_and_bounded(tmp_path: Path) -> None:
                     ) as response:
                         assert response.status == 400
                         assert expected in (await response.json())["error"]["message"]
+                for query in (
+                    "?keep_connections=false",
+                    "?keep_connections=1",
+                    "?keep_connections=true&keep_connections=true",
+                    "?other=true",
+                ):
+                    async with http.post(
+                        server.url + path + query,
+                        data=payload,
+                        headers={**auth, _wire.DIGEST_HEADER: good},
+                    ) as response:
+                        assert response.status == 400
+                        assert "keep_connections" in (await response.json())["error"]["message"]
                 async with http.post(
                     server.url + path, data=payload, headers={**auth, _wire.DIGEST_HEADER: good}
                 ) as response:
                     assert response.status == 200
                 [session] = backend.migrating.values()
                 assert session.restored == [payload]
+                assert session.kept_connections == [False]
+                # The same execution ID cannot be reused for another archive or mode.
+                async with http.post(
+                    server.url + path + "?keep_connections=true",
+                    data=payload,
+                    headers={**auth, _wire.DIGEST_HEADER: good},
+                ) as response:
+                    assert response.status == 409
                 # The same execution ID cannot be reused for another archive.
                 other = hashlib.sha256(b"other").hexdigest()
                 async with http.post(

@@ -676,7 +676,7 @@ class WindowsAppContainerBackend(Backend):
                 "AppContainer workloads can write only to their instance directory; "
                 "set read_only_root=True"
             )
-        if policy.scratch_bytes is not None:
+        if policy.scratch_bytes is not None or policy.workspace_bytes is not None:
             raise SandboxCapabilityError("the AppContainer backend cannot cap disk usage")
         limits = _JobLimits.from_policy(policy)
         budget = (

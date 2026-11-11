@@ -184,9 +184,26 @@
   real engine.
 - `scripts/compatibility_matrix.py` generates the tested-platform matrix from the
   CI workflow, and live jobs publish a skipped-evidence step summary.
-- Workspace disk quotas, rootless instance budgets or checkpoints, socket
-  restoration, restoring into a live process and an independent security review
-  are not implemented.
+- `SandboxPolicy.workspace_bytes` caps a Podman workspace: the volume is a
+  size-capped tmpfs held mounted by an owned infra pod with networking disabled,
+  and every execution verifies the volume options before it starts. Data lives in
+  host memory. Other backends refuse it. Verified live on rootless and rootful
+  Podman.
+- Workspace checkpoints: an instance with a workspace can checkpoint its
+  executions; the volume is excluded from the archive, and the restore checks
+  that the archived spec mounts exactly this instance's workspace, so the
+  checkpoint restores only into the instance that took it.
+- `SandboxInstance.restore(key, keep_connections=True)` keeps established TCP
+  connections alive across a move on crun. The source container must be gone
+  (checkpoint with `leave_running=False`); runc is refused with
+  `SandboxCapabilityError`. Proxied by the remote service. Verified live on crun.
+- `tests/integration/test_production_hardening.py` runs the production examples
+  under `-X dev -W error` with a scrubbed environment and a canary secret,
+  inspecting every container Podman creates.
+- Rootless instance budgets and rootless checkpoints (CRIU needs host root to
+  restore network namespaces), merging a checkpoint into an already running
+  process (CRIU always creates a new process tree), keeping TCP connections on
+  runc and an independent third-party security review are not implemented.
 - Bind mounts: `SandboxPolicy(mounts=(BindMount(...),))` on Podman binds
   symlink-resolved host directories or files `nosuid,nodev`, read-only and
   `noexec` by default, verified by container inspection. Other backends and the

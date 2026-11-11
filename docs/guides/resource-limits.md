@@ -93,8 +93,11 @@ policy is constructed. See the
 `scratch_inodes` additionally caps how many files and directories `/tmp` can hold;
 the Linux namespace backend and Docker Engine enforce it, while Podman, Docker API via
 Podman and Kubernetes reject it.
-Workspaces and Podman's writable container layer have no quota. See
-[filesystem isolation](filesystem-isolation.md).
+Uncapped workspaces and Podman's writable container layer have no quota. On Podman,
+`workspace_bytes` caps the workspace as a tmpfs volume, so `DISK_LIMIT` can be
+required with a workspace; the tmpfs lives in host memory. See
+[filesystem isolation](filesystem-isolation.md#a-capped-workspace-podman-only) and the
+[workspace quota example](https://github.com/smuniharish/isolattice/blob/main/examples/04-resource-management/podman_workspace_quota.py).
 
 ## Output limits
 

@@ -567,6 +567,8 @@ class DockerBackend(Backend):
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
         if policy.network is not NetworkAccess.NONE:
             raise SandboxCapabilityError("only disabled networking is implemented")
+        if policy.workspace_bytes is not None:
+            raise SandboxCapabilityError("Docker workspace volumes cannot be capped")
         if Capability.DISK_LIMIT in policy.required_capabilities and (
             policy.workspace or not policy.read_only_root
         ):
