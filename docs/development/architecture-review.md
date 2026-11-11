@@ -74,14 +74,15 @@ abstract base classes.
 Instances are passed explicitly; nothing is discovered automatically.
 Lifecycle events never carry workload output, environment values or secrets.
 
-## Production qualification roadmap
+## Release status and planned enhancements
 
-Production is the project's target, not a current security qualification. The
-package remains pre-stable in its PyPI development-status classifier; no backend
-is certified for hostile multi-tenant workloads, and an independent third-party
-security review has not been completed.
+The package metadata uses the Production/Stable development-status classifier.
+This describes release maturity, not certification of every backend,
+configuration or workload. No backend is certified for hostile multi-tenant
+workloads, and an independent third-party security review has not been completed.
 
-The remaining planned work has concrete dependencies:
+The following enhancements are proposed, not implemented, and have concrete
+dependencies:
 
 - **Live-process restore** needs a mechanism other than CRIU's current restore,
   which creates a new process tree. The existing API does not claim in-place
@@ -91,8 +92,6 @@ The remaining planned work has concrete dependencies:
 - **TCP preservation on runc** needs compatible upstream runtime support or a
   separately validated restore path. The current implementation keeps
   connections only with crun and refuses the option on runc.
-- **Independent security review** must be performed by an external reviewer;
-  internal or automated reviews do not qualify.
 
 No delivery date is committed for these items. Implemented deployment-hardening
 tests are evidence about the exercised rootless Podman examples, not a substitute
@@ -134,7 +133,7 @@ status and evidence. Important remaining limits include:
   Established TCP connections are closed on restore with crun unless
   `keep_connections=True` keeps them, and refused at checkpoint with runc.
   Workspace checkpoints restore only into their own instance. Nothing restores
-  into a live process, and rootless engines cannot checkpoint.
+  into a live process, and rootless Podman checkpoints are unsupported.
 - Capability preferences, evidence freshness, health and per-owner instance
   limits, and per-tenant quotas through `ResourceController` are admission
   controls; quotas count what policies permit, not measured use.

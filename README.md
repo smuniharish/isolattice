@@ -6,106 +6,83 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue.svg" alt="Python 3.12 | 3.13 | 3.14 | 3.15">
-  <img src="https://img.shields.io/badge/status-production--qualification--in--progress-yellow.svg" alt="Status: production qualification in progress">
+  <img src="https://img.shields.io/badge/status-production--stable-brightgreen.svg" alt="Development status: production/stable">
   <img src="https://img.shields.io/badge/typing-typed-blue.svg" alt="Typed">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen.svg" alt="No runtime dependencies">
   <a href="https://github.com/smuniharish/isolattice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
 
-**Run commands and generated code from async Python, under policies that are
-enforced or refused, never quietly weakened.**
+**Asynchronous, capability-aware sandbox execution for Python.**
 
-Isolattice is an asynchronous sandbox execution framework. You state the
-guarantees a workload needs: no network, a read-only root, 256 MiB of memory,
-at most 32 processes, a 30-second timeout. Isolattice asks the backend what it
-can actually enforce on this host, refuses the request if a required guarantee
-is missing, runs the workload, and verifies that its whole process tree is
-gone before reporting it stopped. The same typed API drives Podman, the Docker
-API, Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and
-Windows Job Objects.
+Isolattice provides a typed API for running workloads under backend-specific
+security and resource policies. It discovers available capabilities, rejects
+required guarantees that cannot be enforced, and verifies termination against
+the owned execution boundary. The same API supports Podman, the Docker API,
+Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and Windows
+Job Objects.
 
-> [!IMPORTANT]
-> **Production is the target, not a current qualification claim.** The package
-> remains pre-stable in its PyPI development-status classifier, and no backend
-> is certified for hostile multi-tenant workloads. An independent third-party
-> security review has not been completed. The production work planned next is
-> listed below with the technical constraints; no delivery date is promised.
+The Production/Stable development status describes package maturity; it does
+not certify individual backends, configurations or workloads.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
 </p>
 
-> [!IMPORTANT]
-> Containers, Pods, Linux namespaces and AppContainers share the host (or node)
-> kernel, so kernel, engine, runtime or cluster exploits are outside the threat
-> model. Windows Job Objects provide containment and resource control only;
-> they are not a security boundary. See the [guarantees](https://isolattice.readthedocs.io/en/latest/security/guarantees/).
+> **Security scope:** Containers, Pods, Linux namespaces and AppContainers share
+> the host or node kernel; kernel, engine, runtime and cluster exploits are
+> outside the threat model. Windows Job Objects provide containment and resource
+> control, not a security boundary. No backend is certified for hostile
+> multi-tenant workloads, and an independent third-party security review has not
+> been completed. See the [security guarantees](https://isolattice.readthedocs.io/en/latest/security/guarantees/)
+> and [platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/).
 
 ## Why Isolattice
 
-An application has to run code it didn't write: a user's report script, a
-tool call from an LLM agent, a build step, a grader for submitted exercises.
-The usual options each leave a gap:
+Applications that run external commands or generated code need explicit
+policies, bounded execution and reliable cleanup. Isolattice provides these
+through a common interface while preserving the differences between platforms.
 
-- **`subprocess` and `asyncio.create_subprocess_exec` isolate nothing.** The
-  child has your files, your network and your credentials. Killing the child
-  leaves its grandchildren running, and a timeout doesn't bound memory or
-  output.
-- **Calling `docker run` or `podman run` yourself is easy to get subtly
-  wrong.** A missing flag silently grants network access, a resource limit is
-  ignored on a host without delegated cgroups, and a cancelled request leaks a
-  container nobody owns.
-- **Every platform enforces isolation differently.** Linux has namespaces,
-  cgroups, seccomp and Landlock; Windows has Job Objects and AppContainers;
-  Kubernetes has Pods. Code written for one doesn't move to another, and their
-  guarantees aren't equal.
-- **Wrappers that promise "secure execution" rarely say what they don't
-  enforce.** When a limit can't be applied, the run goes ahead anyway.
-
-How Isolattice addresses each one:
-
-| Problem | What Isolattice does |
+| Requirement | Approach |
 | --- | --- |
-| No isolation from `subprocess` | Runs each workload inside a backend boundary: a container, a namespace set, a Pod or an AppContainer, with no network and a read-only root by default |
-| Engine flags are easy to get wrong | Builds every engine call itself from a typed `SandboxPolicy`, owns every resource it creates, and cleans up by identity on success, error and cancellation |
-| Platforms differ | One async API; each backend reports what it enforces on this host as supported, limited or unsupported, with evidence |
-| Limits silently ignored | Required capabilities and requested budgets fail closed with `SandboxCapabilityError` before anything runs |
-| Orphaned processes | Termination is verified against the boundary, not the direct child; an unverified stop raises `TerminationVerificationError` instead of reporting success |
+| Backend-specific enforcement | Each backend reports capabilities as supported, limited or unsupported, with evidence for the configured host |
+| Required policies | Requested guarantees and budgets are enforced or rejected with `SandboxCapabilityError` |
+| Resource ownership | Execution boundaries are tracked by identity, with cleanup on completion, failure and cancellation |
+| Termination verification | An unverified stop is reported as unknown rather than successful termination |
+| Portable integration | One async API supports native, container, Kubernetes and remote backends |
 
-Isolattice doesn't replace a container engine, an orchestrator or a virtual
-machine. It drives them through one policy model, and is explicit about the
-guarantees each one does and doesn't give you.
+Isolattice does not replace a container engine, orchestrator or virtual machine.
+Applications must select a backend appropriate for their workload and threat
+model.
 
 ## Highlights
 
-- **Async-only lifecycle.** Create, run, stream, pause, resume, cancel, stop and
-  close are `async` (pause needs a freezer: Linux cgroups, or Podman or Docker on
-  cgroup v2 or rootful); a sandbox and its instances are async context
-  managers that clean up on errors and cancellation.
-- **Fail-closed policies.** Network access, root writability, memory, CPU,
-  process count, scratch space, instance-wide budgets and timeouts are
-  enforced or refused. Nothing is downgraded quietly.
+- **Async lifecycle.** Create, run, stream, cancel, stop and close through async
+  APIs. Pause and resume are available on supported Linux, Podman and Docker
+  configurations. Async context managers own cleanup.
+- **Fail-closed policies.** Network access, root writability, resource limits
+  and timeouts are enforced or refused according to backend capabilities.
 - **Kubernetes network policies.** Optional owned deny-all and CIDR/protocol/port
   allowlists, with an in-Pod enforcement probe before workload release. The CNI
   and cluster policy administration remain trusted.
-- **Capability discovery with evidence.** `Sandbox.discover()` reports each
-  capability's state on the current host and why.
-- **Verified termination.** Graceful stop, forced kill, retries and a cleanup
-  deadline; cleanup that outlives the deadline stays owned and is reported.
-- **Bounded output.** Streamed stdout and stderr with per-stream limits and
-  truncation flags.
+- **Capability discovery.** `Sandbox.discover()` reports capability states and
+  evidence for the configured backend.
+- **Verified termination.** Graceful and forced termination, retries and a
+  cleanup deadline; unfinished cleanup remains owned and is reported.
+- **Bounded output.** Stream stdout and stderr with per-stream limits and
+  truncation indicators.
 - **Snapshots and checkpoints.** Workspace snapshots on Podman, Docker Engine and
   every native backend except Windows Job Objects, whole-container snapshots on
-  Podman and Docker Engine, and CRIU checkpoints on rootful Podman, stored with SHA-256 manifests verified on every read. An optional
-  Ed25519 extra authenticates manifests against caller-configured trusted keys.
+  Podman and Docker Engine, and CRIU checkpoints on rootful Podman. SHA-256
+  manifests are verified on read; optional Ed25519 signatures authenticate
+  manifests against caller-configured trusted keys.
 - **Extensible through ABCs.** Bring your own `ArtifactStore`, `EventSink`,
   `CommandRunner` or `Backend`. A local store is built in and an S3 store is an
-  optional extra. The optional OpenTelemetry extra counts lifecycle events, records execution
-  durations and traces sandboxes and executions.
-- **Remote service.** Serve any backend from another host with authenticated,
-  owner-scoped sessions, server-side leases and crash reconciliation.
-- **Small and typed.** The core has no runtime dependencies, ships type hints
-  and supports Python 3.12 to 3.15.
+  optional extra. OpenTelemetry integrations provide lifecycle metrics and
+  tracing.
+- **Remote service.** Use authenticated, owner-scoped sessions with server-side
+  leases and crash reconciliation.
+- **Typed and lightweight.** The core has no runtime dependencies, ships type
+  hints and supports Python 3.12 to 3.15.
 
 ## Backends
 
@@ -119,68 +96,51 @@ guarantees each one does and doesn't give you.
 | `WindowsAppContainerBackend` | Less-privileged AppContainer inside nested Job Objects; no network | CI on Windows Server, and Windows 11 |
 | `WindowsJobBackend` | Job Object containment and budgets. **Not a security boundary:** files, network and registry stay reachable | CI on Windows Server, and Windows 11 |
 
-**macOS** is a tested host: CI runs the full core suite on macOS 15 and 26 (Apple
-silicon and Intel). Workloads on a Mac run natively under `MacOSSeatbeltBackend` or
-through a container backend, against a Podman machine or a remote engine.
+On macOS, workloads can use `MacOSSeatbeltBackend` or a container backend
+connected to a Podman machine or remote engine. The core suite and Seatbelt
+backend are tested on macOS 15 and 26, on Apple silicon and Intel.
 
-**Remote execution** works two ways. A container backend can drive a remote
-engine: a Podman `ssh://` connection (live-tested in CI), a remote Docker host or a
-kubeconfig context. The optional `isolattice[remote]` service runs a
-`RemoteServer` next to any backend and serves token-authenticated `RemoteBackend`
-clients, with TLS beyond loopback, server-side leases, idempotent session creation
-and reconciliation of owned resources after a crash. Checkpoints are carried,
-so a running workload can move between servers; snapshots and pause are not.
+Remote execution is available through a remote container engine or the optional
+`isolattice[remote]` service. The service provides authenticated, owner-scoped
+sessions, TLS beyond loopback, leases, idempotent session creation and
+reconciliation of owned resources after a crash. It transfers checkpoints but
+does not transfer snapshots or pause requests.
 
 The [tested platforms](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/)
-page lists every CI job and what it verifies. The
+page describes the configurations and evidence for each CI job. The
 [platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/)
-page lists what each backend doesn't enforce.
-
-## Production roadmap and qualification
-
-These items are planned work, not capabilities available today:
-
-- **Restore into a live process:** CRIU restore creates a new process tree; it
-  does not merge checkpoint state into an already-running process. Supporting
-  this requires a different restore mechanism or backend, not a flag change.
-- **Rootless checkpoints:** Podman and CRIU currently require privileges that
-  rootless environments do not provide for checkpoint/restore. Any support must
-  be limited to host configurations whose required privileges and containment
-  are explicitly verified.
-- **Keep TCP connections on runc:** the tested runc restore path cannot
-  re-establish these connections and leaves loopback down. The option is
-  supported only on crun; runc support depends on a compatible upstream runtime
-  or a separately validated restore path.
-- **Independent security review:** this must be performed by an independent
-  third party; project-maintainer or automated reviews do not satisfy it.
-
-The [deployment-hardening tests](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_production_hardening.py)
-for the production examples are implemented; they inspect real rootless Podman
-containers, check for secret leakage and verify cleanup. They are test evidence,
-not independent security certification. See the
-[feature coverage](https://isolattice.readthedocs.io/en/latest/development/feature-coverage/)
-and [architecture review](https://isolattice.readthedocs.io/en/latest/development/architecture-review/)
-for the complete status and security boundaries.
+page documents backend-specific restrictions.
 
 ## Installation
 
+Install from a local checkout:
+
 ```bash
-pip install isolattice           # core, no dependencies
-pip install "isolattice[s3]"     # adds S3ArtifactStore (aiobotocore)
-pip install "isolattice[otel]"   # OpenTelemetry lifecycle metrics and tracing
-pip install "isolattice[fastapi]" # FastAPI example and in-process test client
-pip install "isolattice[signing]" # Optional Ed25519 artifact signing
-pip install "isolattice[remote]"  # RemoteServer and RemoteBackend (aiohttp)
+git clone https://github.com/smuniharish/isolattice.git
+cd isolattice
+python -m pip install .             # core, no runtime dependencies
+python -m pip install ".[s3]"       # S3 artifact storage
+python -m pip install ".[otel]"     # OpenTelemetry metrics and tracing
+python -m pip install ".[fastapi]"  # FastAPI example dependencies
+python -m pip install ".[signing]"  # Ed25519 artifact signing
+python -m pip install ".[remote]"   # Remote service and client
 ```
 
-Container backends need their engine client: `podman`, a Docker API endpoint,
-or `kubectl` with a kubeconfig. The Windows backends need nothing else. The
-Linux backend needs a delegated cgroup v2 subtree.
+Once a release is available on PyPI, the core can also be installed with
+`python -m pip install isolattice`.
+
+Podman requires its client and an explicit connection; Docker requires its
+client and an API endpoint; Kubernetes requires `kubectl` and a kubeconfig. The
+Linux namespace backend also needs a delegated cgroup v2 subtree. See the
+[installation guide](https://isolattice.readthedocs.io/en/latest/getting-started/installation/)
+for platform prerequisites.
 
 ## Quickstart
 
-Run a command on a rootless Podman connection, with no network, a read-only
-root, and memory and process limits that must be enforced:
+The following example uses a rootless Podman connection with a read-only root,
+no network and required memory and process limits. The image must already exist
+on the connection, and the memory and pids cgroup controllers must be delegated.
+Replace `podman-machine-default` with your configured connection name.
 
 ```python
 import asyncio
@@ -215,7 +175,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-On a connection with delegated cgroup controllers:
+Example output:
 
 ```text
 hello from 33a5a6dd24ba
@@ -224,51 +184,39 @@ exit code: 0
 termination: terminated
 ```
 
-On a connection without them, nothing runs:
+If the required controllers are unavailable, the policy is rejected:
 
 ```text
 isolattice.errors.SandboxCapabilityError: resource limits require delegated controllers: memory, pids
 ```
 
-Isolattice never pulls images; the image must already be present on the
-connection. A Podman workload sees only the environment you pass, with no `PATH`,
-to name executables by absolute path. The
-[quickstart](https://isolattice.readthedocs.io/en/latest/getting-started/quickstart/)
-covers streaming output, cancellation and the other backends.
+Isolattice does not pull images. Podman workloads receive only the environment
+provided by the caller; set `PATH` explicitly or use absolute executable paths.
+The [quickstart](https://isolattice.readthedocs.io/en/latest/getting-started/quickstart/)
+covers streaming, cancellation and additional backends.
 
-### Your own storage, events and tooling
+## Extensibility
 
-Every extension point is an abstract base class, passed in explicitly.
-Nothing is discovered or loaded implicitly:
+Extension points are abstract base classes supplied explicitly by the
+application. Plugins are not discovered or loaded implicitly.
 
-```python
-from isolattice import LoggingEventSink, S3ArtifactStore, Sandbox
-
-store = S3ArtifactStore(bucket="sandbox-artifacts", prefix="team-a/")
-sandbox = Sandbox(backend=backend, artifact_store=store, event_sink=LoggingEventSink())
-```
-
-- **`ArtifactStore`** keeps workspace snapshots, container snapshots and
-  checkpoints. Isolattice computes and verifies the integrity manifest, so a
-  store never has to vouch for its own data.
-  `isolattice.testing.check_artifact_store` checks a custom store against the
-  contract.
-- **`EventSink`** receives typed lifecycle events, never workload output or
+- **`ArtifactStore`** stores snapshots and checkpoints. Isolattice creates and
+  verifies their integrity manifests; `isolattice.testing.check_artifact_store`
+  checks custom stores against the contract.
+- **`EventSink`** receives typed lifecycle events without workload output or
   secrets.
-- **`CommandRunner`** controls how `podman`, `docker` and `kubectl` are
-  started, for auditing or tracing.
-- **`Backend`**, **`BackendSession`** and **`TerminationDriver`** add a new
-  isolation technology.
+- **`CommandRunner`** controls invocation of `podman`, `docker` and `kubectl`.
+- **`Backend`**, **`BackendSession`** and **`TerminationDriver`** provide
+  integration points for additional isolation technologies.
 
-A package built on Isolattice can pass each of these through to its own users.
 See [custom integrations](https://isolattice.readthedocs.io/en/latest/guides/custom-integrations/)
 and [custom backends](https://isolattice.readthedocs.io/en/latest/guides/custom-backend/).
 
 ## Examples
 
-Runnable programs in
-[`examples/`](https://github.com/smuniharish/isolattice/tree/main/examples),
-each exercised by a live test on a real host:
+The [`examples/`](https://github.com/smuniharish/isolattice/tree/main/examples)
+directory contains runnable programs exercised by live tests on configured
+backends:
 
 - [First sandbox on Podman](https://github.com/smuniharish/isolattice/blob/main/examples/01-getting-started/podman_hello.py)
 - [Resource limits and instance budgets](https://github.com/smuniharish/isolattice/tree/main/examples/04-resource-management)
@@ -279,6 +227,26 @@ each exercised by a live test on a real host:
 - [Workspace and container snapshots](https://github.com/smuniharish/isolattice/tree/main/examples/12-snapshots)
 - [CRIU checkpoints](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py)
 - [Failure handling](https://github.com/smuniharish/isolattice/blob/main/examples/18-failure-scenarios/podman_failures.py)
+
+## Planned enhancements
+
+The following enhancements are proposed and are not available today. No
+delivery date is committed.
+
+- **Restore into a live process:** CRIU restore creates a new process tree; it
+  does not merge checkpoint state into an already-running process. Supporting
+  this requires a different restore mechanism or backend.
+- **Rootless checkpoints:** The current Podman/CRIU path requires a rootful
+  engine. Rootless support would require a verified privilege and containment
+  model; see the [CRIU Podman guide](https://www.criu.org/Podman).
+- **Keep TCP connections on runc:** the tested runc restore path cannot
+  re-establish these connections and leaves loopback down. The option is
+  supported only on crun; runc support depends on a compatible upstream runtime
+  or a separately validated restore path.
+
+See [feature coverage](https://isolattice.readthedocs.io/en/latest/development/feature-coverage/)
+and the [architecture review](https://isolattice.readthedocs.io/en/latest/development/architecture-review/)
+for the full feature ledger, other proposed enhancements and backend limitations.
 
 ## Documentation
 
@@ -292,10 +260,9 @@ Full documentation: **[isolattice.readthedocs.io](https://isolattice.readthedocs
 - [API reference](https://isolattice.readthedocs.io/en/latest/api/)
 
 Two [Agent Skills](https://isolattice.readthedocs.io/en/latest/agent-skills/)
-teach coding agents such as Claude Code, Codex, Cursor and GitHub Copilot to
-use Isolattice correctly. `isolattice` moves command execution onto a backend
-with a fail-closed policy, and `isolattice-extend` writes stores, event sinks,
-runners and backends:
+provide guidance for coding agents such as Claude Code, Codex, Cursor and GitHub
+Copilot. `isolattice` covers backend execution and fail-closed policies;
+`isolattice-extend` covers custom stores, event sinks, runners and backends:
 
 ```bash
 npx skills add smuniharish/isolattice
