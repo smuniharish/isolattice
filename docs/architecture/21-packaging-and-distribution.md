@@ -5,7 +5,8 @@
 | Property | Value |
 | --- | --- |
 | Distribution name | `isolattice` |
-| Version | `0.1.0` (pre-stable; production qualification in progress) |
+| Version | `0.1.0` |
+| Development status | Production/Stable |
 | Build backend | `uv_build>=0.13.7,<0.14` |
 | Source layout | `src/isolattice`, with `py.typed` |
 | Python | `>=3.12`; classifiers for 3.12, 3.13, 3.14 and 3.15 |
@@ -19,11 +20,17 @@
 | Extra | Installs | Enables |
 | --- | --- | --- |
 | `s3` | `aiobotocore>=3.10.0,<4` | `S3ArtifactStore` |
-| `all` | `isolattice[s3]` | Every optional feature |
+| `otel` | `opentelemetry-api` and `opentelemetry-sdk` | Metrics and tracing event sinks |
+| `fastapi` | `fastapi` and `httpx2` | FastAPI example and test client |
+| `signing` | `cryptography` | Ed25519 artifact signatures |
+| `remote` | `aiohttp` | Remote service and client |
+| `all` | All extras above | Every optional feature |
+
+From a source checkout:
 
 ```text
-pip install isolattice
-pip install "isolattice[s3]"
+python -m pip install .
+python -m pip install ".[s3]"
 ```
 
 Backends need no extra. They use the standard library, operating system interfaces
@@ -57,8 +64,8 @@ implies protection beyond each backend's documented threat model.
 See the [installation guide](../getting-started/installation.md) and the
 [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
 
-The PyPI classifier remains `Development Status :: 4 - Beta`. Production is the
-project's target, not a current qualification claim: hostile multi-tenant use is
-not certified, and independent third-party security review is outstanding. See
-the [architecture review](../development/architecture-review.md) for planned
-work and its technical constraints.
+Source metadata uses `Development Status :: 5 - Production/Stable` for package
+maturity. This classification does not certify individual backends or workloads:
+hostile multi-tenant use is not certified, and independent third-party security
+review is outstanding. See the [architecture review](../development/architecture-review.md)
+for planned enhancements and technical constraints.

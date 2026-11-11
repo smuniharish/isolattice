@@ -164,8 +164,10 @@ Use a [workspace snapshot](snapshots.md) to carry files elsewhere. See the
 
 - Restoring into an already running process: CRIU always creates a new process
   tree, so a restore starts a new execution.
-- Checkpoints on rootless engines: CRIU needs host root to restore the network
-  namespace, so rootless Podman reports `CHECKPOINTS` unsupported.
+- Checkpoints on rootless engines: the Podman backend requires a rootful engine
+  for CRIU checkpoint/restore and reports `CHECKPOINTS` unsupported on rootless
+  engines. Rootless support would need a verified privilege and containment
+  model; see the [CRIU Podman guide](https://www.criu.org/Podman).
 
 The environment check does not compare CRIU versions or kernel configuration, so a
 restore can still fail; it then fails closed.

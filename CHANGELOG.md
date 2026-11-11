@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Classify the package as Production/Stable in source metadata; this does not
+  certify individual backend configurations or hostile workloads.
+- Revise the README and document unimplemented capabilities as proposed
+  enhancements.
+
 ## 0.1.0
 
 - Architecture and repository foundation for Isolattice.

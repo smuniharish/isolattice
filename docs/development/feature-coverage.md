@@ -57,26 +57,33 @@ contract tests (`test_async_runtime.py`, `test_properties.py`,
 backend) and the live suites in `tests/integration/`.
 See [testing](testing.md).
 
-## Planned, not implemented
+## Proposed enhancements
 
-No category is still entirely proposed. These planned features are not
-implemented, and no delivery date is committed:
+No category is still entirely proposed. The following are examples of
+enhancements that are not implemented; no delivery date is committed:
 
 - **Restore into an already-running process:** CRIU restore creates a new process
   tree; it cannot merge checkpoint state into an existing process. Support needs
   a different restore mechanism or backend, not a change to the current API
   (category 13).
-- **Rootless checkpoints:** Podman and CRIU require privileges for checkpointing
-  and restoring namespaces that rootless environments do not provide. Support
-  requires research into host prerequisites and enforcement evidence; rootless
-  Podman currently reports `CHECKPOINTS` unsupported (category 13).
+- **Rootless checkpoints:** The Podman backend currently requires a rootful
+  engine for CRIU checkpoint/restore, consistent with the
+  [CRIU Podman guide](https://www.criu.org/Podman). Rootless support requires a
+  verified privilege and namespace-containment model (category 13).
 - **Keep TCP connections on runc:** the tested runc restore path cannot
   re-establish the connections and leaves loopback down. `keep_connections=True`
   therefore remains crun-only; runc support requires compatible runtime support
   or a separately validated restore path (category 13).
-- **Independent third-party security review:** this requires an external
-  reviewer; project-maintainer and automated reviews are not independent
-  (category 19).
+
+Other potential enhancements include remote snapshot transfer, snapshot and
+workspace-quota support on additional backends, broader device and mount
+controls, general-purpose proxying and automatic secret discovery. See the
+[architecture review](architecture-review.md) for current limitations and the
+feature ledger for all planned feature entries.
+
+An independent third-party security review remains outstanding (category 19).
+It requires an external reviewer; project-maintainer and automated reviews are
+not independent.
 
 Hardened deployment tests for the production examples are implemented in
 [`tests/integration/test_production_hardening.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_production_hardening.py).

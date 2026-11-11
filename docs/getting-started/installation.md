@@ -1,24 +1,31 @@
 # Installation
 
-Isolattice needs Python 3.12 or later. The core has no dependencies.
+Isolattice needs Python 3.12 or later. The core has no runtime dependencies.
+Run these commands from a source checkout. Installation from PyPI requires a
+published release; once available, use `python -m pip install isolattice`.
 
 === "pip"
 
     ```bash
-    pip install isolattice
-    pip install "isolattice[s3]"   # adds S3ArtifactStore
+    python -m pip install .
+    python -m pip install ".[s3]"   # adds S3ArtifactStore
     ```
 
 === "uv"
 
     ```bash
-    uv add isolattice
-    uv add "isolattice[s3]"        # adds S3ArtifactStore
+    uv venv
+    uv pip install .
+    uv pip install ".[s3]"         # adds S3ArtifactStore
     ```
 
 | Extra | Adds | Dependency |
 | --- | --- | --- |
 | `s3` | [`S3ArtifactStore`](../api/storage.md) for snapshots and checkpoints | aiobotocore |
+| `otel` | OpenTelemetry metrics and tracing | opentelemetry-api, opentelemetry-sdk |
+| `fastapi` | FastAPI example and test client | fastapi, httpx2 |
+| `signing` | Ed25519 artifact signatures | cryptography |
+| `remote` | Remote service and client | aiohttp |
 | `all` | Every extra | All of the above |
 
 ## Backend prerequisites
@@ -32,6 +39,7 @@ tooling only when you use it:
 | [Docker API](../backends/docker.md) | The `docker` client and an explicit API endpoint such as `unix:///run/user/1000/podman/podman.sock` or `npipe:////./pipe/docker_engine`. |
 | [Kubernetes](../backends/kubernetes.md) | `kubectl`, an explicit kubeconfig, context and namespace, and an image available to the nodes. |
 | [Linux namespaces](../backends/linux.md) | Linux with unprivileged user namespaces and a delegated cgroup v2 subtree. |
+| [macOS Seatbelt](../backends/macos.md) | macOS with the Seatbelt launcher available. |
 | [Windows](../backends/windows.md) | Windows 10 or 11. Nothing else. |
 
 ## Check the installation
