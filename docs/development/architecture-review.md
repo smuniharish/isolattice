@@ -74,6 +74,30 @@ abstract base classes.
 Instances are passed explicitly; nothing is discovered automatically.
 Lifecycle events never carry workload output, environment values or secrets.
 
+## Production qualification roadmap
+
+Production is the project's target, not a current security qualification. The
+package remains pre-stable in its PyPI development-status classifier; no backend
+is certified for hostile multi-tenant workloads, and an independent third-party
+security review has not been completed.
+
+The remaining planned work has concrete dependencies:
+
+- **Live-process restore** needs a mechanism other than CRIU's current restore,
+  which creates a new process tree. The existing API does not claim in-place
+  restore.
+- **Rootless checkpoints** need a supported, verified privilege model for CRIU
+  namespace restore. Rootless Podman currently reports `CHECKPOINTS` unsupported.
+- **TCP preservation on runc** needs compatible upstream runtime support or a
+  separately validated restore path. The current implementation keeps
+  connections only with crun and refuses the option on runc.
+- **Independent security review** must be performed by an external reviewer;
+  internal or automated reviews do not qualify.
+
+No delivery date is committed for these items. Implemented deployment-hardening
+tests are evidence about the exercised rootless Podman examples, not a substitute
+for the external review or hostile-workload qualification.
+
 ## Not implemented or limited
 
 The [feature ledger](../development/feature-coverage.md) tracks feature-level

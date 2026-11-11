@@ -201,7 +201,7 @@ categories:
     architecture: [docs/architecture/17-security-threat-model.md, docs/architecture/15-remote-backend-protocol.md]
     examples: examples/17-production-workflows/README.md
     security: docs/security/threat-model.md
-    planned_tests: [deployment-hardening]
+    planned_tests: []
     implemented: [multi-tenant, concurrent-service, secure-code-runner, distributed-execution, failover-application, complete-application, deployment-hardening]
     tests: [tests/unit/test_production_controls.py, tests/unit/test_remote.py, tests/integration/test_podman_backend.py, tests/integration/test_production_hardening.py]
     runnable_examples: [examples/17-production-workflows/podman_multi_tenant.py, examples/17-production-workflows/podman_code_runner_service.py, examples/17-production-workflows/podman_failover.py, examples/17-production-workflows/podman_production_service.py]

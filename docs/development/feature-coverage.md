@@ -20,7 +20,7 @@ hostile multi-tenant code.
 | `implemented` | Subset of `features` that exists in code (`partial` only) |
 | `tests` | Test sources that import `isolattice` and exercise the implementation; empty for `proposed` |
 | `runnable_examples` | Scripts under `examples/`, each named in one of the `tests` |
-| `planned_tests` | Tests still to write; not evidence |
+| `planned_tests` | Tests still to write; not evidence. May be empty when none remain |
 | `api`, `architecture`, `examples`, `security` | Canonical documents for the category |
 
 `scripts/validate_repository.py` enforces these rules; see
@@ -57,20 +57,32 @@ contract tests (`test_async_runtime.py`, `test_properties.py`,
 backend) and the live suites in `tests/integration/`.
 See [testing](testing.md).
 
-## Not implemented
+## Planned, not implemented
 
 No category is still entirely proposed. These planned features are not
-implemented:
+implemented, and no delivery date is committed:
 
-- Restoring into an already running process: CRIU always creates a new process
-  tree, so a restore is always a new execution (category 13).
-- Rootless checkpoints: CRIU needs host root to restore network namespaces, so
-  rootless Podman reports `CHECKPOINTS` unsupported (category 13).
-- Keeping TCP connections on runc: its restore leaves loopback down and cannot
-  re-establish connections, so such checkpoints and `keep_connections=True` are
-  refused (category 13).
-- An independent third-party security review (category 19). The repository's
-  own reviews are not independent.
+- **Restore into an already-running process:** CRIU restore creates a new process
+  tree; it cannot merge checkpoint state into an existing process. Support needs
+  a different restore mechanism or backend, not a change to the current API
+  (category 13).
+- **Rootless checkpoints:** Podman and CRIU require privileges for checkpointing
+  and restoring namespaces that rootless environments do not provide. Support
+  requires research into host prerequisites and enforcement evidence; rootless
+  Podman currently reports `CHECKPOINTS` unsupported (category 13).
+- **Keep TCP connections on runc:** the tested runc restore path cannot
+  re-establish the connections and leaves loopback down. `keep_connections=True`
+  therefore remains crun-only; runc support requires compatible runtime support
+  or a separately validated restore path (category 13).
+- **Independent third-party security review:** this requires an external
+  reviewer; project-maintainer and automated reviews are not independent
+  (category 19).
+
+Hardened deployment tests for the production examples are implemented in
+[`tests/integration/test_production_hardening.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_production_hardening.py).
+They inspect real rootless Podman containers, check secret leakage and resource
+cleanup, but do not constitute an independent security review or hostile-workload
+qualification.
 
 Existing live test evidence is not platform certification or hostile-workload
 qualification. See the [tested-platform matrix](../reference/tested-platforms.md)
