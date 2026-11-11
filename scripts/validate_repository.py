@@ -124,8 +124,8 @@ def mapping(value: object, context: str) -> dict[str, object]:
     return dict(value.items())
 
 
-def strings(value: object, context: str) -> list[str]:
-    if not isinstance(value, list) or not value:
+def strings(value: object, context: str, *, allow_empty: bool = False) -> list[str]:
+    if not isinstance(value, list) or (not value and not allow_empty):
         raise ValidationError(f"{context}: expected a nonempty list")
     if not all(isinstance(item, str) and item for item in value):
         raise ValidationError(f"{context}: entries must be nonempty strings")
@@ -583,8 +583,9 @@ class RepositoryValidator:
                                 )
                 else:
                     raise ValidationError(f"{identifier}: unsupported feature status")
-                for key in ("features", "planned_tests", "architecture"):
-                    strings(item.get(key), f"{identifier}: {key}")
+                strings(item.get("features"), f"{identifier}: features")
+                strings(item.get("planned_tests"), f"{identifier}: planned_tests", allow_empty=True)
+                strings(item.get("architecture"), f"{identifier}: architecture")
                 references = [item.get(key) for key in ("api", "examples", "security")]
                 references.extend(strings(item["architecture"], f"{identifier}: architecture"))
                 for raw_reference in references:

@@ -6,7 +6,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue.svg" alt="Python 3.12 | 3.13 | 3.14 | 3.15">
-  <img src="https://img.shields.io/badge/status-beta-yellow.svg" alt="Status: beta">
+  <img src="https://img.shields.io/badge/status-production--qualification--in--progress-yellow.svg" alt="Status: production qualification in progress">
   <img src="https://img.shields.io/badge/typing-typed-blue.svg" alt="Typed">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen.svg" alt="No runtime dependencies">
   <a href="https://github.com/smuniharish/isolattice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
@@ -23,6 +23,13 @@ is missing, runs the workload, and verifies that its whole process tree is
 gone before reporting it stopped. The same typed API drives Podman, the Docker
 API, Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and
 Windows Job Objects.
+
+> [!IMPORTANT]
+> **Production is the target, not a current qualification claim.** The package
+> remains pre-stable in its PyPI development-status classifier, and no backend
+> is certified for hostile multi-tenant workloads. An independent third-party
+> security review has not been completed. The production work planned next is
+> listed below with the technical constraints; no delivery date is promised.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
@@ -128,6 +135,32 @@ The [tested platforms](https://isolattice.readthedocs.io/en/latest/reference/tes
 page lists every CI job and what it verifies. The
 [platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/)
 page lists what each backend doesn't enforce.
+
+## Production roadmap and qualification
+
+These items are planned work, not capabilities available today:
+
+- **Restore into a live process:** CRIU restore creates a new process tree; it
+  does not merge checkpoint state into an already-running process. Supporting
+  this requires a different restore mechanism or backend, not a flag change.
+- **Rootless checkpoints:** Podman and CRIU currently require privileges that
+  rootless environments do not provide for checkpoint/restore. Any support must
+  be limited to host configurations whose required privileges and containment
+  are explicitly verified.
+- **Keep TCP connections on runc:** the tested runc restore path cannot
+  re-establish these connections and leaves loopback down. The option is
+  supported only on crun; runc support depends on a compatible upstream runtime
+  or a separately validated restore path.
+- **Independent security review:** this must be performed by an independent
+  third party; project-maintainer or automated reviews do not satisfy it.
+
+The [deployment-hardening tests](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_production_hardening.py)
+for the production examples are implemented; they inspect real rootless Podman
+containers, check for secret leakage and verify cleanup. They are test evidence,
+not independent security certification. See the
+[feature coverage](https://isolattice.readthedocs.io/en/latest/development/feature-coverage/)
+and [architecture review](https://isolattice.readthedocs.io/en/latest/development/architecture-review/)
+for the complete status and security boundaries.
 
 ## Installation
 

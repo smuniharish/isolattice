@@ -5,7 +5,7 @@
 | Property | Value |
 | --- | --- |
 | Distribution name | `isolattice` |
-| Version | `0.1.0` (beta) |
+| Version | `0.1.0` (pre-stable; production qualification in progress) |
 | Build backend | `uv_build>=0.13.7,<0.14` |
 | Source layout | `src/isolattice`, with `py.typed` |
 | Python | `>=3.12`; classifiers for 3.12, 3.13, 3.14 and 3.15 |
@@ -56,3 +56,9 @@ validation in the [testing strategy](20-testing-strategy.md). A version number n
 implies protection beyond each backend's documented threat model.
 See the [installation guide](../getting-started/installation.md) and the
 [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
+
+The PyPI classifier remains `Development Status :: 4 - Beta`. Production is the
+project's target, not a current qualification claim: hostile multi-tenant use is
+not certified, and independent third-party security review is outstanding. See
+the [architecture review](../development/architecture-review.md) for planned
+work and its technical constraints.

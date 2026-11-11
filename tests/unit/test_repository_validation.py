@@ -10,6 +10,7 @@ from scripts.validate_repository import (
     nav_targets,
     parse_page,
     skill_errors,
+    strings,
     yaml_mapping,
 )
 
@@ -138,6 +139,12 @@ def test_mkdocstrings_is_not_stale_wording(tmp_path: Path) -> None:
     validator = RepositoryValidator(tmp_path)
     validator.documents()
     assert validator.errors == []
+
+
+def test_planned_test_list_may_be_empty_when_no_tests_remain() -> None:
+    assert strings([], "planned_tests", allow_empty=True) == []
+    with pytest.raises(ValidationError, match="expected a nonempty list"):
+        strings([], "features")
 
 
 def test_user_skill_location_is_accepted_and_others_rejected(tmp_path: Path) -> None:
