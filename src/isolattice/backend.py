@@ -200,8 +200,14 @@ class BackendSession(ExtensionPoint):
         sandbox_id: str,
         execution_id: str,
         register: Callable[[Boundary], None],
+        *,
+        keep_connections: bool = False,
     ) -> Boundary:
         """Allocate a boundary from a verified checkpoint; starting it resumes it.
+
+        With ``keep_connections=True`` the established TCP connections captured in the
+        checkpoint must be restored open; a session that cannot do so must refuse
+        before restoring rather than close them.
 
         Raises:
             SandboxCapabilityError: The session does not support checkpoints.

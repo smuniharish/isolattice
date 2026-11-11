@@ -575,6 +575,7 @@ def test_kubectl_always_receives_explicit_configuration() -> None:
         enabled(scratch_bytes=1000),
         enabled(scratch_bytes=4096, scratch_inodes=64),
         enabled(required_capabilities=(Capability.MEMORY_LIMIT,)),
+        enabled(workspace=True, workspace_bytes=1 << 20),
     ],
 )
 def test_unsupported_policies_are_rejected_before_contacting_the_cluster(

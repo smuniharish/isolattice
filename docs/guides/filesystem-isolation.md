@@ -13,26 +13,28 @@ host directories bind-mounted into a container.
 
 ## The policy fields
 
-Four `SandboxPolicy` fields shape the filesystem view:
+Five `SandboxPolicy` fields shape the filesystem view:
 
 | Field | Default | Effect |
 | --- | --- | --- |
 | `read_only_root` | `True` | Mount the image or host root read-only. |
 | `scratch_bytes` | `None` | Size cap for the per-execution `/tmp`; required for `Capability.DISK_LIMIT`. |
 | `workspace` | `False` | Give the instance one writable directory shared by its executions. |
+| `workspace_bytes` | `None` | Size cap for the workspace (Podman only); satisfies `Capability.DISK_LIMIT`. |
 | `mounts` | `()` | Bind host directories or files into the sandbox (Podman only). |
 
 Each backend accepts only the combinations it can enforce. Anything else raises
 `SandboxCapabilityError` from `Sandbox.create()` before a workload starts.
 
-| Backend | `read_only_root` | `scratch_bytes` | `workspace` | Workspace path |
-| --- | --- | --- | --- | --- |
-| Linux namespaces | must be `True` | yes | yes | `/workspace` |
-| Windows Job Object | must be `False` | rejected | rejected | - |
-| Windows AppContainer | must be `True` | rejected | yes | `/workspace` (a host directory) |
-| Podman | `True` or `False` | yes | yes | `/workspace` (a named volume) |
-| Docker API | must be `True` | yes | rejected | - |
-| Kubernetes | must be `True` | yes (memory-backed `emptyDir`) | rejected | - |
+| Backend | `read_only_root` | `scratch_bytes` | `workspace` | `workspace_bytes` | Workspace path |
+| --- | --- | --- | --- | --- | --- |
+| Linux namespaces | must be `True` | yes | yes | rejected | `/workspace` |
+| Windows Job Object | must be `False` | rejected | rejected | rejected | - |
+| Windows AppContainer | must be `True` | rejected | yes | rejected | `/workspace` (a host directory) |
+| Podman | `True` or `False` | yes | yes | yes (tmpfs volume) | `/workspace` (a named volume) |
+| Docker API | `True`, or `False` on Docker Engine | yes | yes on Docker Engine | rejected | `/workspace` (a named volume) |
+| Kubernetes | must be `True` | yes (memory-backed `emptyDir`) | with `KubernetesBackend(workspace_bytes=...)` | rejected; size the claim on the backend | `/workspace` (a PersistentVolumeClaim) |
+| macOS Seatbelt | must be `True` | rejected | yes | rejected | `/workspace` (a private host directory) |
 
 `Capability.FILESYSTEM_ISOLATION` is SUPPORTED by the Linux namespace backend and
 LIMITED by AppContainer, Podman, Docker and Kubernetes. The Windows Job Object
@@ -105,10 +107,35 @@ async def build(sandbox) -> None:
         print(result.stdout)
 ```
 
-Workspaces have no disk quota, which is why Podman reports broad
-`RESOURCE_LIMITS` as LIMITED. Podman refuses to combine a workspace with a required
+An uncapped workspace has no disk quota, which is why Podman reports broad
+`RESOURCE_LIMITS` as LIMITED, and Podman refuses to combine it with a required
 `DISK_LIMIT`. To keep a workspace beyond the instance, publish a
 [workspace snapshot](snapshots.md).
+
+### A capped workspace (Podman only)
+
+`workspace_bytes` turns the Podman workspace volume into a size-capped tmpfs.
+Writes beyond the cap fail with `ENOSPC`, and `DISK_LIMIT` may then be required:
+
+```python
+from isolattice import Capability, SandboxPolicy
+
+policy = SandboxPolicy(
+    workspace=True,
+    workspace_bytes=64 * 1024 * 1024,
+    required_capabilities=(Capability.WORKSPACE, Capability.DISK_LIMIT),
+)
+```
+
+A tmpfs loses its contents when its last mount goes away, so the instance keeps the
+volume mounted in an owned holder pod (the engine's infra container, networking
+disabled) until it closes. Before each execution starts, the backend verifies the
+volume's tmpfs options and that it is still held, and fails closed otherwise. The
+data lives in host (or Podman machine) memory; pages are charged to the memory
+cgroup of the execution that wrote them, so set `memory_bytes` above the workspace
+writes an execution makes. Snapshots of a capped workspace work as usual. Linux namespaces,
+AppContainer, Docker, Kubernetes and macOS refuse `workspace_bytes`. See the
+[workspace quota example](https://github.com/smuniharish/isolattice/blob/main/examples/04-resource-management/podman_workspace_quota.py).
 
 ## A writable container root (Podman only)
 

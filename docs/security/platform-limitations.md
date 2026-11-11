@@ -33,9 +33,13 @@
   engine mounts it is followed. Writable mounts let the workload change host files,
   and Isolattice never relabels sources for SELinux.
 - The image environment is cleared: `PATH` is unset, so `argv[0]` must be absolute.
-- Workspace volumes and a writable container root have no disk quota.
+- Uncapped workspace volumes and a writable container root have no disk quota. A
+  `workspace_bytes` workspace is a tmpfs in the engine host's memory, lost if its
+  holder pod stops.
 - Container snapshots capture the writable layer only, not the workspace volume or
   `/tmp`. Checkpoint archives contain workload memory and are trusted restore inputs.
+  Workspace checkpoints exclude the volume and restore only into their own instance.
+  Kept TCP connections need crun.
 
 See the [Podman backend](../backends/podman.md).
 

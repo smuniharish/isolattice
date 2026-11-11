@@ -68,7 +68,8 @@ SandboxInstance
   async start(request: ExecutionRequest) -> ExecutionHandle
   async run(request: ExecutionRequest) -> ExecutionResult
   async snapshot(key: str) -> ArtifactManifest
-  async restore(key: str, *, timeout: float | None = None) -> ExecutionHandle
+  async restore(key: str, *, timeout: float | None = None,
+                keep_connections: bool = False) -> ExecutionHandle
   async stop() -> tuple[TerminationReport, ...]
   async kill() -> tuple[TerminationReport, ...]
   async close() -> None
@@ -133,6 +134,7 @@ SandboxPolicy(network=NetworkAccess.NONE,
               read_only_root=True, memory_bytes=None, cpu_cores=None,
               process_limit=None, instance_budget: ResourceBudget | None = None,
               scratch_bytes=None, scratch_inodes=None, workspace=False,
+              workspace_bytes: int | None = None,
               required_capabilities: tuple[Capability, ...] = (),
               execution_timeout=30.0, max_concurrent_executions=4,
               output_queue_chunks=16, stdout_limit=1048576, stderr_limit=1048576,

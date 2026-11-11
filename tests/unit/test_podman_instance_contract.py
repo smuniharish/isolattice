@@ -67,8 +67,86 @@ def _archive(path: Path, members: dict[str, bytes]) -> Path:
     return path
 
 
+_NAME = f"isolattice-{'a' * 32}-{'b' * 32}"
+_VOLUME = f"isolattice-{'a' * 32}-workspace"
+
+
+def _config(name: object = _NAME, volumes: object = None) -> bytes:
+    return json.dumps({"name": name, "id": "c" * 64, "namedVolumes": volumes}).encode()
+
+
+def _workspace_spec(volume: str = _VOLUME, **mount: Any) -> dict[str, Any]:
+    spec = _spec()
+    spec["mounts"].append(
+        {
+            "destination": "/workspace",
+            "type": "bind",
+            "source": f"/var/lib/containers/storage/volumes/{volume}/_data",
+            "options": ["rprivate", "nosuid", "nodev", "rbind"],
+            **mount,
+        }
+    )
+    return spec
+
+
 def test_valid_spec_is_accepted() -> None:
     podman._validate_spec(json.dumps(_spec()).encode())
+
+
+def test_workspace_spec_must_bind_exactly_this_instance_volume() -> None:
+    podman._validate_spec(json.dumps(_workspace_spec()).encode(), _VOLUME)
+    with pytest.raises(SandboxArtifactError, match="mount destination"):
+        podman._validate_spec(json.dumps(_workspace_spec()).encode())
+    with pytest.raises(SandboxArtifactError, match="does not mount this instance"):
+        podman._validate_spec(json.dumps(_spec()).encode(), _VOLUME)
+    for spec in (
+        _workspace_spec(f"isolattice-{'f' * 32}-workspace"),
+        _workspace_spec(source="/home"),
+        _workspace_spec(type="tmpfs"),
+        _workspace_spec(options=["rbind"]),
+    ):
+        with pytest.raises(SandboxArtifactError, match="exactly this instance"):
+            podman._validate_spec(json.dumps(spec).encode(), _VOLUME)
+    doubled = _workspace_spec()
+    doubled["mounts"].append(doubled["mounts"][-1])
+    with pytest.raises(SandboxArtifactError, match="exactly this instance"):
+        podman._validate_spec(json.dumps(doubled).encode(), _VOLUME)
+
+
+def test_checkpoint_configuration_binds_workspace_to_this_instance(tmp_path: Path) -> None:
+    volumes = [{"volumeName": _VOLUME, "dest": "/workspace", "options": ["rbind"]}]
+    members = {
+        "spec.dump": json.dumps(_workspace_spec()).encode(),
+        "config.dump": _config(volumes=volumes),
+        "ctr.log": b"",
+    }
+    found = podman._inspect_checkpoint(_archive(tmp_path / "w.tar.gz", members), _VOLUME)
+    assert found == podman._Checkpoint(None, _NAME)
+    other = [{"volumeName": f"isolattice-{'f' * 32}-workspace", "dest": "/workspace"}]
+    for config in (_config(volumes=None), _config(volumes=other), _config(volumes=volumes * 2)):
+        with pytest.raises(SandboxArtifactError, match="do not match this instance"):
+            podman._checkpoint_config(config, _VOLUME)
+    with pytest.raises(SandboxArtifactError, match="do not match this instance"):
+        podman._checkpoint_config(_config(volumes=volumes), None)
+    with pytest.raises(SandboxArtifactError, match="volumes are invalid"):
+        podman._checkpoint_config(_config(volumes={}), None)
+    with pytest.raises(SandboxArtifactError, match="configuration is not valid JSON"):
+        podman._checkpoint_config(b"\xff", None)
+    assert podman._checkpoint_config(_config(name=7), None) is None
+
+
+def test_capped_workspace_volume_options_must_match_exactly() -> None:
+    expected = {"type": "tmpfs", "device": "tmpfs", "o": "size=4096,nodev,nosuid"}
+    assert podman._volume_options_match(expected, 4096)
+    assert podman._volume_options_match({**expected, "SIZE": "4096"}, 4096)
+    assert podman._volume_options_match({}, None)
+    assert podman._volume_options_match(None, None)
+    assert not podman._volume_options_match(expected, None)
+    assert not podman._volume_options_match({}, 4096)
+    assert not podman._volume_options_match({**expected, "o": "size=8192,nodev,nosuid"}, 4096)
+    assert not podman._volume_options_match({**expected, "o": "size=4096"}, 4096)
+    assert not podman._volume_options_match({**expected, "uid": "0"}, 4096)
+    assert not podman._volume_options_match({**expected, "type": "bind"}, 4096)
 
 
 @pytest.mark.parametrize(
@@ -130,25 +208,35 @@ def test_checkpoint_archive_returns_last_log_timestamp(tmp_path: Path) -> None:
         b"2026-01-01T05:30:01.000000001+05:30 stderr F last\n"
     )
     archive = _archive(
-        tmp_path / "c.tar.gz", {"./spec.dump": json.dumps(_spec()).encode(), "ctr.log": log}
+        tmp_path / "c.tar.gz",
+        {"./spec.dump": json.dumps(_spec()).encode(), "config.dump": _config(), "ctr.log": log},
     )
-    assert podman._inspect_checkpoint(archive) == 1767225601000000001
+    assert podman._inspect_checkpoint(archive) == podman._Checkpoint(1767225601000000001, _NAME)
 
 
 def test_checkpoint_archive_with_empty_log_keeps_all_output(tmp_path: Path) -> None:
     archive = _archive(
-        tmp_path / "c.tar.gz", {"spec.dump": json.dumps(_spec()).encode(), "ctr.log": b""}
+        tmp_path / "c.tar.gz",
+        {"spec.dump": json.dumps(_spec()).encode(), "config.dump": _config(), "ctr.log": b""},
     )
-    assert podman._inspect_checkpoint(archive) is None
+    assert podman._inspect_checkpoint(archive).mark is None
 
 
 @pytest.mark.parametrize(
     ("members", "message"),
     [
-        ({"spec.dump": b"{}"}, "lacks its spec or container log"),
-        ({"ctr.log": b""}, "lacks its spec or container log"),
+        ({"spec.dump": b"{}", "config.dump": b"{}"}, "lacks its spec, configuration"),
+        ({"ctr.log": b"", "config.dump": b"{}"}, "lacks its spec, configuration"),
+        ({"spec.dump": b"{}", "ctr.log": b""}, "lacks its spec, configuration"),
         ({"spec.dump": b"{}", "./spec.dump": b"{}", "ctr.log": b""}, "repeats"),
-        ({"spec.dump": json.dumps(_spec()).encode(), "ctr.log": b"bogus F x\n"}, "timestamp"),
+        (
+            {
+                "spec.dump": json.dumps(_spec()).encode(),
+                "config.dump": _config(),
+                "ctr.log": b"bogus F x\n",
+            },
+            "timestamp",
+        ),
     ],
 )
 def test_invalid_checkpoint_archives_are_rejected(
@@ -186,11 +274,11 @@ def test_budget_rejects_aggregate_process_limit() -> None:
                 scratch_bytes=1024,
                 required_capabilities=(Capability.DISK_LIMIT,),
             ),
-            "no quota",
+            "uncapped workspace",
         ),
         (
             SandboxPolicy(
-                workspace=True,
+                read_only_root=False,
                 required_capabilities=(Capability.CHECKPOINTS,),
             ),
             "cannot be combined",
@@ -228,6 +316,142 @@ def test_unsupported_instance_policies_fail_before_engine_access(
     async def check() -> None:
         with pytest.raises(SandboxCapabilityError, match=message):
             await backend.prepare(policy, "0" * 32)
+
+    asyncio.run(check())
+
+
+_SANDBOX = "a" * 32
+_HOLDER = f"isolattice-{_SANDBOX}-workspace"
+
+
+class _FakeEngine:
+    """Tracks pods and volumes so allocation and cleanup see consistent state."""
+
+    def __init__(self, *, options: dict[str, str] | None = None, held: bool = True) -> None:
+        self.calls: list[tuple[object, ...]] = []
+        self.objects: dict[tuple[str, str], dict[str, object]] = {}
+        self.options = options
+        self.held = held
+
+    async def invoke(self, _: object, operation: str, *args: object, **__: object) -> object:
+        result = podman.CommandResult
+        self.calls.append(args)
+        kind, verb, *rest = (str(item) for item in args)
+        name = rest[-1]
+        owner = {podman._OWNER_LABEL: _SANDBOX}
+        if verb == "create" and kind == "volume":
+            options = dict(item.split("=", 1) for item in rest[3:-1:2])
+            options = self.options if self.options is not None else options
+            self.objects[kind, name] = {
+                "Name": name,
+                "Labels": owner,
+                "Driver": "local",
+                "Options": options,
+                "MountCount": 0,
+            }
+        elif verb == "create" and kind == "pod":
+            name = rest[rest.index("--name") + 1]
+            self.objects[kind, name] = {
+                "Name": name,
+                "Labels": owner,
+                "CreateInfra": True,
+                "State": "Created",
+            }
+        elif verb == "start":
+            self.objects[kind, name]["State"] = "Running"
+            if self.held:
+                self.objects["volume", _HOLDER]["MountCount"] = 1
+        elif verb == "stop":
+            self.objects[kind, name]["State"] = "Exited"
+        elif verb == "rm":
+            del self.objects[kind, name]
+        elif verb == "exists":
+            return result(b"", b"", 0 if (kind, name) in self.objects else 1)
+        elif verb == "inspect":
+            return result(json.dumps(self.objects[kind, rest[0]]).encode(), b"", 0)
+        return result(b"", b"", 0)
+
+
+def _engine() -> podman._Engine:
+    return podman._Engine("podman", "c", 1.0, "a" * 64, frozenset())
+
+
+def test_capped_workspace_is_a_tmpfs_volume_held_by_an_infra_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeEngine()
+    monkeypatch.setattr(podman, "_invoke", fake.invoke)
+
+    async def check() -> None:
+        session = podman._PodmanSession(_engine(), sandbox_id=_SANDBOX)
+        await session._allocate_instance(None, workspace=True, workspace_bytes=4096)
+        assert session.workspace_path == "/workspace"
+        create = next(call for call in fake.calls if call[:2] == ("volume", "create"))
+        assert create[-7:] == (
+            "--opt",
+            "type=tmpfs",
+            "--opt",
+            "device=tmpfs",
+            "--opt",
+            "o=size=4096,nodev,nosuid",
+            _HOLDER,
+        )
+        holder = next(call for call in fake.calls if call[:2] == ("pod", "create"))
+        assert "--infra=false" not in holder
+        assert "--share=" not in holder
+        assert holder[holder.index("--network") + 1] == "none"
+        assert holder[holder.index("--volume") + 1] == f"{_HOLDER}:/workspace"
+        # Executions mount the volume directly and never join the holder pod.
+        arguments = session._instance_arguments()
+        assert "--pod" not in arguments
+        assert f"type=volume,source={_HOLDER},destination=/workspace,U=true" in arguments
+        fake.calls.clear()
+        await session.close()
+        removal = [call[:2] for call in fake.calls if call[1] in ("stop", "rm")]
+        assert removal == [("pod", "stop"), ("pod", "rm"), ("volume", "rm")]
+        assert fake.objects == {}
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("fake", "error", "message"),
+    [
+        (
+            _FakeEngine(options={"type": "tmpfs", "device": "tmpfs", "o": "size=8192"}),
+            SandboxCapabilityError,
+            "unexpected driver options",
+        ),
+        (_FakeEngine(options={}), SandboxCapabilityError, "unexpected driver options"),
+        (_FakeEngine(held=False), podman.SandboxBackendError, "does not hold the volume"),
+    ],
+)
+def test_capped_workspace_fails_closed_and_cleans_up(
+    fake: _FakeEngine, error: type[Exception], message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(podman, "_invoke", fake.invoke)
+
+    async def check() -> None:
+        session = podman._PodmanSession(_engine(), sandbox_id=_SANDBOX)
+        with pytest.raises(error, match=message):
+            await session._allocate_instance(None, workspace=True, workspace_bytes=4096)
+        assert session.workspace_path is None
+        await session.close()
+        assert fake.objects == {}
+
+    asyncio.run(check())
+
+
+def test_uncapped_workspace_needs_plain_volume_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeEngine(options={"type": "tmpfs", "device": "tmpfs", "o": "size=1"})
+    monkeypatch.setattr(podman, "_invoke", fake.invoke)
+
+    async def check() -> None:
+        session = podman._PodmanSession(_engine(), sandbox_id=_SANDBOX)
+        with pytest.raises(SandboxCapabilityError, match="unexpected driver options"):
+            await session._allocate_instance(None, workspace=True)
+        assert not any(call[:2] == ("pod", "create") for call in fake.calls)
+        await session.close()
 
     asyncio.run(check())
 

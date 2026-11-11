@@ -347,7 +347,7 @@ def _report(
         Capability.RESOURCE_LIMITS: CapabilityEvidence(
             limited if controllers & {"memory", "cpu", "pids"} else CapabilityState.UNSUPPORTED,
             "per-execution cgroup v2 budgets, scratch tmpfs caps and rootful pod budgets "
-            "are gated individually; workspace volumes have no quota",
+            "are gated individually; uncapped workspace volumes have no quota",
         ),
         Capability.SNAPSHOTS: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
@@ -372,7 +372,9 @@ def _report(
         Capability.DISK_LIMIT: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
             "per-execution size-capped tmpfs at /tmp, inspected before start and charged "
-            "to memory; a writable root layer and workspace volumes have no quota",
+            "to memory; with workspace_bytes the workspace is a size-capped tmpfs volume "
+            "held mounted by an infra pod; a writable root layer and uncapped workspace "
+            "volumes have no quota",
         ),
         Capability.WORKSPACE: CapabilityEvidence(
             CapabilityState.SUPPORTED if available else CapabilityState.UNSUPPORTED,
@@ -610,20 +612,23 @@ class PodmanBackend(Backend):
             if policy.instance_budget is not None
             else None
         )
-        if policy.workspace and Capability.DISK_LIMIT in policy.required_capabilities:
+        if (
+            policy.workspace
+            and policy.workspace_bytes is None
+            and Capability.DISK_LIMIT in policy.required_capabilities
+        ):
             raise SandboxCapabilityError(
-                "DISK_LIMIT cannot be required with a workspace: Podman volumes have no quota"
+                "DISK_LIMIT cannot be required with an uncapped workspace: set workspace_bytes"
             )
         checkpoints = Capability.CHECKPOINTS in policy.required_capabilities
         if checkpoints and (
-            policy.workspace
-            or budget is not None
+            budget is not None
             or not policy.read_only_root
             or policy.mounts
             or policy.network is not NetworkAccess.NONE
         ):
             raise SandboxCapabilityError(
-                "Podman checkpoints cannot be combined with workspaces, instance budgets, "
+                "Podman checkpoints cannot be combined with instance budgets, "
                 "a writable root, bind mounts or enabled networking"
             )
         if checkpoints and _client_refuses_checkpoints():
@@ -683,7 +688,9 @@ class PodmanBackend(Backend):
             mounts=mounts,
         )
         try:
-            await session._allocate_instance(budget, workspace=policy.workspace)
+            await session._allocate_instance(
+                budget, workspace=policy.workspace, workspace_bytes=policy.workspace_bytes
+            )
         except BaseException as error:
             cleanup = await settle(asyncio.create_task(session.close()))
             raise_with_cleanup(
@@ -702,6 +709,7 @@ class PodmanBackend(Backend):
         engine = await self._probe()
         session = _PodmanSession(engine, sandbox_id=sandbox_id)
         session._pod_name = f"isolattice-{sandbox_id}"
+        session._holder_name = f"isolattice-{sandbox_id}-workspace"
         session._volume = f"isolattice-{sandbox_id}-workspace"
         session._import_attempted = True
         found: set[str] = set()
@@ -861,8 +869,16 @@ def _spec_mapping(value: object, context: str) -> dict[str, object]:
     return value
 
 
-def _validate_spec(data: bytes) -> None:
-    """Reject checkpoint specs that would restore outside the hardened container shape."""
+def _workspace_sources(volume: str) -> frozenset[str]:
+    return frozenset(f"{root}volumes/{volume}/_data" for root in _ENGINE_STORAGE)
+
+
+def _validate_spec(data: bytes, workspace: str | None = None) -> None:
+    """Reject checkpoint specs that would restore outside the hardened container shape.
+
+    ``workspace`` is this instance's workspace volume; when given, the spec must
+    bind exactly that volume at the workspace path, and otherwise it must bind none.
+    """
     try:
         spec = _spec_mapping(json.loads(data), "document")
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -904,18 +920,34 @@ def _validate_spec(data: bytes) -> None:
     mounts = spec.get("mounts")
     if not isinstance(mounts, list):
         raise SandboxArtifactError("checkpoint spec mounts are invalid")
+    held = False
     for entry in mounts:
         mount = _spec_mapping(entry, "mount")
         options = mount.get("options", [])
+        source = mount.get("source")
+        if workspace is not None and mount.get("destination") == _WORKSPACE:
+            if (
+                held
+                or mount.get("type") != "bind"
+                or source not in _workspace_sources(workspace)
+                or not isinstance(options, list)
+                or not {"nosuid", "nodev"}.issubset(options)
+            ):
+                raise SandboxArtifactError(
+                    "checkpoint spec does not mount exactly this instance's workspace"
+                )
+            held = True
+            continue
         if mount.get("destination") not in _RESTORED_MOUNTS or not isinstance(options, list):
             raise SandboxArtifactError("checkpoint spec has an unexpected mount destination")
-        source = mount.get("source")
         if (mount.get("type") == "bind" or "bind" in options or "rbind" in options) and (
             not isinstance(source, str)
             or not source.startswith(_ENGINE_STORAGE)
             or ".." in PurePosixPath(source).parts
         ):
             raise SandboxArtifactError("checkpoint spec binds a path outside engine storage")
+    if workspace is not None and not held:
+        raise SandboxArtifactError("checkpoint spec does not mount this instance's workspace")
 
 
 def _version_tuple(text: str, parts: int) -> tuple[int, ...] | None:
@@ -947,10 +979,48 @@ def _environment_conflicts(recorded: Mapping[str, str], current: Mapping[str, st
     return problems
 
 
-def _inspect_checkpoint(source: Path) -> int | None:
-    """Validate a Podman checkpoint export; return the last pre-checkpoint log timestamp."""
+_CHECKPOINTED_NAME = re.compile(r"isolattice-[0-9a-f]{32}-[0-9a-f]{32}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class _Checkpoint:
+    mark: int | None
+    """Last pre-checkpoint container log timestamp, if any output was logged."""
+    name: str | None
+    """Name of the checkpointed container, which a restore without ``--name`` reuses."""
+
+
+def _checkpoint_config(data: bytes, workspace: str | None) -> str | None:
+    """Validate ``config.dump`` volumes and return the checkpointed container name."""
+    try:
+        config = _spec_mapping(json.loads(data), "configuration")
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SandboxArtifactError("checkpoint configuration is not valid JSON") from error
+    name = config.get("name")
+    volumes = config.get("namedVolumes")
+    entries = [] if volumes is None else volumes
+    if not isinstance(entries, list):
+        raise SandboxArtifactError("checkpoint configuration volumes are invalid")
+    found = []
+    for entry in entries:
+        volume = _spec_mapping(entry, "volume")
+        found.append((volume.get("volumeName"), volume.get("dest")))
+    if found != ([] if workspace is None else [(workspace, _WORKSPACE)]):
+        raise SandboxArtifactError(
+            "checkpoint workspace volumes do not match this instance; workspace "
+            "checkpoints restore only into the instance that took them"
+        )
+    return name if isinstance(name, str) else None
+
+
+def _inspect_checkpoint(source: Path, workspace: str | None = None) -> _Checkpoint:
+    """Validate a Podman checkpoint export against this instance's workspace volume."""
     found: dict[str, bytes] = {}
-    limits = {"spec.dump": _MAX_SPEC_BYTES, "ctr.log": _MAX_LOG_BYTES}
+    limits = {
+        "spec.dump": _MAX_SPEC_BYTES,
+        "config.dump": _MAX_SPEC_BYTES,
+        "ctr.log": _MAX_LOG_BYTES,
+    }
     try:
         with tarfile.open(source, mode="r:*") as bundle:
             for member in bundle:
@@ -968,19 +1038,37 @@ def _inspect_checkpoint(source: Path) -> int | None:
                     found[key] = stream.read(limits[key] + 1)
     except (tarfile.TarError, OSError, EOFError) as error:
         raise SandboxArtifactError("checkpoint archive is not a readable Podman export") from error
-    if "spec.dump" not in found or "ctr.log" not in found:
+    if "spec.dump" not in found or "ctr.log" not in found or "config.dump" not in found:
         raise SandboxArtifactError(
-            "checkpoint archive lacks its spec or container log; only checkpoints from "
-            "CHECKPOINTS-enabled Podman instances can be restored"
+            "checkpoint archive lacks its spec, configuration or container log; only "
+            "checkpoints from CHECKPOINTS-enabled Podman instances can be restored"
         )
-    _validate_spec(found["spec.dump"])
+    _validate_spec(found["spec.dump"], workspace)
+    name = _checkpoint_config(found["config.dump"], workspace)
     entries = [line for line in found["ctr.log"].splitlines() if line.strip()]
     if not entries:
-        return None
+        return _Checkpoint(None, name)
     try:
-        return parse_timestamp(entries[-1].split(b" ", 1)[0])
+        return _Checkpoint(parse_timestamp(entries[-1].split(b" ", 1)[0]), name)
     except ValueError as error:
         raise SandboxArtifactError("checkpoint container log has an invalid timestamp") from error
+
+
+def _workspace_tmpfs(size: int) -> str:
+    return f"size={size},nodev,nosuid"
+
+
+def _volume_options_match(options: object, size: int | None) -> bool:
+    """Check that an inspected workspace volume has exactly the requested options."""
+    if size is None:
+        return options in (None, {})
+    if not isinstance(options, dict):
+        return False
+    expected = {"type": "tmpfs", "device": "tmpfs", "o": _workspace_tmpfs(size)}
+    # Podman echoes the parsed size as an extra informational SIZE key.
+    return set(options) - {"SIZE"} == set(expected) and all(
+        options.get(key) == value for key, value in expected.items()
+    )
 
 
 def _environment_file(environment: Mapping[str, str]) -> Path | None:
@@ -1037,6 +1125,7 @@ class _PodmanSession(BackendSession):
         self._import_attempted = False
         self._pod_name: str | None = None
         self._pod: tuple[str, str] | None = None
+        self._holder_name: str | None = None
         self._volume: str | None = None
         self._volume_ready = False
         self._marks: dict[str, int | None] = {}
@@ -1068,7 +1157,9 @@ class _PodmanSession(BackendSession):
             raise SandboxBackendError(f"refusing to operate on a {kind} without ownership labels")
         return data
 
-    async def _allocate_instance(self, budget: _Budget | None, *, workspace: bool) -> None:
+    async def _allocate_instance(
+        self, budget: _Budget | None, *, workspace: bool, workspace_bytes: int | None = None
+    ) -> None:
         if self._sandbox_id is None:
             raise AssertionError("instance resources need a sandbox ID")
         owner = f"{_OWNER_LABEL}={self._sandbox_id}"
@@ -1103,17 +1194,74 @@ class _PodmanSession(BackendSession):
         if workspace:
             volume = f"isolattice-{self._sandbox_id}-workspace"
             self._volume = volume
+            options: tuple[str, ...] = ()
+            if workspace_bytes is not None:
+                options = (
+                    "--opt",
+                    "type=tmpfs",
+                    "--opt",
+                    "device=tmpfs",
+                    "--opt",
+                    f"o={_workspace_tmpfs(workspace_bytes)}",
+                )
             await _invoke(
-                self._engine, "volume creation", "volume", "create", "--label", owner, volume
+                self._engine,
+                "volume creation",
+                "volume",
+                "create",
+                "--label",
+                owner,
+                *options,
+                volume,
             )
             data = await self._owned("volume", volume)
             if data is None:
                 raise SandboxBackendError("Podman did not create the workspace volume")
-            if data.get("Driver") != "local" or data.get("Options") not in (None, {}):
+            if data.get("Driver") != "local" or not _volume_options_match(
+                data.get("Options"), workspace_bytes
+            ):
                 raise SandboxCapabilityError(
                     "Podman created the workspace volume with unexpected driver options"
                 )
+            if workspace_bytes is not None:
+                await self._hold_workspace(owner, volume)
             self._volume_ready = True
+
+    async def _hold_workspace(self, owner: str, volume: str) -> None:
+        """Keep the capped tmpfs volume mounted by an infra-only pod.
+
+        A tmpfs volume loses its data once no container mounts it, so a pod whose
+        infra container mounts it holds the workspace between executions. Executions
+        still mount the volume by name and never join this pod.
+        """
+        holder = f"isolattice-{self._sandbox_id}-workspace"
+        self._holder_name = holder
+        await _invoke(
+            self._engine,
+            "workspace holder creation",
+            "pod",
+            "create",
+            "--name",
+            holder,
+            "--label",
+            owner,
+            "--network",
+            "none",
+            "--volume",
+            f"{volume}:{_WORKSPACE}",
+        )
+        await _invoke(self._engine, "workspace holder start", "pod", "start", holder)
+        pod = await self._owned("pod", holder)
+        held = await self._owned("volume", volume)
+        count = held.get("MountCount") if held is not None else None
+        if (
+            pod is None
+            or pod.get("CreateInfra") is not True
+            or pod.get("State") != "Running"
+            or not isinstance(count, int)
+            or count < 1
+        ):
+            raise SandboxBackendError("the Podman workspace holder pod does not hold the volume")
 
     @override
     async def close(self) -> None:
@@ -1122,12 +1270,20 @@ class _PodmanSession(BackendSession):
         self._closed = True
         self._volume_ready = False
         failures: list[BaseException] = []
-        for kind, name in (("pod", self._pod_name), ("volume", self._volume)):
+        for kind, name in (
+            ("pod", self._pod_name),
+            ("pod", self._holder_name),
+            ("volume", self._volume),
+        ):
             if name is None:
                 continue
             try:
-                if await self._owned(kind, name) is None:
+                data = await self._owned(kind, name)
+                if data is None:
                     continue
+                if kind == "pod" and data.get("CreateInfra") is True:
+                    # Only the workspace holder has an infra container; it must stop first.
+                    await _invoke(self._engine, "workspace holder stop", "pod", "stop", name)
                 # Without --force, removal fails rather than deleting live executions.
                 await _invoke(self._engine, f"{kind} removal", kind, "rm", name)
                 if await self._owned(kind, name) is not None:
@@ -1663,8 +1819,10 @@ class _PodmanSession(BackendSession):
         tcp = await self._closes_tcp_on_restore()
         # Uncompressed so the runtime can scan the archive for configured secrets.
         # CRIU refuses to dump an established TCP connection without --tcp-established;
-        # it is passed only where restore can close such connections (--tcp-close),
-        # because Podman cannot keep them under a new name. Elsewhere the dump fails.
+        # it is passed only where restore can close or reopen such connections (crun),
+        # because runc's restore can do neither. Elsewhere the dump fails.
+        # The workspace volume stays with this instance and is not copied into the
+        # archive, so a workspace checkpoint restores only into this instance.
         await _invoke(
             self._engine,
             "container checkpoint",
@@ -1672,6 +1830,7 @@ class _PodmanSession(BackendSession):
             "checkpoint",
             *(("--leave-running",) if leave_running else ()),
             *(("--tcp-established",) if tcp else ()),
+            *(("--ignore-volumes",) if self._volume_ready else ()),
             "--compress",
             "none",
             "--export",
@@ -1695,22 +1854,34 @@ class _PodmanSession(BackendSession):
         sandbox_id: str,
         execution_id: str,
         register: Callable[[Boundary], None],
+        *,
+        keep_connections: bool = False,
     ) -> Boundary:
         self._require_checkpoints()
-        mark = await asyncio.to_thread(_inspect_checkpoint, source)
+        workspace = self._volume if self._volume_ready else None
+        if workspace is not None:
+            await self._workspace_volume()
+        checkpoint = await asyncio.to_thread(_inspect_checkpoint, source, workspace)
         tcp = await self._closes_tcp_on_restore()
         name = f"isolattice-{sandbox_id}-{execution_id}"
+        restored_as = name
+        if keep_connections:
+            restored_as = await self._keepable_name(checkpoint, tcp)
+            # Podman refuses --tcp-established with --name, so the container is restored
+            # under its checkpointed name and renamed afterwards.
+            options: tuple[str, ...] = ("--tcp-established",)
+        else:
+            options = (*(("--tcp-close",) if tcp else ()), "--name", name)
         try:
             result = await _invoke(
                 self._engine,
                 "container restore",
                 "container",
                 "restore",
-                *(("--tcp-close",) if tcp else ()),
+                *(("--ignore-volumes",) if workspace is not None else ()),
                 "--import",
                 str(source),
-                "--name",
-                name,
+                *options,
                 timeout=self._engine.transfer_timeout,
             )
             try:
@@ -1726,7 +1897,9 @@ class _PodmanSession(BackendSession):
             candidate: Boundary | None = None
             reconciliation: BaseException | None = None
             try:
-                candidate = await self._reconcile_restored(name, sandbox_id, execution_id, source)
+                candidate = await self._reconcile_restored(
+                    restored_as, sandbox_id, execution_id, source
+                )
             except BaseException as failure:
                 reconciliation = failure
             if candidate is not None:
@@ -1734,7 +1907,7 @@ class _PodmanSession(BackendSession):
                 error.add_note("Podman restored an owned container; cleanup is required")
             unknown = (
                 TerminationVerificationError(
-                    f"Podman restore outcome is unknown for owned name {name}; "
+                    f"Podman restore outcome is unknown for owned name {restored_as}; "
                     "reconcile this name with the configured engine"
                 )
                 if candidate is None
@@ -1743,16 +1916,70 @@ class _PodmanSession(BackendSession):
             raise_with_cleanup("Podman restore failed", error, reconciliation, unknown)
         boundary = Boundary(
             identifier,
-            name,
+            restored_as,
             sandbox_id,
             execution_id,
             start_requested=True,
             restore_source=source,
         )
         register(boundary)
+        if restored_as != name:
+            await self._rename_restored(boundary, name)
         await self._validate(boundary, None)
-        self._marks[identifier] = mark
+        self._marks[identifier] = checkpoint.mark
         return boundary
+
+    async def _keepable_name(self, checkpoint: _Checkpoint, tcp: bool) -> str:
+        """Check that a restore can keep TCP connections and return the name it reuses."""
+        if not tcp:
+            raise SandboxCapabilityError(
+                "keeping TCP connections needs the crun OCI runtime: runc restores the "
+                "network namespace with loopback down, so CRIU cannot reconnect sockets"
+            )
+        original = checkpoint.name
+        if original is None or _CHECKPOINTED_NAME.fullmatch(original) is None:
+            raise SandboxArtifactError("checkpoint configuration has no Isolattice container name")
+        exists = await _invoke(
+            self._engine,
+            "checkpointed container check",
+            "container",
+            "exists",
+            original,
+            accepted=(0, 1),
+        )
+        if exists.returncode == 0:
+            raise SandboxExecutionError(
+                "keeping TCP connections restores under the checkpointed container's name, "
+                "which still exists; checkpoint with leave_running=False and wait for the "
+                "source execution to be removed first"
+            )
+        return original
+
+    async def _rename_restored(self, boundary: Boundary, name: str) -> None:
+        """Rename a container restored under its checkpointed name to its owned name."""
+        try:
+            await _invoke(
+                self._engine, "restored container rename", "rename", boundary.boundary_id, name
+            )
+        except BaseException as error:
+            # The rename may have happened; learn the actual name so cleanup still matches.
+            try:
+                inspect = await _invoke(
+                    self._engine,
+                    "restored container rename check",
+                    "container",
+                    "inspect",
+                    boundary.boundary_id,
+                    "--format",
+                    "{{json .Name}}",
+                )
+                actual = json.loads(inspect.stdout)
+            except BaseException as failure:
+                raise_with_cleanup("Podman restore rename failed", error, failure)
+            if actual in (boundary.name, name):
+                boundary.name = actual
+            raise
+        boundary.name = name
 
     async def _reconcile_restored(
         self, name: str, sandbox_id: str, execution_id: str, source: Path
@@ -1772,6 +1999,10 @@ class _PodmanSession(BackendSession):
             "{{json .}}",
         )
         data = _object(inspect.stdout, "restore reconciliation")
+        if _mapping(data.get("State"), "container state").get("Restored") is not True:
+            raise SandboxBackendError(
+                f"container {name} was not restored from a checkpoint; refusing to adopt it"
+            )
         candidate = Boundary(
             _identifier(data.get("Id"), "restore reconciliation"),
             name,

@@ -631,6 +631,7 @@ class MacOSSeatbeltBackend(Backend):
             ("memory_bytes", policy.memory_bytes),
             ("cpu_cores", policy.cpu_cores),
             ("scratch_bytes", policy.scratch_bytes),
+            ("workspace_bytes", policy.workspace_bytes),
             ("instance_budget", policy.instance_budget),
         ):
             if value is not None:

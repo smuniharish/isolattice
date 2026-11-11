@@ -171,6 +171,7 @@ def test_non_macos_hosts_are_unavailable_and_fail_closed() -> None:
         (SandboxPolicy(memory_bytes=1 << 30), "memory_bytes"),
         (SandboxPolicy(cpu_cores=1.0), "cpu_cores"),
         (SandboxPolicy(scratch_bytes=1 << 20), "scratch_bytes"),
+        (SandboxPolicy(workspace=True, workspace_bytes=1 << 20), "workspace_bytes"),
     ],
 )
 def test_prepare_rejects_policies_it_cannot_enforce(

@@ -522,3 +522,193 @@ def test_restore_rejects_foreign_archive(
             assert _owned_leftovers(connection, target_id) == []
 
     asyncio.run(check())
+
+
+def test_capped_workspace_is_enforced_persisted_and_snapshotted(
+    podman_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_config
+    cap = 4 * 2**20
+    policy = SandboxPolicy(
+        workspace=True,
+        workspace_bytes=cap,
+        required_capabilities=(Capability.WORKSPACE, Capability.DISK_LIMIT, Capability.SNAPSHOTS),
+        termination=_TERMINATION,
+    )
+    fill = ExecutionRequest(
+        argv=(
+            "/bin/sh",
+            "-c",
+            "printf kept > /workspace/kept.txt; "
+            "dd if=/dev/zero of=/workspace/fill bs=1024 count=8192 2>/dev/null; echo rc=$?; "
+            "wc -c < /workspace/fill; rm /workspace/fill",
+        )
+    )
+
+    async def check() -> None:
+        store = LocalArtifactStore(tmp_path)
+        configured = PodmanBackend(connection=connection, image=image)
+        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+            async with await sandbox.create(policy=policy) as first:
+                first_id = first.sandbox_id
+                filled = await first.run(fill)
+                assert filled.exit_code == 0, filled.stderr
+                rc, size = filled.stdout.decode().split()
+                assert rc != "rc=0"
+                assert int(size) <= cap
+                # The holder pod keeps the tmpfs mounted between executions.
+                kept = await first.run(ExecutionRequest(argv=("/bin/cat", "/workspace/kept.txt")))
+                assert kept.stdout == b"kept"
+                await first.snapshot("capped.tar")
+            assert _owned_leftovers(connection, first_id) == []
+            async with await sandbox.create(
+                policy=policy, workspace_snapshot="capped.tar"
+            ) as second:
+                second_id = second.sandbox_id
+                restored = await second.run(fill)
+                assert restored.exit_code == 0, restored.stderr
+                assert restored.stdout.decode().split()[0] != "rc=0"
+                kept = await second.run(ExecutionRequest(argv=("/bin/cat", "/workspace/kept.txt")))
+                assert kept.stdout == b"kept"
+            assert _owned_leftovers(connection, second_id) == []
+
+    asyncio.run(check())
+
+
+_CONNECTED = r"""
+nc -l -p 7000 > /tmp/recv.txt & listener=$!
+sleep 0.5
+( i=0; while [ $i -lt 40 ]; do echo s$i; i=$((i+1)); sleep 0.2; done ) | nc 127.0.0.1 7000 &
+sender=$!
+i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done
+wait $sender; sleep 0.5; kill $listener 2>/dev/null
+echo recv=$(tr '\n' , < /tmp/recv.txt)
+"""
+
+_COUNTER = "i=0; while [ $i -lt 40 ]; do echo n$i; i=$((i+1)); sleep 0.2; done"
+
+
+def test_restore_can_keep_established_connections(
+    podman_checkpoint_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_checkpoint_config
+    crun = _oci_runtime(connection) == "crun"
+    policy = SandboxPolicy(
+        scratch_bytes=8 * 2**20,
+        required_capabilities=(Capability.CHECKPOINTS,),
+        execution_timeout=120,
+        termination=_TERMINATION,
+    )
+
+    async def check() -> None:
+        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        async with Sandbox(
+            backend=configured, artifact_store=LocalArtifactStore(tmp_path)
+        ) as sandbox:
+            async with await sandbox.create(policy=policy) as source:
+                source_id = source.sandbox_id
+                # runc cannot dump established TCP, so it moves a plain counter instead.
+                workload = _CONNECTED if crun else _COUNTER
+                handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", workload)))
+                stream = handle.output()
+                seen = b""
+                async for chunk in stream:
+                    seen += chunk.data
+                    if b"n5\n" in seen:
+                        break
+                await handle.checkpoint("kept.ckpt", leave_running=False)
+                async for _ in stream:
+                    pass
+                with pytest.raises(asyncio.CancelledError):
+                    await handle.wait()
+                report = await handle.cancel()
+                assert report is not None
+                assert report.resources_released
+            assert _owned_leftovers(connection, source_id) == []
+            async with await sandbox.create(policy=policy) as target:
+                target_id = target.sandbox_id
+                if not crun:
+                    with pytest.raises(SandboxCapabilityError, match="crun"):
+                        await _drain_and_wait(
+                            await target.restore("kept.ckpt", keep_connections=True)
+                        )
+                    restored = None
+                else:
+                    resumed = await target.restore("kept.ckpt", keep_connections=True)
+                    async for _ in resumed.output():
+                        pass
+                    restored = await resumed.wait()
+            assert _owned_leftovers(connection, target_id) == []
+            # The restored container keeps the original name and labels until it is removed.
+            assert _owned_leftovers(connection, source_id) == []
+        if restored is None:
+            return
+        assert restored.exit_code == 0, restored.stderr
+        lines = restored.stdout.decode().split()
+        counted = [line for line in lines if line.startswith("n")]
+        assert counted == [f"n{index}" for index in range(int(counted[0][1:]), 40)]
+        values = dict(line.split("=", 1) for line in lines if "=" in line)
+        # The connection survived the move: every message arrived, with no gap.
+        assert values["recv"].rstrip(",").split(",") == [f"s{index}" for index in range(40)]
+
+    asyncio.run(check())
+
+
+def test_workspace_checkpoint_restores_only_into_its_instance(
+    podman_checkpoint_config: tuple[str, str], tmp_path: Path
+) -> None:
+    connection, image = podman_checkpoint_config
+    policy = SandboxPolicy(
+        workspace=True,
+        required_capabilities=(Capability.WORKSPACE, Capability.CHECKPOINTS),
+        execution_timeout=120,
+        termination=_TERMINATION,
+    )
+    counter = ExecutionRequest(
+        argv=(
+            "/bin/sh",
+            "-c",
+            "i=0; while [ $i -lt 30 ]; do echo n$i; echo w$i >> /workspace/log; "
+            "i=$((i+1)); sleep 0.2; done",
+        )
+    )
+
+    async def check() -> None:
+        from isolattice import SandboxArtifactError
+
+        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        async with Sandbox(
+            backend=configured, artifact_store=LocalArtifactStore(tmp_path)
+        ) as sandbox:
+            async with await sandbox.create(policy=policy) as instance:
+                instance_id = instance.sandbox_id
+                handle = await instance.start(counter)
+                stream = handle.output()
+                seen = b""
+                async for chunk in stream:
+                    seen += chunk.data
+                    if b"n5\n" in seen:
+                        break
+                await handle.checkpoint("workspace.ckpt", leave_running=False)
+                async for _ in stream:
+                    pass
+                with pytest.raises(asyncio.CancelledError):
+                    await handle.wait()
+                await handle.cancel()
+                resumed = await instance.restore("workspace.ckpt")
+                async for _ in resumed.output():
+                    pass
+                restored = await resumed.wait()
+                assert restored.exit_code == 0, restored.stderr
+                lines = restored.stdout.decode().split()
+                assert lines == [f"n{index}" for index in range(int(lines[0][1:]), 30)]
+                log = await instance.run(ExecutionRequest(argv=("/bin/cat", "/workspace/log")))
+                assert log.stdout.decode().split() == [f"w{index}" for index in range(30)]
+            assert _owned_leftovers(connection, instance_id) == []
+            async with await sandbox.create(policy=policy) as other:
+                other_id = other.sandbox_id
+                with pytest.raises(SandboxArtifactError, match="this instance"):
+                    await _drain_and_wait(await other.restore("workspace.ckpt"))
+            assert _owned_leftovers(connection, other_id) == []
+
+    asyncio.run(check())

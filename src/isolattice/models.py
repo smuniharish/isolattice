@@ -349,6 +349,7 @@ class SandboxPolicy:
     preferred_capabilities: tuple[Capability, ...] = ()
     accept_unmet_preferences: bool = False
     disabled_capabilities: tuple[Capability, ...] = ()
+    workspace_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.network, NetworkAccess):
@@ -388,13 +389,20 @@ class SandboxPolicy:
                 raise ValueError("scratch_inodes caps the scratch space; set scratch_bytes too")
         if type(self.workspace) is not bool:
             raise TypeError("workspace must be a bool")
+        if self.workspace_bytes is not None:
+            _positive_integer(self.workspace_bytes, "workspace_bytes")
+            if not self.workspace:
+                raise ValueError("workspace_bytes caps the workspace; set workspace=True too")
         if not all(isinstance(item, Capability) for item in self.required_capabilities):
             raise TypeError("required_capabilities must contain Capability values")
         object.__setattr__(self, "required_capabilities", tuple(self.required_capabilities))
         for capability, configured in (
             (Capability.NETWORK_ALLOWLIST, self.network is NetworkAccess.ALLOWLIST),
             (Capability.INSTANCE_LIMITS, self.instance_budget is not None),
-            (Capability.DISK_LIMIT, self.scratch_bytes is not None),
+            (
+                Capability.DISK_LIMIT,
+                self.scratch_bytes is not None or self.workspace_bytes is not None,
+            ),
             (Capability.WORKSPACE, self.workspace),
             (Capability.SNAPSHOTS, self.workspace or not self.read_only_root),
         ):

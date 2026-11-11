@@ -100,13 +100,17 @@ status and evidence. Important remaining limits include:
   identity. Kubernetes allowlists require a trusted enforcing CNI and an in-Pod
   probe.
 - Kubernetes, Windows Job Objects and Podman's Docker-compatible API do not
-  support persistent workspaces or snapshots. Support on other backends does not
-  imply support on these.
+  support snapshots, and only Kubernetes with an owned claim size supports
+  workspaces among them. Support on other backends does not imply support on
+  these. Workspace disk quotas (`workspace_bytes`) are enforced only on Podman, as
+  a tmpfs in host memory.
 - Checkpoints use CRIU on explicitly rootful Podman only. They restore whole
   process trees with inherited descriptors and tmpfs files, and refuse an
   incompatible recorded environment, but the CRIU version is not compared.
-  Established TCP connections are closed on restore with crun and refused at
-  checkpoint with runc, and nothing restores into a live process.
+  Established TCP connections are closed on restore with crun unless
+  `keep_connections=True` keeps them, and refused at checkpoint with runc.
+  Workspace checkpoints restore only into their own instance. Nothing restores
+  into a live process, and rootless engines cannot checkpoint.
 - Capability preferences, evidence freshness, health and per-owner instance
   limits, and per-tenant quotas through `ResourceController` are admission
   controls; quotas count what policies permit, not measured use.

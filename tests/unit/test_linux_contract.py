@@ -149,6 +149,11 @@ HEALTHY = _Host(None, 6, frozenset({"pids"}))
             "read-only root",
         ),
         (
+            SandboxPolicy(workspace=True, workspace_bytes=1 << 20),
+            HEALTHY,
+            "cannot cap the workspace",
+        ),
+        (
             SandboxPolicy(
                 workspace=True,
                 scratch_bytes=1,
