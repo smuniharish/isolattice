@@ -6,7 +6,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue.svg" alt="Python 3.12 | 3.13 | 3.14 | 3.15">
-  <img src="https://img.shields.io/badge/status-production--stable-brightgreen.svg" alt="Development status: production/stable">
+  <img src="https://img.shields.io/badge/status-beta-yellow.svg" alt="Development status: beta">
   <img src="https://img.shields.io/badge/typing-typed-blue.svg" alt="Typed">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen.svg" alt="No runtime dependencies">
   <a href="https://github.com/smuniharish/isolattice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
@@ -21,8 +21,8 @@ the owned execution boundary. The same API supports Podman, the Docker API,
 Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and Windows
 Job Objects.
 
-The source metadata's Production/Stable development status describes package
-maturity; it does not certify individual backends, configurations or workloads.
+The source checkout is a development version and is not certified for hostile
+multi-tenant workloads.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
@@ -33,8 +33,8 @@ maturity; it does not certify individual backends, configurations or workloads.
 > outside the threat model. Windows Job Objects provide containment and resource
 > control, not a security boundary. No backend is certified for hostile
 > multi-tenant workloads, and an independent third-party security review has not
-> been completed. See the [security guarantees](https://isolattice.readthedocs.io/en/latest/security/guarantees/)
-> and [platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/).
+> been completed. See the [security guarantees](https://github.com/smuniharish/isolattice/blob/main/docs/security/guarantees.md)
+> and [platform limitations](https://github.com/smuniharish/isolattice/blob/main/docs/security/platform-limitations.md).
 
 ## Why Isolattice
 
@@ -106,9 +106,9 @@ sessions, TLS beyond loopback, leases, idempotent session creation and
 reconciliation of owned resources after a crash. It transfers checkpoints but
 does not transfer snapshots or pause requests.
 
-The [tested platforms](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/)
+The [tested platforms](https://github.com/smuniharish/isolattice/blob/main/docs/reference/tested-platforms.md)
 page describes the configurations and evidence for each CI job. The
-[platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/)
+[platform limitations](https://github.com/smuniharish/isolattice/blob/main/docs/security/platform-limitations.md)
 page documents backend-specific restrictions.
 
 ## Installation
@@ -134,7 +134,7 @@ source checkout for the features documented on this branch.
 Podman requires its client and an explicit connection; Docker requires its
 client and an API endpoint; Kubernetes requires `kubectl` and a kubeconfig. The
 Linux namespace backend also needs a delegated cgroup v2 subtree. See the
-[installation guide](https://isolattice.readthedocs.io/en/latest/getting-started/installation/)
+[installation guide](https://github.com/smuniharish/isolattice/blob/main/docs/getting-started/installation.md)
 for platform prerequisites.
 
 ## Quickstart
@@ -194,7 +194,7 @@ isolattice.errors.SandboxCapabilityError: resource limits require delegated cont
 
 Isolattice does not pull images. Podman workloads receive only the environment
 provided by the caller; set `PATH` explicitly or use absolute executable paths.
-The [quickstart](https://isolattice.readthedocs.io/en/latest/getting-started/quickstart/)
+The [quickstart](https://github.com/smuniharish/isolattice/blob/main/docs/getting-started/quickstart.md)
 covers streaming, cancellation and additional backends.
 
 ## Extensibility
@@ -211,8 +211,8 @@ application. Plugins are not discovered or loaded implicitly.
 - **`Backend`**, **`BackendSession`** and **`TerminationDriver`** provide
   integration points for additional isolation technologies.
 
-See [custom integrations](https://isolattice.readthedocs.io/en/latest/guides/custom-integrations/)
-and [custom backends](https://isolattice.readthedocs.io/en/latest/guides/custom-backend/).
+See [custom integrations](https://github.com/smuniharish/isolattice/blob/main/docs/guides/custom-integrations.md)
+and [custom backends](https://github.com/smuniharish/isolattice/blob/main/docs/guides/custom-backend.md).
 
 ## Downloads
 
@@ -281,22 +281,23 @@ delivery date is committed.
   supported only on crun; runc support depends on a compatible upstream runtime
   or a separately validated restore path.
 
-See [feature coverage](https://isolattice.readthedocs.io/en/latest/development/feature-coverage/)
-and the [architecture review](https://isolattice.readthedocs.io/en/latest/development/architecture-review/)
+See [feature coverage](https://github.com/smuniharish/isolattice/blob/main/docs/development/feature-coverage.md)
+and the [architecture review](https://github.com/smuniharish/isolattice/blob/main/docs/development/architecture-review.md)
 for the full feature ledger, other proposed enhancements and backend limitations.
 
 ## Documentation
 
-Full documentation: **[isolattice.readthedocs.io](https://isolattice.readthedocs.io/en/latest/)**
+Documentation source: **[docs on GitHub](https://github.com/smuniharish/isolattice/tree/main/docs)**.
+The configured hosted documentation URL currently returns 404.
 
-- [Getting started](https://isolattice.readthedocs.io/en/latest/getting-started/)
-- [Concepts](https://isolattice.readthedocs.io/en/latest/concepts/introduction/)
-- [Backends](https://isolattice.readthedocs.io/en/latest/backends/podman/)
-- [Security model and guarantees](https://isolattice.readthedocs.io/en/latest/security/guarantees/)
-- [Architecture](https://isolattice.readthedocs.io/en/latest/architecture/02-architecture-overview/)
-- [API reference](https://isolattice.readthedocs.io/en/latest/api/)
+- [Getting started](https://github.com/smuniharish/isolattice/blob/main/docs/getting-started/index.md)
+- [Concepts](https://github.com/smuniharish/isolattice/blob/main/docs/concepts/introduction.md)
+- [Backends](https://github.com/smuniharish/isolattice/blob/main/docs/backends/podman.md)
+- [Security model and guarantees](https://github.com/smuniharish/isolattice/blob/main/docs/security/guarantees.md)
+- [Architecture](https://github.com/smuniharish/isolattice/blob/main/docs/architecture/02-architecture-overview.md)
+- [API reference](https://github.com/smuniharish/isolattice/blob/main/docs/api/index.md)
 
-Two [Agent Skills](https://isolattice.readthedocs.io/en/latest/agent-skills/)
+Two [Agent Skills](https://github.com/smuniharish/isolattice/blob/main/docs/agent-skills/index.md)
 provide guidance for coding agents such as Claude Code, Codex, Cursor and GitHub
 Copilot. `isolattice` covers backend execution and fail-closed policies;
 `isolattice-extend` covers custom stores, event sinks, runners and backends:

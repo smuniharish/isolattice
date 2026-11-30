@@ -4,5 +4,5 @@ stateDiagram-v2
     ready --> stopping: stop / kill / close
     stopping --> closed: every boundary verified,<br/>session closed
     stopping --> failed: cleanup failure<br/>or unknown state
+    failed --> stopping: explicit cleanup retry<br/>same owned resources
     closed --> [*]
-    failed --> [*]

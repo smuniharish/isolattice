@@ -15,6 +15,7 @@ from isolattice import (
     DockerBackend,
     ExecutionRequest,
     ResourceBudget,
+    SandboxBackendError,
     SandboxCapabilityError,
     SandboxExecutionError,
     SandboxPolicy,
@@ -48,6 +49,36 @@ def test_unavailable_report_supports_nothing() -> None:
     assert {evidence.state for evidence in report.capabilities.values()} == {
         CapabilityState.UNSUPPORTED
     }
+
+
+def test_instance_cleanup_retries_after_a_transient_engine_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        session = docker._DockerSession(
+            engine(podman=False), docker._Limits(), scratch_bytes=None, sandbox_id=SANDBOX
+        )
+        session._volume = "owned-volume"
+        attempts = 0
+
+        async def remove_helpers() -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise SandboxBackendError("engine unavailable")
+
+        async def remove_volume() -> None:
+            return None
+
+        monkeypatch.setattr(session, "_remove_helpers", remove_helpers)
+        monkeypatch.setattr(session, "_remove_volume", remove_volume)
+        with pytest.raises(SandboxBackendError, match="engine unavailable"):
+            await session.close()
+        await session.close()
+        await session.close()
+        assert attempts == 2
+
+    asyncio.run(check())
 
 
 def test_available_report_never_claims_isolation_or_unimplemented_features() -> None:

@@ -74,5 +74,5 @@ closes the instance and the sandbox. Only containers created by this script are 
   such as `/bin/sh`.
 - The default policy disables networking and uses a read-only root filesystem.
 
-See the [quickstart](https://isolattice.readthedocs.io/en/latest/getting-started/quickstart/)
-and the [Podman backend](https://isolattice.readthedocs.io/en/latest/backends/podman/) pages.
+See the [quickstart](../../docs/getting-started/quickstart.md)
+and the [Podman backend](../../docs/backends/podman.md) pages.

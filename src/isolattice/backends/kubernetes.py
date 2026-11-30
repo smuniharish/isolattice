@@ -19,8 +19,8 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Literal, NoReturn, override
 
-from .._async import raise_combined, raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary
+from .._async import raise_combined, settle
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxBackendError,
@@ -645,12 +645,8 @@ class KubernetesBackend(Backend):
                     owner, self._workspace_bytes, self._workspace_storage_class
                 )
             except BaseException as error:
-                cleanup = await settle(asyncio.create_task(session.close()))
-                raise_with_cleanup(
-                    "Kubernetes workspace allocation and cleanup failed",
-                    error,
-                    cleanup.interrupted,
-                    cleanup.error,
+                await _cleanup_failed_preparation(
+                    session, error, "Kubernetes workspace allocation and cleanup failed"
                 )
         return session
 
@@ -851,9 +847,9 @@ class _KubernetesSession(BackendSession):
     async def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         self._claim_ready = False
         if self._claim is None or self._claim_owner is None:
+            self._closed = True
             return
         try:
             await self._release_claim(self._claim, self._claim_owner)
@@ -861,6 +857,7 @@ class _KubernetesSession(BackendSession):
             raise TerminationVerificationError(
                 f"Kubernetes workspace claim {self._claim} could not be verified as deleted"
             ) from error
+        self._closed = True
 
     async def _release_claim(self, name: str, owner: str) -> None:
         """Delete the owned claim by UID; protection keeps it while any Pod mounts it."""
@@ -1719,7 +1716,10 @@ class _KubernetesSession(BackendSession):
         force_requested: asyncio.Event,
     ) -> TerminationReport:
         report = await terminate_boundary(
-            _KubernetesDriver(self._cluster, self, boundary), policy, force_requested
+            _KubernetesDriver(self._cluster, self, boundary),
+            policy,
+            force_requested,
+            progress=boundary.termination_progress,
         )
         try:
             await self._release_network(boundary)

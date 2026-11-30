@@ -96,6 +96,6 @@ Every probe ends with verified termination of its boundary
   once before the container is created; keep them in directories that untrusted
   users cannot replace.
 
-See the [security model](https://isolattice.readthedocs.io/en/latest/concepts/security-model/),
-[guarantees](https://isolattice.readthedocs.io/en/latest/security/guarantees/) and
-[platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/).
+See the [security model](../../docs/concepts/security-model.md),
+[guarantees](../../docs/security/guarantees.md) and
+[platform limitations](../../docs/security/platform-limitations.md).

@@ -5,9 +5,9 @@
 | Property | Value |
 | --- | --- |
 | Distribution name | `isolattice` |
-| Source version | `0.1.1` |
-| Source development status | Production/Stable |
-| Build backend | `uv_build>=0.13.9,<0.14` |
+| Source version | `0.2.0.dev0` (unreleased) |
+| Source development status | Beta |
+| Build backend | `uv_build>=0.13.10,<0.14` |
 | Source layout | `src/isolattice`, with `py.typed` |
 | Python | `>=3.12`; classifiers for 3.12, 3.13, 3.14 and 3.15 |
 | Runtime dependencies | None |
@@ -33,8 +33,9 @@ python -m pip install .
 python -m pip install ".[s3]"
 ```
 
-Backends need no extra. They use the standard library, operating system interfaces
-and the engine clients (`podman`, `docker`, `kubectl`) installed on the host.
+Native and container backends need no Python extra. They use the standard library,
+operating system interfaces and the engine clients (`podman`, `docker`, `kubectl`)
+installed on the host. The remote backend requires the `remote` extra.
 
 ## Build
 
@@ -62,8 +63,9 @@ Only the maintainer publishes distributions, creates release tags and publishes
 GitHub releases. CI may validate packages but does not publish to PyPI or use
 Trusted Publishing.
 
-1. Check out the intended release commit in a clean worktree. Confirm the
-   version with `uv version --short`, reconcile it with the changelog, and
+1. Check out the intended release commit in a clean worktree. Select an
+   unpublished final version (the `.dev0` source version is not a release),
+   confirm it with `uv version --short`, reconcile it with the changelog, and
    review existing CI and [security reporting requirements](../security/threat-model.md).
 2. With a fresh output directory, build both distributions and validate their
    package metadata and rendered README without executing a test suite:
@@ -88,12 +90,16 @@ A version number never implies protection beyond each backend's threat model.
 See the [installation guide](../getting-started/installation.md) and the
 [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
 
-Source metadata uses `Development Status :: 5 - Production/Stable` for package
-maturity. This classification does not certify individual backends or workloads:
-hostile multi-tenant use is not certified, and independent third-party security
-review is outstanding. See the [architecture review](../development/architecture-review.md)
-for planned enhancements and technical constraints.
+Source metadata uses `Development Status :: 4 - Beta`. Hostile multi-tenant use
+is not certified, and independent third-party security review is outstanding.
+See the [architecture review](../development/architecture-review.md) for planned
+enhancements and technical constraints.
 
 The published PyPI 0.1.1 distribution retains its Beta classifier and predates
 some features in this source tree. Updating source metadata does not change an
 already published distribution.
+Its wheel's package files and the source distribution's `pyproject.toml.orig` match
+the release-preparation commit
+[`b2fd3d8`](https://github.com/smuniharish/isolattice/commit/b2fd3d8d5f4b38af3c193134cc4fe19b699e8d28);
+the package files also match that commit's parent. This is a content comparison,
+not a signed build attestation. No matching release tag was found during review.

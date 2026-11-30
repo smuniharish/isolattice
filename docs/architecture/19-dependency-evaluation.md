@@ -19,7 +19,7 @@ whether it can be optional.
 | `aiobotocore>=3.10.0,<4` | `S3ArtifactStore`, extra `s3` | Accepted as optional |
 | `opentelemetry-api>=1.45.2,<2` | `OpenTelemetryMetricsEventSink`, extra `otel` | Accepted as optional |
 | `opentelemetry-sdk>=1.45.2,<2` | SDK for the `otel` extra and its example | Accepted as optional |
-| `fastapi>=0.162.2,<1`, `httpx2>=2.16.0,<3` | FastAPI lifespan example and in-process test client, extra `fastapi` | Accepted as optional |
+| `fastapi>=0.165.0,<1`, `httpx2>=2.16.2,<3` | FastAPI lifespan example and in-process test client, extra `fastapi` | Accepted as optional |
 | `cryptography>=50.0.2,<51` | Ed25519 artifact signing and verification, extra `signing` | Accepted as optional |
 
 ### aiobotocore

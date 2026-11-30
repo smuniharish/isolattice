@@ -9,16 +9,26 @@
 | `ExecutionHandle` | running, paused, cleaning up, finished | Ends with a verified termination report or an error |
 
 Operations on an owner that is not in the required state raise `SandboxStateError`.
+The owner reserves capacity and tracks an admission before starting backend work.
+Closing atomically stops new admissions. An admission that reaches registration
+after closing begins is not published: its session is closed instead. Shutdown
+waits for accepted admissions up to their cleanup deadlines and reports an error
+while any admission or cleanup remains unresolved.
 
 ## Instance lifecycle
 
 ![Instance states from ready through stopping to closed or failed](../assets/diagrams/instance-lifecycle.png)
 
 - `Sandbox.create()` returns an instance only after `prepare()` and any snapshot
-  imports succeeded. Otherwise the session is closed and the instance never exists.
+  imports succeeded. A failed admission retains its session or an unreconciled
+  ownership record when cleanup cannot be verified; its quota claim stays held.
 - In `ready`, the instance admits `start()`, `run()`, `snapshot()` and `restore()`.
   `start()` raises
   `SandboxStateError` when `max_concurrent_executions` executions are active.
+- A cold workspace snapshot refuses new executions and restore admissions until it
+  settles. Restore admissions, snapshots and their staging directories stay owned
+  through shutdown. A failed staging removal prevents session and claim release
+  until an explicit cleanup retry succeeds.
 - `stop()`, `kill()` and `close()` coordinate shutdown of all active executions.
   `kill()` requests forced termination rather than a graceful stop.
 - The instance becomes `closed` when every boundary was verified and released and
@@ -28,6 +38,9 @@ Operations on an owner that is not in the required state raise `SandboxStateErro
 - If late cleanups are still pending after their deadline, the session and its
   instance-wide resources are retained instead of being released over a live
   boundary, and the stop reports a `TerminationVerificationError`.
+- An explicit later `stop()`, `kill()` or `close()` retries failed cleanup against
+  the same boundary and session. Concurrent callers join one cleanup operation.
+  The most recent failure remains available as `last_cleanup_error`.
 
 ## Execution lifecycle
 
@@ -49,7 +62,8 @@ and `SandboxTimeoutError` carries the report.
 `pause()` moves a running execution to paused through the session's
 `pause_boundary`, and `resume()` returns it to running through `resume_boundary`.
 Both hold the execution's artifact lock, so they never interleave with a checkpoint
-or container snapshot, which refuse a paused execution. A failed pause leaves the
+or container snapshot, which refuse a paused execution. Boundary cleanup also waits
+for an accepted artifact operation to release that lock. A failed pause leaves the
 execution running; a failed resume leaves it paused so it can be retried.
 The deadline keeps counting while paused. Termination of a paused boundary resumes
 it first, because engines refuse to stop paused containers and frozen tasks cannot
@@ -78,6 +92,13 @@ the runtime emits `TERMINATION_UNKNOWN`, keeps the cleanup task running as an ow
 late cleanup, and raises `TerminationVerificationError` with state `unknown`. The
 late cleanup later emits `LATE_CLEANUP_FINISHED` or `LATE_CLEANUP_FAILED`, and
 `SandboxInstance.pending_late_cleanups` counts the outstanding ones.
+Session closure and claim release also observe this deadline. Their in-flight
+tasks remain owned and are joined by a later cleanup attempt; a claim is not
+released before the session has closed successfully.
+In-flight restore and snapshot work follows the same ownership rule: expiry reports
+failure instead of closing the session underneath it. Cancelling a snapshot waiter
+does not necessarily cancel publication; a snapshot that completes can remain in
+the artifact store.
 
 ## Cancellation
 

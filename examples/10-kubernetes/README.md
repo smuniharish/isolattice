@@ -162,5 +162,5 @@ Pods are gone; whether the bound volume is deleted follows the StorageClass
   output stays in node container logs until the Pod is deleted.
 - Use a least-privilege kubeconfig, never cluster-admin credentials.
 
-See the [Kubernetes backend](https://isolattice.readthedocs.io/en/latest/backends/kubernetes/)
-and [Kubernetes integration](https://isolattice.readthedocs.io/en/latest/guides/kubernetes-integration/).
+See the [Kubernetes backend](../../docs/backends/kubernetes.md)
+and [Kubernetes integration](../../docs/guides/kubernetes-integration.md).

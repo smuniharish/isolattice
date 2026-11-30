@@ -7,15 +7,17 @@ a backend; the runtime owns ordering, deadlines, output streaming and cleanup.
 
 from __future__ import annotations
 
+import asyncio
 from abc import abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, NoReturn
 
+from ._async import raise_with_cleanup, settle
 from .contracts import ExtensionPoint
-from .errors import SandboxCapabilityError
+from .errors import BackendPreparationError, SandboxCapabilityError
+from .termination import TerminationProgress
 
 if TYPE_CHECKING:
-    import asyncio
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
@@ -51,6 +53,10 @@ class Boundary:
     execution_id: str
     start_requested: bool = False
     restore_source: Path | None = None
+    termination_progress: TerminationProgress = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.termination_progress = TerminationProgress(self.boundary_id)
 
 
 class BackendSession(ExtensionPoint):
@@ -60,7 +66,8 @@ class BackendSession(ExtensionPoint):
     including on cancellation. A failed or cancelled start must reap any local client
     not returned to the caller; the runtime terminates the registered boundary.
     Sessions own instance-wide resources (aggregate budgets, workspaces) and
-    release them in :meth:`close`, which the runtime calls exactly once.
+    release them in :meth:`close`. Failed cleanup must retain its identity and
+    be safe to retry; a successful close must be idempotent.
 
     Optional features fail closed with :class:`~isolattice.SandboxCapabilityError`
     unless a subclass overrides them.
@@ -128,12 +135,16 @@ class BackendSession(ExtensionPoint):
     ) -> TerminationReport:
         """Terminate and release the boundary, verifying it is empty.
 
+        A failed attempt retains the original identity and can be retried.
+        Backends using :func:`~isolattice.terminate_boundary` pass the boundary's
+        ``termination_progress`` so acknowledged removals survive retries.
+
         Raises:
             TerminationVerificationError: Emptiness or release could not be verified.
         """
 
     async def close(self) -> None:
-        """Release instance-wide resources after every boundary was terminated."""
+        """Release instance resources after termination, safely retrying failures."""
         return
 
     async def export_workspace(self, destination: Path) -> None:
@@ -265,8 +276,15 @@ class Backend(ExtensionPoint):
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
         """Validate ``policy`` and prepare a session that enforces it.
 
+        If cleanup of a partially allocated session fails, raise a
+        :class:`~isolattice.BackendPreparationError` retaining that session and
+        the cleanup error, grouped with the original preparation failure.
+        When allocation acceptance is unknown without a session, raise
+        :class:`~isolattice.TerminationVerificationError` for reconciliation.
+
         Raises:
             SandboxCapabilityError: A required guarantee cannot be enforced.
+            BackendPreparationError: A partially allocated session still needs cleanup.
         """
 
     async def reconcile(
@@ -292,3 +310,24 @@ class Backend(ExtensionPoint):
             TerminationVerificationError: A resource could not be verified released.
         """
         raise SandboxCapabilityError(f"{type(self).__name__} cannot reconcile lost sessions")
+
+
+async def _cleanup_failed_preparation(
+    session: BackendSession, failure: BaseException, message: str
+) -> NoReturn:
+    cleanup = await settle(asyncio.create_task(session.close()))
+    retained = (
+        BackendPreparationError(session, cleanup.error) if cleanup.error is not None else None
+    )
+    raise_with_cleanup(message, failure, cleanup.interrupted, retained)
+
+
+def _preparation_session(error: BaseException) -> BackendSession | None:
+    if isinstance(error, BackendPreparationError):
+        return error.session
+    if isinstance(error, BaseExceptionGroup):
+        for child in error.exceptions:
+            session = _preparation_session(child)
+            if session is not None:
+                return session
+    return None

@@ -16,12 +16,21 @@ explicitly. There are no entry points, plugin registries or automatic discovery.
 class Backend(ABC):
     async discover() -> BackendReport
     async prepare(policy: SandboxPolicy, sandbox_id: str) -> BackendSession
+    async reconcile(sandbox_id: str, policy: TerminationPolicy) -> tuple[TerminationReport, ...]
 ```
 
 `discover()` returns capability evidence for the current host. `prepare()` validates
 the policy, rejects anything it cannot enforce with `SandboxCapabilityError`, and
 returns a session that owns instance-wide resources such as a workspace or instance
 budget.
+
+An ordinary preparation error must leave no allocated resources. If cleanup of a
+partially allocated session fails, the backend raises `BackendPreparationError`
+with that session and the cleanup error, grouped with the original failure.
+When acceptance is unknown without a session, it raises
+`TerminationVerificationError`; the owner retains the claim until
+`reconcile()` verifies release by the original sandbox identity. A backend
+that cannot reconcile must report that limitation, not imply success.
 
 ## BackendSession
 
@@ -56,11 +65,14 @@ Contract rules:
 - `terminate` stops, verifies emptiness and releases the boundary, usually through
   `terminate_boundary()`. It raises `TerminationVerificationError` when it cannot
   verify the result.
-- `close` runs exactly once, after every boundary was terminated.
+- `close` runs after every boundary was terminated. Successful closure is
+  idempotent; a failure retains resource identity and permits an explicit retry.
 - Optional features fail closed: the base class raises `SandboxCapabilityError`.
 
 `Boundary` is a mutable dataclass holding `boundary_id`, `name`, `sandbox_id`,
-`execution_id`, `start_requested` and `restore_source`.
+`execution_id`, `start_requested`, `restore_source` and identity-bound
+`termination_progress`. Backends using the shared termination engine pass that
+progress on every retry.
 
 ## Supporting extension points
 

@@ -23,6 +23,7 @@ from .configuration import (
 )
 from .contracts import CONTRACT_VERSION, ExtensionPoint, extension_points, load_trusted_plugin
 from .errors import (
+    BackendPreparationError,
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
@@ -93,7 +94,13 @@ from .supervision import (
     SupervisedResult,
     run_supervised,
 )
-from .termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from .termination import (
+    BoundaryState,
+    Observation,
+    TerminationDriver,
+    TerminationProgress,
+    terminate_boundary,
+)
 
 try:
     __version__ = version("isolattice")
@@ -113,6 +120,7 @@ __all__ = [
     "AuditLogEventSink",
     "AuditLogSummary",
     "Backend",
+    "BackendPreparationError",
     "BackendReport",
     "BackendResolver",
     "BackendSession",
@@ -183,6 +191,7 @@ __all__ = [
     "SupervisedResult",
     "TerminationDriver",
     "TerminationPolicy",
+    "TerminationProgress",
     "TerminationReport",
     "TerminationVerificationError",
     "TomlConfigurationProvider",

@@ -11,7 +11,7 @@ import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import pytest
 from hypothesis import given, settings
@@ -31,6 +31,9 @@ from isolattice import (
 )
 from isolattice import storage as storage_module
 from isolattice.testing import ConformanceError, check_artifact_store
+
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 _DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?\Z", re.IGNORECASE)
 
@@ -65,6 +68,52 @@ def test_local_store_passes_the_conformance_check(tmp_path: Path) -> None:
     work.mkdir()
     asyncio.run(check_artifact_store(store, work))
     assert [path for path in store.root.rglob("*") if path.is_file()] == []
+
+
+def test_local_store_round_trips_a_long_filename(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    if os.name == "nt":
+        name_length = 250 - len(str(store.root)) - 1 - len(storage_module.MANIFEST_SUFFIX)
+        if name_length < 1 or len(str(store.root)) > 220:
+            pytest.skip("test directory is too long to construct a portable artifact path")
+    else:
+        name_length = 220
+    key = "k" * name_length
+    payload = b"long-name artifact"
+    archive = _archive(tmp_path, payload)
+    manifest = _manifest(key, payload)
+
+    async def check() -> None:
+        await store.publish(key, archive, manifest)
+        assert await store.list() == (key,)
+        destination = tmp_path / "fetched"
+        assert await store.fetch(key, destination, max_bytes=len(payload)) == manifest
+        assert destination.read_bytes() == payload
+        assert await store.delete(key)
+        assert not await store.exists(key)
+        assert list(store.root.iterdir()) == []
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises Windows MAX_PATH")
+def test_local_store_round_trips_in_a_deep_directory(tmp_path: Path) -> None:
+    component_length = 242 - len(str(tmp_path)) - 1
+    if not 1 <= component_length <= 255:
+        pytest.skip("test directory cannot accommodate the required path length")
+    root = tmp_path / ("d" * component_length)
+    root.mkdir()
+    assert len(str(root / "k.manifest.json")) == 258
+    store = LocalArtifactStore(root)
+    payload = b"deep-directory artifact"
+    archive = _archive(tmp_path, payload)
+
+    async def check() -> None:
+        await store.publish("k", archive, _manifest("k", payload))
+        assert await store.delete("k")
+        assert list(root.iterdir()) == []
+
+    asyncio.run(check())
 
 
 def test_local_store_validates_root_and_keys(tmp_path: Path) -> None:
@@ -123,7 +172,8 @@ def test_publication_owns_an_independent_copy_of_the_archive(tmp_path: Path) -> 
     asyncio.run(store.publish("copied", archive, _manifest("copied", payload)))
     archive.write_bytes(b"changed by the caller")
     assert (store.root / "copied").read_bytes() == payload
-    assert not list(store.root.glob(".*partial"))
+    assert not list(store.root.glob(".a-*"))
+    assert not list(store.root.glob(".m-*"))
 
 
 def test_publication_races_and_failures_leave_no_partial_files(
@@ -163,7 +213,60 @@ def test_publication_races_and_failures_leave_no_partial_files(
             await store.publish("blocked/k", archive, _manifest("blocked/k", payload))
 
     asyncio.run(check())
-    assert not [path for path in store.root.rglob("*") if path.name.endswith(".partial")]
+    assert not list(store.root.rglob(".a-*"))
+    assert not list(store.root.rglob(".m-*"))
+
+
+def test_staging_creation_failure_preserves_unowned_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+    payload = b"payload"
+    archive = _archive(tmp_path, payload)
+    collision = store.root / ".a-collision"
+    collision.write_bytes(b"belongs to another publisher")
+    failure = FileExistsError("no temporary names available")
+    real_mkstemp = storage_module.tempfile.mkstemp
+
+    def fail_archive_staging(*, prefix: str, dir: Path) -> tuple[int, str]:
+        if prefix == ".a-":
+            raise failure
+        return real_mkstemp(prefix=prefix, dir=dir)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_module.tempfile, "mkstemp", fail_archive_staging)
+        with pytest.raises(SandboxArtifactError, match="could not store") as caught:
+            asyncio.run(store.publish("k", archive, _manifest("k", payload)))
+
+    assert caught.value.__cause__ is failure
+    assert collision.read_bytes() == b"belongs to another publisher"
+    assert not list(store.root.glob(".m-*"))
+    assert not asyncio.run(store.exists("k"))
+
+
+def test_published_artifact_reports_staging_file_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+    payload = b"payload"
+    archive = _archive(tmp_path, payload)
+    cleanup_failure = OSError("staging file is locked")
+    real_unlink = Path.unlink
+
+    def fail_staging_removal(path: Path, *, missing_ok: bool = False) -> None:
+        if path.parent == store.root and path.name.startswith(".a-"):
+            raise cleanup_failure
+        real_unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_staging_removal)
+        with pytest.raises(
+            SandboxArtifactError, match="published but staging cleanup failed"
+        ) as caught:
+            asyncio.run(store.publish("k", archive, _manifest("k", payload)))
+
+    assert caught.value.__cause__ is cleanup_failure
+    assert asyncio.run(store.exists("k"))
 
 
 @pytest.mark.parametrize("failed_cleanup", ["rollback", "staging"])
@@ -186,7 +289,7 @@ def test_local_publication_preserves_primary_and_cleanup_errors(
     def fail_cleanup(path: Path, *, missing_ok: bool = False) -> None:
         if failed_cleanup == "rollback" and path == store.root / "k":
             raise cleanup_failure
-        if failed_cleanup == "staging" and path.name.endswith(".manifest.partial"):
+        if failed_cleanup == "staging" and path.name.startswith(".m-"):
             raise cleanup_failure
         real_unlink(path, missing_ok=missing_ok)
 
@@ -208,8 +311,10 @@ def test_symbolic_links_cannot_redirect_artifacts(tmp_path: Path) -> None:
     outside.mkdir()
     try:
         (store.root / "link").symlink_to(outside, target_is_directory=True)
-    except PermissionError:
-        pytest.skip("directory symlinks are not permitted")
+    except OSError as error:
+        if isinstance(error, PermissionError) or getattr(error, "winerror", None) == 1314:
+            pytest.skip("directory symlinks require filesystem permission or Windows privilege")
+        raise
     payload = b"payload"
     (outside / "k").write_bytes(payload)
     (outside / "k.manifest.json").write_bytes(_manifest("link/k", payload).to_json())
@@ -424,7 +529,7 @@ def test_completed_local_deletion_does_not_remove_a_new_publication(
     real_unlink = Path.unlink
 
     def pause_claim_cleanup(path: Path, *, missing_ok: bool = False) -> None:
-        if path.name.startswith(".race.manifest.json.") and path.name.endswith(".deleting"):
+        if path.parent == store.root and path.name.startswith(".d-"):
             cleanup_started.set()
             if not resume.wait(10):
                 raise TimeoutError("deletion cleanup did not resume")
@@ -486,7 +591,7 @@ def test_failed_delete_and_restore_retain_the_manifest_claim(
         assert deletion.__cause__ is deletion_failure
         assert isinstance(restoration, SandboxArtifactError)
         assert restoration.__cause__ is restoration_failure
-        claims = list(store.root.glob(".k.manifest.json.*.deleting"))
+        claims = list(store.root.glob(".d-*"))
         assert len(claims) == 1
         assert claims[0].read_bytes() == manifest.to_json()
         assert (store.root / "k").read_bytes() == payload
@@ -503,15 +608,15 @@ def test_cancelled_local_publication_waits_for_its_owned_worker(
     archive = _archive(tmp_path, payload)
     started = threading.Event()
     resume = threading.Event()
-    original_copy = storage_module._copy_exclusive
+    original_copy = storage_module._copy_stream
 
-    def slow_copy(source: Path, destination: Path, limit: int | None) -> None:
+    def slow_copy(reader: BinaryIO, writer: BinaryIO, limit: int | None) -> None:
         started.set()
         if not resume.wait(10):
             raise TimeoutError("copy did not resume")
-        original_copy(source, destination, limit)
+        original_copy(reader, writer, limit)
 
-    monkeypatch.setattr(storage_module, "_copy_exclusive", slow_copy)
+    monkeypatch.setattr(storage_module, "_copy_stream", slow_copy)
 
     async def check() -> None:
         publication = asyncio.create_task(store.publish("k", archive, _manifest("k", payload)))
@@ -555,15 +660,15 @@ def test_cancelled_local_publication_reports_a_bounded_unknown_outcome(
     archive = _archive(tmp_path, payload)
     started = threading.Event()
     resume = threading.Event()
-    original_copy = storage_module._copy_exclusive
+    original_copy = storage_module._copy_stream
 
-    def slow_copy(source: Path, destination: Path, limit: int | None) -> None:
+    def slow_copy(reader: BinaryIO, writer: BinaryIO, limit: int | None) -> None:
         started.set()
         if not resume.wait(10):
             raise TimeoutError("copy did not resume")
-        original_copy(source, destination, limit)
+        original_copy(reader, writer, limit)
 
-    monkeypatch.setattr(storage_module, "_copy_exclusive", slow_copy)
+    monkeypatch.setattr(storage_module, "_copy_stream", slow_copy)
 
     async def check() -> None:
         publication = asyncio.create_task(store.publish("k", archive, _manifest("k", payload)))
@@ -596,13 +701,13 @@ def test_cancelled_local_publication_preserves_a_worker_failure(
     resume = threading.Event()
     failure = PermissionError("copy failed")
 
-    def fail_copy(source: Path, destination: Path, limit: int | None) -> None:
+    def fail_copy(reader: BinaryIO, writer: BinaryIO, limit: int | None) -> None:
         started.set()
         if not resume.wait(10):
             raise TimeoutError("copy did not resume")
         raise failure
 
-    monkeypatch.setattr(storage_module, "_copy_exclusive", fail_copy)
+    monkeypatch.setattr(storage_module, "_copy_stream", fail_copy)
 
     async def check() -> None:
         publication = asyncio.create_task(store.publish("k", archive, _manifest("k", payload)))

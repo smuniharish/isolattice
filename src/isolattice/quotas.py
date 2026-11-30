@@ -99,10 +99,12 @@ def validate_tenant(tenant: object) -> str:
 class ResourceController(ExtensionPoint):
     """Admit or refuse sandbox instances before their backend is prepared.
 
-    ``acquire`` runs before ``Backend.prepare``; ``release`` runs exactly once for
-    every acquired claim, after the instance's cleanup was verified or after its
-    preparation failed. An instance whose cleanup fails keeps its claim, because
-    its resources may still be held.
+    ``acquire`` runs before ``Backend.prepare`` and must leave no reservation
+    behind when it raises. ``release`` runs after verified cleanup. A failed
+    release must be safe to retry for the same claim without returning quota
+    twice; an uncertain outcome must be reconciled, not reported as success.
+    An instance whose cleanup fails keeps its claim, because its resources may
+    still be held.
     """
 
     @abstractmethod

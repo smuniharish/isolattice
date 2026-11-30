@@ -49,6 +49,31 @@ def exception_tree(error: BaseException) -> list[BaseException]:
     return result
 
 
+def test_instance_cleanup_retries_after_a_transient_engine_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        session = podman._PodmanSession(engine(), sandbox_id="a" * 32)
+        session._pod_name = "owned-pod"
+        attempts = 0
+
+        async def owned(kind: str, name: str) -> dict[str, object] | None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise SandboxBackendError("engine unavailable")
+            return None
+
+        monkeypatch.setattr(session, "_owned", owned)
+        with pytest.raises(SandboxBackendError, match="engine unavailable"):
+            await session.close()
+        await session.close()
+        await session.close()
+        assert attempts == 2
+
+    asyncio.run(check())
+
+
 def configuration() -> dict[str, object]:
     return {
         "Id": "a" * 64,
@@ -215,6 +240,28 @@ def test_uncertain_creation_reports_the_unique_name(
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_control_output_at_limit_is_accepted(stream: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check() -> None:
+        executable = (
+            str(Path(sys.base_prefix) / "python.exe") if os.name == "nt" else sys.executable
+        )
+
+        def command(_: podman._Engine, *args: str) -> tuple[str, ...]:
+            code = f"import sys; sys.{stream}.buffer.write(b'x' * {_cli.MAX_CONTROL_OUTPUT})"
+            return (executable, "-c", code)
+
+        monkeypatch.setattr(podman._Engine, "command", command)
+        result = await podman._invoke(engine(), "limit probe", timeout=5)
+        output, other = (
+            (result.stdout, result.stderr) if stream == "stdout" else (result.stderr, result.stdout)
+        )
+        assert output == b"x" * _cli.MAX_CONTROL_OUTPUT
+        assert other == b""
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_control_output_overflow_closes_client_pipes(
     stream: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,8 +274,9 @@ def test_control_output_overflow_closes_client_pipes(
 
         def command(_: podman._Engine, *args: str) -> tuple[str, ...]:
             code = (
-                f"import sys\nout=sys.{stream}.buffer\nchunk=b'x'*65536\n"
-                "while True:\n out.write(chunk)\n out.flush()"
+                f"import sys, time\nout = sys.{stream}.buffer\n"
+                f"out.write(b'x' * {_cli.MAX_CONTROL_OUTPUT + 1})\n"
+                "out.flush()\ntime.sleep(10)"
             )
             return (executable, "-c", code)
 
@@ -240,7 +288,7 @@ def test_control_output_overflow_closes_client_pipes(
         monkeypatch.setattr(_cli, "reap_client", reap)
         try:
             with pytest.raises(SandboxBackendError, match="control output exceeded"):
-                await podman._invoke(engine(), "overflow probe")
+                await podman._invoke(engine(), "overflow probe", timeout=5)
             assert len(processes) == 1
             process = processes[0]
             assert process.returncode is not None

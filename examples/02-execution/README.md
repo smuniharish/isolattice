@@ -88,5 +88,5 @@ own.
 - Workload output is sensitive data. Output limits keep captured memory bounded;
   bytes beyond the limit are discarded and flagged.
 
-See the [execution model](https://isolattice.readthedocs.io/en/latest/concepts/execution-model/)
-and [policy reference](https://isolattice.readthedocs.io/en/latest/reference/policies/).
+See the [execution model](../../docs/concepts/execution-model.md)
+and [policy reference](../../docs/reference/policies.md).

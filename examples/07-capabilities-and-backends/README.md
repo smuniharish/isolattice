@@ -86,5 +86,5 @@ exit.
 - The Windows Job Object backend is not a security boundary: filesystem, registry,
   network and system services remain reachable.
 
-See the [capability model](https://isolattice.readthedocs.io/en/latest/concepts/capability-model/)
-and [capability reference](https://isolattice.readthedocs.io/en/latest/reference/capabilities/).
+See the [capability model](../../docs/concepts/capability-model.md)
+and [capability reference](../../docs/reference/capabilities.md).

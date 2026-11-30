@@ -148,7 +148,7 @@ def _build[T](factory: Callable[[], T], context: str) -> T:
     except WireError:
         raise
     except (TypeError, ValueError) as error:
-        raise WireError(f"invalid {context}: {error}") from error
+        raise WireError(f"invalid {context}") from error
 
 
 def encode_termination_policy(policy: TerminationPolicy) -> JSON:

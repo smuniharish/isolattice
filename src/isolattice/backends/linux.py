@@ -31,8 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
-from .._async import raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary
+from .._async import raise_combined, raise_with_cleanup, run_owned, settle
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..errors import (
     SandboxBackendError,
     SandboxCapabilityError,
@@ -479,7 +479,7 @@ class LinuxNamespaceBackend(Backend):
         if host.problem is not None:
             return _report(host)
         try:
-            await self._probe(host)
+            await run_owned(self._probe(host))
         except (SandboxBackendError, SandboxCapabilityError, SandboxExecutionError) as error:
             return _report(host, str(error))
         return _report(host)
@@ -565,7 +565,7 @@ class LinuxNamespaceBackend(Backend):
             raise SandboxCapabilityError(
                 "cgroup controllers are not delegated: " + ", ".join(sorted(missing))
             )
-        await self._probe(host)
+        await run_owned(self._probe(host))
         session = _LinuxSession(
             cgroup_root=self._cgroup_root,
             read_only_paths=tuple(self._exposed_paths()),
@@ -578,17 +578,13 @@ class LinuxNamespaceBackend(Backend):
             helper_interpreter=self._helper_interpreter,
         )
         try:
-            await asyncio.to_thread(
-                session.allocate, sandbox_id, host.controllers, budget, policy.workspace
+            await run_owned(
+                asyncio.to_thread(
+                    session.allocate, sandbox_id, host.controllers, budget, policy.workspace
+                )
             )
         except BaseException as error:
-            try:
-                await session.close()
-            except BaseException as cleanup:
-                raise SandboxBackendError(
-                    f"instance allocation failed ({error}) and cleanup failed ({cleanup})"
-                ) from error
-            raise
+            await _cleanup_failed_preparation(session, error, "Linux instance preparation failed")
         return session
 
 
@@ -693,19 +689,30 @@ class _LinuxSession(BackendSession):
             uuid.uuid4().hex, f"isolattice-{execution_id}", sandbox_id, execution_id
         )
         leaf = self._instance / f"x-{execution_id}"
+        allocated = False
 
         def allocate() -> None:
+            nonlocal allocated
             leaf.mkdir()
+            allocated = True
             try:
                 self._limits.apply(leaf)
                 self._limits.verify(leaf)
-            except BaseException:
-                leaf.rmdir()
+            except BaseException as error:
+                try:
+                    leaf.rmdir()
+                except BaseException as cleanup:
+                    raise_with_cleanup("cgroup allocation and cleanup failed", error, cleanup)
+                allocated = False
                 raise
 
-        await asyncio.to_thread(allocate)
-        self._leaves[boundary.boundary_id] = leaf
-        register(boundary)
+        outcome = await settle(asyncio.create_task(asyncio.to_thread(allocate)))
+        if allocated:
+            self._leaves[boundary.boundary_id] = leaf
+            register(boundary)
+        raise_combined(
+            "cgroup allocation failed or was cancelled", outcome.error, outcome.interrupted
+        )
         return boundary
 
     def _configuration(self, leaf: Path, request: ExecutionRequest) -> dict[str, object]:
@@ -811,7 +818,9 @@ class _LinuxSession(BackendSession):
                 thaw = error
         driver = _CgroupDriver(boundary, leaf)
         try:
-            report = await terminate_boundary(driver, policy, force_requested)
+            report = await terminate_boundary(
+                driver, policy, force_requested, progress=boundary.termination_progress
+            )
         except BaseException as error:
             raise_with_cleanup("Linux thaw and termination failed", error, thaw)
         del self._leaves[boundary.boundary_id]
@@ -837,7 +846,9 @@ class _LinuxSession(BackendSession):
     async def close(self) -> None:
         failures: list[str] = []
         if self._leaves:
-            failures.append(f"{len(self._leaves)} execution boundaries were not terminated")
+            raise SandboxBackendError(
+                f"{len(self._leaves)} execution boundaries were not terminated"
+            )
         if self._instance is not None:
             try:
                 await asyncio.to_thread(self._instance.rmdir)

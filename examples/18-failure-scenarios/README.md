@@ -40,7 +40,7 @@ Owned container released: True
 ## Acceptance
 
 - `Sandbox.create()` with `network=NetworkAccess.ALLOWLIST` must raise
-  `SandboxCapabilityError`; no backend supports allowlists.
+  `SandboxCapabilityError`; Podman does not support destination allowlists.
 - `/bin/sh -c "sleep 60"` with a 12 s request timeout must raise
   `SandboxTimeoutError` whose `report` is not `None` and has
   `resources_released=True`. Anything else raises `RuntimeError`.
@@ -51,6 +51,10 @@ Owned container released: True
 
 The rejected policy fails before any container is allocated. The timed-out container
 is terminated, verified and removed before the error is raised.
+If cleanup instead fails, the instance remains owned. After resolving the backend
+failure, explicitly retry `instance.close()`; an unknown outcome is not success.
+The script does not inject this failure: retry behavior is covered by the
+[runtime fault tests](../../tests/unit/test_runtime_faults.py).
 
 ## Security
 
@@ -61,5 +65,5 @@ is terminated, verified and removed before the error is raised.
   is reported through `LATE_CLEANUP_*` events.
 - Error messages do not include workload output or environment values.
 
-See the [errors API](https://isolattice.readthedocs.io/en/latest/api/errors/) and
-[troubleshooting](https://isolattice.readthedocs.io/en/latest/operations/troubleshooting/).
+See the [errors API](../../docs/api/errors.md) and
+[troubleshooting](../../docs/operations/troubleshooting.md).

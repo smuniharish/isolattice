@@ -18,7 +18,7 @@ npx skills add smuniharish/isolattice --skill isolattice        # one
 ```
 
 Other ways to install are in the
-[documentation](https://isolattice.readthedocs.io/en/latest/agent-skills/install/).
+[documentation](../docs/agent-skills/install.md).
 
 ## Layout
 

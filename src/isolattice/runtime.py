@@ -7,22 +7,24 @@ import logging
 import os
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, NoReturn, Self
 
 from . import _artifacts
 from ._async import (
+    contains_uncertain_termination,
     discard_remaining,
     raise_combined,
     raise_with_cleanup,
     reap_attach,
     root_exit,
+    run_owned,
     settle,
     wait_until,
 )
-from .backend import Backend, BackendSession, Boundary
+from .backend import Backend, BackendSession, Boundary, _preparation_session
 from .configuration import PolicyValidator, run_validators
 from .errors import (
     SandboxArtifactError,
@@ -54,6 +56,7 @@ from .observability import InstanceDiagnostics, SandboxDiagnostics, SandboxHealt
 from .quotas import ResourceClaim, ResourceController, validate_tenant
 from .resolution import unmet_preferences
 from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier
+from .termination import _require_terminated
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -73,12 +76,33 @@ _MAX_SECRET_BYTES = 4096
 _logger = logging.getLogger("isolattice")
 
 
-def _contains_uncertain_termination(error: BaseException) -> bool:
-    if isinstance(error, TerminationVerificationError):
-        return True
-    if isinstance(error, BaseExceptionGroup):
-        return any(_contains_uncertain_termination(child) for child in error.exceptions)
-    return False
+class _AdmissionAbandonedError(SandboxStateError):
+    """An admission whose caller was cancelled must not publish its instance."""
+
+
+class _RestoreAbandonedError(SandboxStateError):
+    """A cancelled restore admission must not publish an execution."""
+
+
+@dataclass(slots=True)
+class _Admission:
+    sandbox_id: str
+    policy: SandboxPolicy
+    abandoned: bool = False
+    task: asyncio.Task[SandboxInstance] | None = None
+
+
+@dataclass(slots=True)
+class _RestoreAdmission:
+    abandoned: bool = False
+
+
+@dataclass(slots=True)
+class _UncertainAdmission:
+    policy: SandboxPolicy
+    claim: ResourceClaim | None
+    failure: BaseException
+    reconciliation: asyncio.Task[tuple[TerminationReport, ...]] | None = None
 
 
 def _sole_error(grouped: BaseExceptionGroup[BaseException]) -> BaseException:
@@ -124,6 +148,8 @@ async def _publish(
     archive_format: str,
     key: str,
     produce: Callable[[Path], Awaitable[None]],
+    *,
+    owned_staging: set[Path] | None = None,
 ) -> ArtifactManifest:
     store = owner._require_store()
     validate_artifact_key(key)
@@ -133,7 +159,7 @@ async def _publish(
         )
     if await store.exists(key):
         raise SandboxArtifactError(f"artifact {key!r} already exists")
-    staging = await _artifacts.stage(owner._staging_directory)
+    staging = await _artifacts.stage(owner._staging_directory, owned_staging=owned_staging)
     try:
         archive = staging / "archive"
         await produce(archive)
@@ -163,6 +189,8 @@ async def _publish(
         await store.publish(key, archive, manifest)
     except BaseException as error:
         cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
+        if cleanup.error is None and owned_staging is not None:
+            owned_staging.discard(staging)
         raise_with_cleanup(
             "artifact publication and staging cleanup failed",
             error,
@@ -170,6 +198,8 @@ async def _publish(
             cleanup.interrupted,
         )
     cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
+    if cleanup.error is None and owned_staging is not None:
+        owned_staging.discard(staging)
     raise_combined("artifact staging cleanup failed", cleanup.error, cleanup.interrupted)
     owner._emit(
         EventKind.ARTIFACT_PUBLISHED,
@@ -191,10 +221,12 @@ async def _fetch(
     kind: ArtifactKind,
     archive_format: str,
     validate: Callable[[Path], Awaitable[None]] | None,
+    *,
+    owned_staging: set[Path] | None = None,
 ) -> tuple[Path, Path]:
     store = owner._require_store()
     validate_artifact_key(key)
-    staging = await _artifacts.stage(owner._staging_directory)
+    staging = await _artifacts.stage(owner._staging_directory, owned_staging=owned_staging)
     try:
         archive = staging / "archive"
         manifest = await store.fetch(key, archive, max_bytes=_MAX_ARTIFACT_BYTES)
@@ -237,6 +269,8 @@ async def _fetch(
             await validate(archive)
     except BaseException as error:
         cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
+        if cleanup.error is None and owned_staging is not None:
+            owned_staging.discard(staging)
         raise_with_cleanup(
             "artifact fetch and staging cleanup failed",
             error,
@@ -304,6 +338,8 @@ class ExecutionHandle:
         self._stdout_truncated = False
         self._stderr_truncated = False
         self._termination: TerminationReport | None = None
+        self._verified_termination: TerminationReport | None = None
+        self._uncertain_work: BaseException | None = None
         self._work: asyncio.Task[int] | None = None
         self._cleanup_deadline: float | None = None
         self._stop_requested = asyncio.Event()
@@ -356,7 +392,14 @@ class ExecutionHandle:
         )
 
     async def _late_cleanup(self, work: asyncio.Task[int]) -> TerminationReport | None:
-        await asyncio.gather(work, return_exceptions=True)
+        (result,) = await asyncio.gather(work, return_exceptions=True)
+        if isinstance(result, BaseException) and contains_uncertain_termination(result):
+            self._uncertain_work = result
+            try:
+                await self._cleanup()
+            except BaseException as cleanup:
+                raise_with_cleanup("late execution and cleanup failed", result, cleanup)
+            raise result
         return await self._cleanup()
 
     def _mark_observed(self) -> None:
@@ -366,7 +409,7 @@ class ExecutionHandle:
     async def _release_staging(self) -> None:
         # Concurrent cancel and close both remove the tree; removal tolerates that.
         if self._staging is not None:
-            await _artifacts.unstage(self._staging)
+            await run_owned(_artifacts.unstage(self._staging))
             self._staging = None
 
     async def _allocate(self) -> Boundary:
@@ -375,22 +418,31 @@ class ExecutionHandle:
                 # The keyword is passed only when requested, so sessions written before
                 # it existed keep working for ordinary restores.
                 if self._keep_connections:
-                    return await self._session.restore_boundary(
+                    boundary = await self._session.restore_boundary(
                         self._restore_source,
                         self._instance.sandbox_id,
                         self.execution_id,
                         self._register_boundary,
                         keep_connections=True,
                     )
-                return await self._session.restore_boundary(
-                    self._restore_source,
-                    self._instance.sandbox_id,
-                    self.execution_id,
-                    self._register_boundary,
+                else:
+                    boundary = await self._session.restore_boundary(
+                        self._restore_source,
+                        self._instance.sandbox_id,
+                        self.execution_id,
+                        self._register_boundary,
+                    )
+            except BaseException as error:
+                cleanup = await settle(asyncio.create_task(self._release_staging()))
+                raise_with_cleanup(
+                    "checkpoint restore and staging cleanup failed",
+                    error,
+                    cleanup.error,
+                    cleanup.interrupted,
                 )
-            finally:
-                # The checkpoint holds workload memory; drop it once it is restored.
-                await self._release_staging()
+            # The checkpoint holds workload memory; drop it once it is restored.
+            await self._release_staging()
+            return boundary
         return await self._session.create_boundary(
             self._request,
             self._instance.sandbox_id,
@@ -400,7 +452,13 @@ class ExecutionHandle:
 
     def _running_boundary(self, action: str) -> Boundary:
         boundary = self._boundary
-        if boundary is None or self._process is None or self._task.done() or self._cancel_requested:
+        if (
+            boundary is None
+            or self._process is None
+            or self._task.done()
+            or self._cancel_requested
+            or self._cleanup_deadline is not None
+        ):
             raise SandboxStateError(f"only a running execution can be {action}")
         return boundary
 
@@ -550,6 +608,7 @@ class ExecutionHandle:
                 _artifacts.CHECKPOINT_FORMAT,
                 key,
                 produce,
+                owned_staging=self._instance._artifact_staging,
             )
 
     async def snapshot_container(self, key: str) -> ArtifactManifest:
@@ -583,6 +642,7 @@ class ExecutionHandle:
                 _artifacts.ROOTFS_FORMAT,
                 key,
                 produce,
+                owned_staging=self._instance._artifact_staging,
             )
 
     async def _launch(self, boundary: Boundary) -> asyncio.subprocess.Process:
@@ -648,6 +708,10 @@ class ExecutionHandle:
         return await self._session.exit_code(boundary, client_exit_code)
 
     async def _cleanup(self) -> TerminationReport | None:
+        async with self._artifact_lock:
+            return await self._cleanup_boundary()
+
+    async def _cleanup_boundary(self) -> TerminationReport | None:
         failures: list[BaseException] = []
         report: TerminationReport | None = None
         drains: list[asyncio.Task[bool]] = []
@@ -662,13 +726,19 @@ class ExecutionHandle:
                     self._process.stdin.close()
                 except OSError as error:
                     failures.append(error)
-        if self._boundary is not None:
+        if self._boundary is not None and self._verified_termination is None:
             try:
-                report = await self._session.terminate(
-                    self._boundary, self._instance.policy.termination, self._force_requested
+                report = _require_terminated(
+                    await self._session.terminate(
+                        self._boundary, self._instance.policy.termination, self._force_requested
+                    ),
+                    self._boundary.boundary_id,
                 )
+                self._verified_termination = report
             except BaseException as error:
                 failures.append(error)
+        else:
+            report = self._verified_termination
         if self._process is not None:
             try:
                 await reap_attach(self._process)
@@ -771,9 +841,16 @@ class ExecutionHandle:
         cleanup = await settle(cleanup_task)
         self._termination = cleanup.value
         if cleanup.error is not None:
-            self._instance._cleanup_failures.append(cleanup.error)
-        if failure is not None and _contains_uncertain_termination(failure):
-            self._instance._cleanup_failures.append(failure)
+            self._instance._cleanup_failures[self] = cleanup.error
+            self._instance._last_cleanup_error = cleanup.error
+        if failure is not None and contains_uncertain_termination(failure):
+            self._uncertain_work = failure
+            self._instance._cleanup_failures[self] = (
+                BaseExceptionGroup("execution and cleanup uncertainty", [failure, cleanup.error])
+                if cleanup.error is not None
+                else failure
+            )
+            self._instance._last_cleanup_error = failure
         if isinstance(failure, SandboxTimeoutError):
             failure.report = self._termination
         if failure is None and interrupted is not None:
@@ -807,8 +884,9 @@ class ExecutionHandle:
         error = self._deadline_exceeded(phase)
         self._termination = error.report
         self._instance._emit(EventKind.TERMINATION_UNKNOWN, self.execution_id, phase=phase)
-        self._instance._adopt_late_cleanup(task)
-        self._instance._cleanup_failures.append(error)
+        self._instance._adopt_late_cleanup(self, task)
+        self._instance._cleanup_failures[self] = error
+        self._instance._last_cleanup_error = error
         if isinstance(failure, SandboxTimeoutError):
             failure.report = error.report
         self._output_done.set()
@@ -913,30 +991,61 @@ class SandboxInstance:
         self._state: Literal["ready", "stopping", "closed", "failed"] = "ready"
         self._active: set[ExecutionHandle] = set()
         self._unobserved: dict[ExecutionHandle, BaseException] = {}
-        self._cleanup_failures: list[BaseException] = []
+        self._cleanup_failures: dict[ExecutionHandle, BaseException] = {}
+        self._last_cleanup_error: BaseException | None = None
         self._stop_task: asyncio.Task[tuple[TerminationReport, ...]] | None = None
+        self._session_close_task: asyncio.Task[None] | None = None
+        self._claim_release_task: asyncio.Task[None] | None = None
+        self._recovery_tasks: dict[ExecutionHandle, asyncio.Task[TerminationReport | None]] = {}
+        self._restore_tasks: set[asyncio.Task[ExecutionHandle]] = set()
+        self._snapshot_task: asyncio.Task[ArtifactManifest] | None = None
+        self._artifact_staging: set[Path] = set()
+        self._artifact_staging_cleanups: dict[Path, asyncio.Task[None]] = {}
+        self._session_closed = False
         self._force_on_stop = False
         self._late_cleanups: set[asyncio.Task[TerminationReport | None]] = set()
 
-    def _adopt_late_cleanup(self, task: asyncio.Task[TerminationReport | None]) -> None:
+    def _adopt_late_cleanup(
+        self, handle: ExecutionHandle, task: asyncio.Task[TerminationReport | None]
+    ) -> None:
         self._late_cleanups.add(task)
-        task.add_done_callback(self._late_cleanup_done)
+        task.add_done_callback(lambda completed: self._late_cleanup_done(handle, completed))
+
+    def _observe_cleanup_task[T](self, task: asyncio.Task[T]) -> None:
+        if task.cancelled():
+            self._emit(EventKind.LATE_CLEANUP_FAILED, error="CancelledError")
+        elif (error := task.exception()) is not None:
+            self._last_cleanup_error = error
+            self._emit(EventKind.LATE_CLEANUP_FAILED, error=type(error).__name__)
+
+    def _observe_artifact_task[T](self, task: asyncio.Task[T]) -> None:
+        if task.cancelled():
+            _logger.warning("sandbox artifact operation was cancelled")
+        elif (error := task.exception()) is not None:
+            _logger.warning("sandbox artifact operation failed: %s", type(error).__name__)
 
     def _emit(
         self, kind: EventKind, execution_id: str | None = None, **detail: str | int | bool | None
     ) -> None:
         self._owner._emit(kind, self.sandbox_id, self._session.backend_name, execution_id, **detail)
 
-    def _late_cleanup_done(self, task: asyncio.Task[TerminationReport | None]) -> None:
+    def _late_cleanup_done(
+        self, handle: ExecutionHandle, task: asyncio.Task[TerminationReport | None]
+    ) -> None:
         self._late_cleanups.discard(task)
         if task.cancelled():
             self._emit(EventKind.LATE_CLEANUP_FAILED, error="CancelledError")
             return
         error = task.exception()
         if error is not None:
+            self._cleanup_failures[handle] = error
+            self._last_cleanup_error = error
             self._emit(EventKind.LATE_CLEANUP_FAILED, error=type(error).__name__)
             return
         report = task.result()
+        if report is not None and handle._uncertain_work is None:
+            handle._termination = report
+            self._cleanup_failures.pop(handle, None)
         self._emit(
             EventKind.LATE_CLEANUP_FINISHED,
             released=report is not None and report.resources_released,
@@ -951,6 +1060,11 @@ class SandboxInstance:
     def pending_late_cleanups(self) -> int:
         """Background cleanups still running after their hard deadline was reported."""
         return len(self._late_cleanups)
+
+    @property
+    def last_cleanup_error(self) -> BaseException | None:
+        """Most recent cleanup failure, retained after a successful recovery."""
+        return self._last_cleanup_error
 
     async def __aenter__(self) -> Self:
         if self._state != "ready":
@@ -999,6 +1113,8 @@ class SandboxInstance:
         async with self._lock:
             if self._state != "ready":
                 raise SandboxStateError("sandbox instance is not accepting executions")
+            if self._snapshot_task is not None and not self._snapshot_task.done():
+                raise SandboxStateError("sandbox instance is taking a cold snapshot")
             if len(self._active) >= self.policy.max_concurrent_executions:
                 raise SandboxStateError("sandbox execution concurrency budget is exhausted")
             handle = ExecutionHandle(self, self._session, request, uuid.uuid4().hex)
@@ -1024,46 +1140,173 @@ class SandboxInstance:
             raise_with_cleanup("execution failed and cleanup failed", error, cleanup_error)
 
     async def _stop(self) -> tuple[TerminationReport, ...]:
+        deadline = asyncio.get_running_loop().time() + self.policy.termination.cleanup_deadline
+        retry = tuple(self._cleanup_failures)
         handles = tuple(self._active)
         for handle in handles:
             handle._request_stop(force=self._force_on_stop)
         failures: list[BaseException] = []
         reports: list[TerminationReport] = []
         for handle in handles:
+            interrupted = await wait_until(handle._task, deadline)
+            if interrupted is not None:
+                failures.append(interrupted)
+            if not handle._task.done():
+                failures.append(
+                    TerminationVerificationError(
+                        f"execution {handle.execution_id} is still cleaning up"
+                    )
+                )
+                continue
             outcome = await settle(handle._task)
-            handle._mark_observed()
-            if outcome.error is not None and not isinstance(outcome.error, asyncio.CancelledError):
+            if (
+                outcome.error is not None
+                and not isinstance(outcome.error, asyncio.CancelledError)
+                and not handle._observed
+            ):
                 failures.append(outcome.error)
+            handle._mark_observed()
             if handle._termination is not None:
                 reports.append(handle._termination)
         failures.extend(self._unobserved.values())
-        for failure in self._cleanup_failures:
+        self._unobserved.clear()
+        for task in tuple(self._restore_tasks):
+            interrupted = await wait_until(task, deadline)
+            if interrupted is not None:
+                failures.append(interrupted)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError("checkpoint restore admission is still running")
+                )
+        pending_restores = any(not task.done() for task in self._restore_tasks)
+        snapshot = self._snapshot_task
+        if snapshot is not None:
+            interrupted = await wait_until(snapshot, deadline)
+            if interrupted is not None:
+                failures.append(interrupted)
+            if not snapshot.done():
+                failures.append(TerminationVerificationError("workspace snapshot is still running"))
+        pending_snapshot = snapshot is not None and not snapshot.done()
+        pending_executions = bool(self._late_cleanups) or any(
+            not handle._task.done() for handle in self._active
+        )
+        if not (pending_restores or pending_snapshot or pending_executions):
+            for staging in tuple(self._artifact_staging):
+                task = self._artifact_staging_cleanups.get(staging)
+                if task is None or (
+                    task.done() and (task.cancelled() or task.exception() is not None)
+                ):
+                    task = asyncio.create_task(_artifacts.unstage(staging))
+                    self._artifact_staging_cleanups[staging] = task
+                    task.add_done_callback(self._observe_cleanup_task)
+                interrupted = await wait_until(task, deadline)
+                if interrupted is not None:
+                    failures.append(interrupted)
+                if not task.done():
+                    failures.append(
+                        TerminationVerificationError("checkpoint staging cleanup is still running")
+                    )
+                else:
+                    cleanup = await settle(task)
+                    if cleanup.error is not None:
+                        failures.append(cleanup.error)
+                    else:
+                        self._artifact_staging.discard(staging)
+                        del self._artifact_staging_cleanups[staging]
+        if not self._late_cleanups:
+            for handle in retry:
+                if (
+                    handle not in self._cleanup_failures
+                    or not handle._task.done()
+                    or handle._boundary is None
+                    or handle._uncertain_work is not None
+                ):
+                    continue
+                task = self._recovery_tasks.get(handle)
+                if task is None:
+                    task = asyncio.create_task(handle._cleanup())
+                    self._recovery_tasks[handle] = task
+                    task.add_done_callback(self._observe_cleanup_task)
+                interrupted = await wait_until(task, deadline)
+                if interrupted is not None:
+                    failures.append(interrupted)
+                if not task.done():
+                    self._cleanup_failures[handle] = BaseExceptionGroup(
+                        "boundary recovery is still pending",
+                        [
+                            self._cleanup_failures[handle],
+                            TerminationVerificationError(
+                                f"boundary {handle._boundary.boundary_id} is still being reconciled"
+                            ),
+                        ],
+                    )
+                    continue
+                outcome = await settle(task)
+                self._recovery_tasks.pop(handle)
+                if outcome.error is not None:
+                    self._cleanup_failures[handle] = outcome.error
+                elif outcome.interrupted is not None:
+                    self._cleanup_failures[handle] = outcome.interrupted
+                else:
+                    self._cleanup_failures.pop(handle, None)
+                    handle._termination = outcome.value
+                    if outcome.value is not None:
+                        reports.append(outcome.value)
+        for failure in self._cleanup_failures.values():
             if failure not in failures:
                 failures.append(failure)
-        if self._late_cleanups:
+        if pending_executions or pending_restores or pending_snapshot or self._artifact_staging:
             failures.append(
                 TerminationVerificationError(
-                    "instance-wide backend resources were retained because boundary "
-                    "cleanup is still running after its deadline"
+                    "instance-wide backend resources were retained because owned "
+                    "execution or artifact cleanup is incomplete"
                 )
             )
-        else:
-            close = await settle(asyncio.create_task(self._session.close()))
-            if close.error is not None:
-                failures.append(close.error)
-            if close.interrupted is not None:
-                failures.append(close.interrupted)
-        if not failures and self._claim is not None:
+        elif not self._cleanup_failures and not self._session_closed:
+            task = self._session_close_task
+            if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+                task = asyncio.create_task(self._session.close())
+                self._session_close_task = task
+                task.add_done_callback(self._observe_cleanup_task)
+            interrupted = await wait_until(task, deadline)
+            if interrupted is not None:
+                failures.append(interrupted)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError("backend session cleanup is still running")
+                )
+            else:
+                close = await settle(task)
+                if close.error is not None:
+                    failures.append(close.error)
+                else:
+                    self._session_closed = True
+        if self._session_closed and self._claim is not None:
             # Claims are returned only after cleanup was verified; failures keep them.
-            claim, self._claim = self._claim, None
-            release = await settle(asyncio.create_task(self._owner._release_claim(claim)))
-            failures.extend(
-                error for error in (release.error, release.interrupted) if error is not None
-            )
+            task = self._claim_release_task
+            if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+                task = asyncio.create_task(self._owner._release_claim(self._claim))
+                self._claim_release_task = task
+                task.add_done_callback(self._observe_cleanup_task)
+            interrupted = await wait_until(task, deadline)
+            if interrupted is not None:
+                failures.append(interrupted)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError("resource claim release is still running")
+                )
+            else:
+                release = await settle(task)
+                if release.error is not None:
+                    failures.append(release.error)
+                else:
+                    self._claim = None
         if failures:
             self._state = "failed"
             self._emit(EventKind.SANDBOX_CLEANUP_FAILED, failures=len(failures))
-            raise BaseExceptionGroup("sandbox instance cleanup failed", failures)
+            error = BaseExceptionGroup("sandbox instance cleanup failed", failures)
+            self._last_cleanup_error = error
+            raise error
         self._state = "closed"
         self._owner._instance_closed(self)
         self._emit(EventKind.SANDBOX_CLOSED)
@@ -1075,7 +1318,7 @@ class SandboxInstance:
                 self._force_on_stop = True
                 for handle in tuple(self._active):
                     handle._request_stop(force=True)
-            if self._stop_task is None:
+            if self._stop_task is None or (self._stop_task.done() and self._state == "failed"):
                 self._state = "stopping"
                 self._stop_task = asyncio.create_task(self._stop())
             task = self._stop_task
@@ -1123,17 +1366,49 @@ class SandboxInstance:
         async with self._lock:
             if self._state != "ready":
                 raise SandboxStateError("sandbox instance is not ready for a snapshot")
-            if self._active:
+            if self._snapshot_task is not None and not self._snapshot_task.done():
+                raise SandboxStateError("sandbox instance is already taking a snapshot")
+            if self._active or any(not task.done() for task in self._restore_tasks):
                 raise SandboxStateError("cold snapshots require no active executions")
-            return await _publish(
-                self._owner,
-                self._session,
-                self.sandbox_id,
-                None,
-                ArtifactKind.WORKSPACE_SNAPSHOT,
-                _artifacts.WORKSPACE_FORMAT,
-                key,
-                produce,
+            task = asyncio.create_task(
+                _publish(
+                    self._owner,
+                    self._session,
+                    self.sandbox_id,
+                    None,
+                    ArtifactKind.WORKSPACE_SNAPSHOT,
+                    _artifacts.WORKSPACE_FORMAT,
+                    key,
+                    produce,
+                    owned_staging=self._artifact_staging,
+                ),
+                name=f"isolattice-snapshot-{self.sandbox_id}",
+            )
+            self._snapshot_task = task
+            task.add_done_callback(self._observe_artifact_task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError as cancellation:
+            deadline = asyncio.get_running_loop().time() + self.policy.termination.cleanup_deadline
+            interrupted = await wait_until(task, deadline)
+            if not task.done():
+                raise_with_cleanup(
+                    "snapshot cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    TerminationVerificationError(
+                        "snapshot remains owned by the instance after cancellation"
+                    ),
+                )
+            outcome = await settle(task)
+            if outcome.error is None:
+                cancellation.add_note("the snapshot completed and may have been published")
+            raise_with_cleanup(
+                "snapshot cancellation and cleanup failed",
+                cancellation,
+                interrupted,
+                outcome.interrupted,
+                outcome.error,
             )
 
     async def restore(
@@ -1163,6 +1438,85 @@ class SandboxInstance:
             raise TypeError("keep_connections must be a bool")
         _require_enabled(self.policy, Capability.CHECKPOINTS, "restoring a checkpoint")
         request = ExecutionRequest(argv=(_RESTORED_ARGV,), timeout=timeout)
+        async with self._lock:
+            if self._state != "ready":
+                raise SandboxStateError("sandbox instance is not accepting executions")
+            if self._snapshot_task is not None and not self._snapshot_task.done():
+                raise SandboxStateError("sandbox instance is taking a cold snapshot")
+            admission = _RestoreAdmission()
+            task = asyncio.create_task(
+                self._restore(key, request, keep_connections, admission),
+                name=f"isolattice-restore-{self.sandbox_id}",
+            )
+            self._restore_tasks.add(task)
+
+            def finished(completed: asyncio.Task[ExecutionHandle]) -> None:
+                self._restore_tasks.discard(completed)
+                self._observe_artifact_task(completed)
+
+            task.add_done_callback(finished)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError as cancellation:
+            admission.abandoned = True
+            deadline = asyncio.get_running_loop().time() + self.policy.termination.cleanup_deadline
+            interrupted = await wait_until(task, deadline)
+            if not task.done():
+                raise_with_cleanup(
+                    "checkpoint restore cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    TerminationVerificationError(
+                        "checkpoint restore admission remains owned by the instance"
+                    ),
+                )
+            try:
+                handle = task.result()
+            except _RestoreAbandonedError:
+                raise_with_cleanup("checkpoint restore was cancelled", cancellation, interrupted)
+            except BaseException as error:
+                raise_with_cleanup(
+                    "checkpoint restore cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    error,
+                )
+            handle._request_stop(force=True)
+            late = await wait_until(handle._task, deadline)
+            if not handle._task.done():
+                raise_with_cleanup(
+                    "checkpoint restore cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    late,
+                    TerminationVerificationError(
+                        "restored execution cleanup remains owned by the instance"
+                    ),
+                )
+            outcome = await settle(handle._task)
+            handle._mark_observed()
+            error = outcome.error
+            if isinstance(error, asyncio.CancelledError):
+                error = None
+            elif isinstance(error, BaseExceptionGroup):
+                _, rest = error.split(asyncio.CancelledError)
+                error = None if rest is None else _sole_error(rest)
+            raise_with_cleanup(
+                "checkpoint restore cancellation and cleanup failed",
+                cancellation,
+                interrupted,
+                late,
+                outcome.interrupted,
+                error,
+            )
+
+    async def _restore(
+        self,
+        key: str,
+        request: ExecutionRequest,
+        keep_connections: bool,
+        admission: _RestoreAdmission,
+    ) -> ExecutionHandle:
         staging, archive = await _fetch(
             self._owner,
             self._session,
@@ -1171,9 +1525,12 @@ class SandboxInstance:
             ArtifactKind.EXECUTION_CHECKPOINT,
             _artifacts.CHECKPOINT_FORMAT,
             None,
+            owned_staging=self._artifact_staging,
         )
         try:
             async with self._lock:
+                if admission.abandoned:
+                    raise _RestoreAbandonedError("checkpoint restore was cancelled")
                 if self._state != "ready":
                     raise SandboxStateError("sandbox instance is not accepting executions")
                 if len(self._active) >= self.policy.max_concurrent_executions:
@@ -1188,8 +1545,11 @@ class SandboxInstance:
                     keep_connections=keep_connections,
                 )
                 self._active.add(handle)
+                self._artifact_staging.discard(staging)
         except BaseException as error:
             cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
+            if cleanup.error is None:
+                self._artifact_staging.discard(staging)
             raise_with_cleanup(
                 "checkpoint restore and staging cleanup failed",
                 error,
@@ -1308,7 +1668,12 @@ class Sandbox:
         if max_instances is not None and (type(max_instances) is not int or max_instances < 1):
             raise ValueError("max_instances must be a positive integer or None")
         self._max_instances = max_instances
-        self._admitting = 0
+        self._admissions: dict[str, _Admission] = {}
+        self._uncertain_admissions: dict[str, _UncertainAdmission] = {}
+        self._pending_instances: set[SandboxInstance] = set()
+        self._pending_claims: dict[ResourceClaim, float] = {}
+        self._pending_claim_releases: dict[ResourceClaim, asyncio.Task[None]] = {}
+        self._admission_cleanups: dict[asyncio.Task[None], SandboxInstance] = {}
         if resource_controller is not None and not isinstance(
             resource_controller, ResourceController
         ):
@@ -1352,9 +1717,11 @@ class Sandbox:
                     detail=detail,
                 )
             )
-        except Exception:
+        except Exception as error:
             # Telemetry must never interrupt containment or cleanup.
-            _logger.exception("isolattice event sink failed for %s", kind.value)
+            _logger.error(
+                "isolattice event sink failed for %s: %s", kind.value, type(error).__name__
+            )
 
     async def __aenter__(self) -> Self:
         if self._state != "open":
@@ -1375,6 +1742,41 @@ class Sandbox:
     async def _release_claim(self, claim: ResourceClaim) -> None:
         if self._resource_controller is not None:
             await self._resource_controller.release(claim)
+
+    def _occupied_instance_ids(self) -> set[str]:
+        return (
+            set(self._admissions)
+            | set(self._uncertain_admissions)
+            | {instance.sandbox_id for instance in self._instances | self._pending_instances}
+            | {claim.sandbox_id for claim in self._pending_claims}
+        )
+
+    def _admission_finished(
+        self, admission: _Admission, task: asyncio.Task[SandboxInstance]
+    ) -> None:
+        self._admissions.pop(admission.sandbox_id, None)
+        if task.cancelled():
+            _logger.error("sandbox admission %s was unexpectedly cancelled", admission.sandbox_id)
+        elif admission.abandoned and (error := task.exception()) is not None:
+            if not isinstance(error, _AdmissionAbandonedError):
+                _logger.warning(
+                    "cancelled sandbox admission %s failed: %s",
+                    admission.sandbox_id,
+                    type(error).__name__,
+                )
+        else:
+            task.exception()
+
+    def _admission_cleanup_finished(self, task: asyncio.Task[None]) -> None:
+        instance = self._admission_cleanups.pop(task)
+        if task.cancelled():
+            _logger.error("cancelled admission cleanup %s was cancelled", instance.sandbox_id)
+        elif (error := task.exception()) is not None:
+            _logger.warning(
+                "cancelled admission cleanup %s failed: %s",
+                instance.sandbox_id,
+                type(error).__name__,
+            )
 
     async def health(self) -> SandboxHealth:
         """Probe the backend now and combine the result with the owner's capacity.
@@ -1445,8 +1847,14 @@ class Sandbox:
                     unobserved_failures=len(instance._unobserved),
                     cleanup_failures=len(instance._cleanup_failures),
                 )
-                for instance in sorted(self._instances, key=lambda item: item.sandbox_id)
+                for instance in sorted(
+                    self._instances | self._pending_instances, key=lambda item: item.sandbox_id
+                )
             ),
+            admitting=len(self._admissions),
+            unreconciled_admissions=len(self._uncertain_admissions),
+            pending_claims=len(self._pending_claims),
+            occupied_slots=len(self._occupied_instance_ids()),
         )
 
     async def create(
@@ -1485,17 +1893,68 @@ class Sandbox:
                 raise SandboxStateError("sandbox owner is closed")
             if (
                 self._max_instances is not None
-                and len(self._instances) + self._admitting >= self._max_instances
+                and len(self._occupied_instance_ids()) >= self._max_instances
             ):
                 raise SandboxQuotaError(
                     f"this sandbox owner already holds its maximum of {self._max_instances} "
                     "instances"
                 )
-            self._admitting += 1
+            admission = _Admission(uuid.uuid4().hex, selected)
+            task = asyncio.create_task(
+                self._admit(admission, workspace_snapshot, container_snapshot),
+                name=f"isolattice-admission-{admission.sandbox_id}",
+            )
+            admission.task = task
+            self._admissions[admission.sandbox_id] = admission
+            task.add_done_callback(lambda completed: self._admission_finished(admission, completed))
         try:
-            return await self._admit(selected, workspace_snapshot, container_snapshot)
-        finally:
-            self._admitting -= 1
+            return await asyncio.shield(task)
+        except asyncio.CancelledError as cancellation:
+            admission.abandoned = True
+            deadline = asyncio.get_running_loop().time() + selected.termination.cleanup_deadline
+            interrupted = await wait_until(task, deadline)
+            if not task.done():
+                raise_with_cleanup(
+                    "sandbox admission cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    TerminationVerificationError(
+                        "admission cleanup exceeded its deadline and remains owned by the sandbox"
+                    ),
+                )
+            try:
+                instance = task.result()
+            except _AdmissionAbandonedError:
+                raise_with_cleanup("sandbox admission was cancelled", cancellation, interrupted)
+            except BaseException as error:
+                raise_with_cleanup(
+                    "sandbox admission cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    error,
+                )
+            cleanup = asyncio.create_task(instance.close())
+            self._admission_cleanups[cleanup] = instance
+            cleanup.add_done_callback(self._admission_cleanup_finished)
+            cleanup_interrupted = await wait_until(cleanup, deadline)
+            interrupted = interrupted or cleanup_interrupted
+            if not cleanup.done():
+                raise_with_cleanup(
+                    "sandbox admission cancellation and cleanup failed",
+                    cancellation,
+                    interrupted,
+                    TerminationVerificationError(
+                        "instance cleanup exceeded its deadline and remains owned by the sandbox"
+                    ),
+                )
+            outcome = await settle(cleanup)
+            raise_with_cleanup(
+                "sandbox admission cancellation and cleanup failed",
+                cancellation,
+                interrupted,
+                outcome.interrupted,
+                outcome.error,
+            )
 
     async def _preferences(self, policy: SandboxPolicy) -> tuple[Capability, ...]:
         if not policy.preferred_capabilities:
@@ -1518,12 +1977,13 @@ class Sandbox:
 
     async def _admit(
         self,
-        selected: SandboxPolicy,
+        admission: _Admission,
         workspace_snapshot: str | None,
         container_snapshot: str | None,
     ) -> SandboxInstance:
+        selected = admission.policy
         unmet = await self._preferences(selected)
-        sandbox_id = uuid.uuid4().hex
+        sandbox_id = admission.sandbox_id
         claim: ResourceClaim | None = None
         if self._resource_controller is not None:
             claim = ResourceClaim.from_policy(self._tenant, sandbox_id, selected)
@@ -1531,15 +1991,51 @@ class Sandbox:
         try:
             session = await self._backend.prepare(selected, sandbox_id)
         except BaseException as error:
+            retained = _preparation_session(error)
+            if retained is not None:
+                instance = SandboxInstance(
+                    self, retained, selected, sandbox_id, unmet_preferences=unmet, claim=claim
+                )
+                instance._state = "failed"
+                instance._last_cleanup_error = error
+                self._pending_instances.add(instance)
+                raise
+            if contains_uncertain_termination(error) or isinstance(error, BaseExceptionGroup):
+                self._uncertain_admissions[sandbox_id] = _UncertainAdmission(selected, claim, error)
+                raise
             if claim is None:
                 raise
-            release = await settle(asyncio.create_task(self._release_claim(claim)))
+            timeout = selected.termination.cleanup_deadline
+            self._pending_claims[claim] = timeout
+            release_task = asyncio.create_task(self._release_claim(claim))
+            self._pending_claim_releases[claim] = release_task
+            release_task.add_done_callback(
+                lambda completed: None if completed.cancelled() else completed.exception()
+            )
+            deadline = asyncio.get_running_loop().time() + timeout
+            interrupted = await wait_until(release_task, deadline)
+            if not release_task.done():
+                raise_with_cleanup(
+                    "instance preparation and quota release failed",
+                    error,
+                    interrupted,
+                    TerminationVerificationError(
+                        f"claim release for {sandbox_id} is still running"
+                    ),
+                )
+            release = await settle(release_task)
+            if release.error is None:
+                del self._pending_claims[claim]
+                del self._pending_claim_releases[claim]
             raise_with_cleanup(
                 "instance preparation and quota release failed",
                 error,
+                interrupted,
                 release.error,
-                release.interrupted,
             )
+        instance = SandboxInstance(
+            self, session, selected, sandbox_id, unmet_preferences=unmet, claim=claim
+        )
         try:
             if container_snapshot is not None:
                 await self._import(
@@ -1550,6 +2046,7 @@ class Sandbox:
                     _artifacts.ROOTFS_FORMAT,
                     _validate_rootfs,
                     session.import_root,
+                    instance._artifact_staging,
                 )
             if workspace_snapshot is not None:
                 await self._import(
@@ -1560,26 +2057,22 @@ class Sandbox:
                     _artifacts.WORKSPACE_FORMAT,
                     _validate_workspace,
                     session.import_workspace,
+                    instance._artifact_staging,
                 )
             async with self._lock:
+                if admission.abandoned:
+                    raise _AdmissionAbandonedError("sandbox admission was cancelled")
                 if self._state != "open":
                     raise SandboxStateError("sandbox owner closed during backend preparation")
-                instance = SandboxInstance(
-                    self, session, selected, sandbox_id, unmet_preferences=unmet, claim=claim
-                )
                 self._instances.add(instance)
         except BaseException as error:
-            close = await settle(asyncio.create_task(session.close()))
-            release_errors: tuple[BaseException | None, ...] = ()
-            if claim is not None and close.error is None and close.interrupted is None:
-                release = await settle(asyncio.create_task(self._release_claim(claim)))
-                release_errors = (release.error, release.interrupted)
+            self._pending_instances.add(instance)
+            close = await settle(asyncio.create_task(instance.close()))
             raise_with_cleanup(
                 "instance preparation and session cleanup failed",
                 error,
                 close.interrupted,
                 close.error,
-                *release_errors,
             )
         self._emit(EventKind.SANDBOX_CREATED, sandbox_id, session.backend_name, None)
         if unmet:
@@ -1601,9 +2094,17 @@ class Sandbox:
         archive_format: str,
         validate: Callable[[Path], Awaitable[None]],
         load: Callable[[Path], Awaitable[None]],
+        owned_staging: set[Path],
     ) -> None:
         staging, archive = await _fetch(
-            self, session, sandbox_id, key, kind, archive_format, validate
+            self,
+            session,
+            sandbox_id,
+            key,
+            kind,
+            archive_format,
+            validate,
+            owned_staging=owned_staging,
         )
         failure: BaseException | None = None
         try:
@@ -1611,6 +2112,8 @@ class Sandbox:
         except BaseException as error:
             failure = error
         cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
+        if cleanup.error is None:
+            owned_staging.discard(staging)
         raise_combined(
             "artifact import and staging cleanup failed",
             failure,
@@ -1620,14 +2123,95 @@ class Sandbox:
 
     def _instance_closed(self, instance: SandboxInstance) -> None:
         self._instances.discard(instance)
+        self._pending_instances.discard(instance)
 
     async def _close(self) -> None:
-        tasks = [asyncio.create_task(instance.close()) for instance in tuple(self._instances)]
         failures: list[BaseException] = []
+        for admission in tuple(self._admissions.values()):
+            task = admission.task
+            assert task is not None
+            deadline = (
+                asyncio.get_running_loop().time() + admission.policy.termination.cleanup_deadline
+            )
+            await wait_until(task, deadline)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError(
+                        f"admission {admission.sandbox_id} is still running; its resources "
+                        "remain owned by the sandbox"
+                    )
+                )
+        for sandbox_id, admission in tuple(self._uncertain_admissions.items()):
+            task = admission.reconciliation
+            if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+                task = asyncio.create_task(
+                    self._backend.reconcile(sandbox_id, admission.policy.termination)
+                )
+                admission.reconciliation = task
+                task.add_done_callback(
+                    lambda completed: None if completed.cancelled() else completed.exception()
+                )
+            deadline = (
+                asyncio.get_running_loop().time() + admission.policy.termination.cleanup_deadline
+            )
+            await wait_until(task, deadline)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError(
+                        f"preparation {sandbox_id} is still being reconciled"
+                    )
+                )
+                continue
+            try:
+                for report in task.result():
+                    if not isinstance(report, TerminationReport):
+                        raise SandboxBackendError("reconcile() returned an invalid report")
+                    _require_terminated(report, report.boundary_id)
+            except BaseException as error:
+                admission.reconciliation = None
+                failures.append(
+                    BaseExceptionGroup(
+                        "preparation and reconciliation failed", [admission.failure, error]
+                    )
+                )
+            else:
+                del self._uncertain_admissions[sandbox_id]
+                if admission.claim is not None:
+                    self._pending_claims[admission.claim] = (
+                        admission.policy.termination.cleanup_deadline
+                    )
+        tasks = [
+            asyncio.create_task(instance.close())
+            for instance in tuple(self._instances | self._pending_instances)
+        ]
+        tasks.extend(self._admission_cleanups)
         for task in tasks:
             outcome = await settle(task)
             if outcome.error is not None:
                 failures.append(outcome.error)
+        for claim, timeout in tuple(self._pending_claims.items()):
+            task = self._pending_claim_releases.get(claim)
+            if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+                task = asyncio.create_task(self._release_claim(claim))
+                self._pending_claim_releases[claim] = task
+                task.add_done_callback(
+                    lambda completed: None if completed.cancelled() else completed.exception()
+                )
+            deadline = asyncio.get_running_loop().time() + timeout
+            await wait_until(task, deadline)
+            if not task.done():
+                failures.append(
+                    TerminationVerificationError(
+                        f"claim release for {claim.sandbox_id} is still running"
+                    )
+                )
+            else:
+                outcome = await settle(task)
+                if outcome.error is not None:
+                    failures.append(outcome.error)
+                else:
+                    del self._pending_claims[claim]
+                    del self._pending_claim_releases[claim]
         if failures:
             self._state = "failed"
             raise BaseExceptionGroup("sandbox owner cleanup failed", failures)
@@ -1636,7 +2220,7 @@ class Sandbox:
     async def close(self) -> None:
         """Close the owner, stopping every instance it created."""
         async with self._lock:
-            if self._close_task is None:
+            if self._close_task is None or (self._close_task.done() and self._state == "failed"):
                 self._state = "closing"
                 self._close_task = asyncio.create_task(self._close())
             task = self._close_task

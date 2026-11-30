@@ -30,7 +30,8 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, override
 
-from ..backend import Backend, BackendSession, Boundary
+from .._async import raise_combined, raise_with_cleanup, run_owned, settle
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
 from ..models import (
     BackendReport,
@@ -641,7 +642,7 @@ class WindowsAppContainerBackend(Backend):
         if problem is not None:
             return _report(False, self._less_privileged, problem)
         try:
-            await self._probe()
+            await run_owned(self._probe())
         except (SandboxBackendError, SandboxCapabilityError, SandboxExecutionError) as error:
             return _report(False, self._less_privileged, str(error))
         return _report(True, self._less_privileged)
@@ -702,18 +703,14 @@ class WindowsAppContainerBackend(Backend):
                     f"required capability {capability.value} is {evidence.state.value}: "
                     f"{evidence.detail}"
                 )
-        await self._probe()
+        await run_owned(self._probe())
         session = self._session(limits)
         try:
-            await asyncio.to_thread(session.allocate, budget, policy.workspace)
+            await run_owned(asyncio.to_thread(session.allocate, budget, policy.workspace))
         except BaseException as error:
-            try:
-                await session.close()
-            except BaseException as cleanup:
-                raise SandboxBackendError(
-                    f"instance allocation failed ({error}) and cleanup failed ({cleanup})"
-                ) from error
-            raise
+            await _cleanup_failed_preparation(
+                session, error, "AppContainer instance preparation failed"
+            )
         return session
 
 
@@ -865,16 +862,31 @@ class _AppContainerSession(BackendSession):
             uuid.uuid4().hex, f"isolattice-{execution_id}", sandbox_id, execution_id
         )
         scratch = root / f"x-{execution_id}"
-        await asyncio.to_thread(scratch.mkdir)
-        try:
-            self._working_directory(scratch, request.cwd)
-            job = await asyncio.to_thread(_new_instance_job, self._limits)
-        except BaseException:
-            await asyncio.to_thread(_scratch_tree, scratch)
-            raise
-        self._scratch[boundary.boundary_id] = scratch
-        self._jobs[boundary.boundary_id] = job
-        register(boundary)
+
+        def allocate() -> _JobHandle:
+            scratch.mkdir()
+            try:
+                self._working_directory(scratch, request.cwd)
+                return _new_instance_job(self._limits)
+            except BaseException as error:
+                try:
+                    _scratch_tree(scratch)
+                except BaseException as cleanup:
+                    self._leftover_scratch.append(scratch)
+                    raise_with_cleanup("AppContainer allocation and cleanup failed", error, cleanup)
+                raise
+
+        allocation = asyncio.create_task(asyncio.to_thread(allocate))
+        outcome = await settle(allocation)
+        if outcome.error is None:
+            self._scratch[boundary.boundary_id] = scratch
+            self._jobs[boundary.boundary_id] = allocation.result()
+            register(boundary)
+        raise_combined(
+            "AppContainer boundary allocation failed or was cancelled",
+            outcome.error,
+            outcome.interrupted,
+        )
         return boundary
 
     @override
@@ -929,7 +941,10 @@ class _AppContainerSession(BackendSession):
             raise SandboxBackendError("the boundary is not owned by this AppContainer session")
         driver = _JobDriver(boundary, job)
         report = await terminate_boundary(
-            driver, replace(policy, graceful_timeout=0), force_requested
+            driver,
+            replace(policy, graceful_timeout=0),
+            force_requested,
+            progress=boundary.termination_progress,
         )
         del self._jobs[boundary.boundary_id]
         notes = list(report.notes)
@@ -955,15 +970,17 @@ class _AppContainerSession(BackendSession):
     async def close(self) -> None:
         failures: list[str] = []
         if self._jobs:
-            failures.append(f"{len(self._jobs)} execution boundaries were not terminated")
-        job, self._instance_job = self._instance_job, None
+            raise SandboxBackendError(f"{len(self._jobs)} execution boundaries were not terminated")
+        job = self._instance_job
         if job is not None:
             try:
-                if job.active_processes():
-                    failures.append("the instance job still contained processes")
-                job.close()
+                if not job.closed:
+                    if job.active_processes():
+                        raise SandboxBackendError("the instance job still contained processes")
+                    job.close()
+                self._instance_job = None
             except SandboxBackendError as error:
-                failures.append(f"instance job release failed: {error}")
+                raise SandboxBackendError(f"instance job release failed: {error}") from error
         if self._root is not None:
             try:
                 await asyncio.to_thread(_scratch_tree, self._root)

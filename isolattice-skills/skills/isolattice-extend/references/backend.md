@@ -19,8 +19,12 @@ class Backend(ABC):
   `UNSUPPORTED`. Report `SUPPORTED` only for a guarantee the code enforces and
   a test on a real host verified. Never infer it from the OS name.
 - `prepare` refuses, with `SandboxCapabilityError`, every policy setting it
-  cannot enforce and every required capability that is not `SUPPORTED`. It
-  refuses before creating anything.
+  cannot enforce and every required capability that is not `SUPPORTED`. An
+  ordinary preparation failure leaves no allocated resources. If cleanup of a
+  partially allocated session fails, preserve the original failure and raise
+  `BackendPreparationError` carrying the session and cleanup error. If acceptance
+  is unknown without a session, raise `TerminationVerificationError` and support
+  reconciliation by the original sandbox identity where possible.
 
 ## BackendSession
 
@@ -35,7 +39,10 @@ and `terminate`. `close` releases per-instance resources.
   and returns the client process whose pipes carry stdout and stderr.
 - `terminate(boundary, policy, force_requested)` stops and verifies. Build a
   `TerminationDriver` and return `await terminate_boundary(driver, policy,
-  force_requested)`.
+  force_requested, progress=boundary.termination_progress)`, preserving that
+  progress across retries.
+- `close` is idempotent after success. On failure it retains the identities of
+  unreleased instance resources and is safe to retry.
 
 Optional members raise `SandboxCapabilityError` unless overridden:
 `export_workspace` and `import_workspace` (workspace snapshots),

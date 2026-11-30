@@ -11,11 +11,14 @@ import asyncio
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
+from .._async import raise_combined, raise_with_cleanup, run_owned, settle
+
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from pathlib import Path
 
     from ._wire import JSON
@@ -44,6 +47,20 @@ CREATE TABLE IF NOT EXISTS sessions (
 """
 
 
+@contextmanager
+def _transaction(connection: sqlite3.Connection) -> Generator[None, None, None]:
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        connection.execute("COMMIT")
+    except BaseException as error:
+        try:
+            connection.execute("ROLLBACK")
+        except BaseException as rollback_error:
+            raise_with_cleanup("journal transaction and rollback failed", error, rollback_error)
+        raise
+
+
 @dataclass(frozen=True, slots=True)
 class Operation:
     digest: str
@@ -70,7 +87,11 @@ class Journal:
 
     async def open(self) -> None:
         def connect() -> sqlite3.Connection:
-            connection = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None)
+            connection = sqlite3.connect(
+                self._path,
+                check_same_thread=False,
+                autocommit=True,
+            )
             try:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA synchronous=FULL")
@@ -80,20 +101,41 @@ class Journal:
                 raise
             return connection
 
-        self._connection = await asyncio.to_thread(connect)
+        async with self._lock:
+            if self._connection is not None:
+                raise RuntimeError("the remote journal is already open")
+            opening = asyncio.create_task(asyncio.to_thread(connect))
+            opened = await settle(opening)
+            if opened.error is not None:
+                raise_combined("journal open failed", opened.error, opened.interrupted)
+            connection = opening.result()
+            self._connection = connection
+            if opened.interrupted is not None:
+                closed = await settle(asyncio.create_task(asyncio.to_thread(connection.close)))
+                if closed.error is None:
+                    self._connection = None
+                raise_with_cleanup(
+                    "journal open was cancelled and cleanup failed",
+                    opened.interrupted,
+                    closed.error,
+                    closed.interrupted,
+                )
 
     async def close(self) -> None:
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            async with self._lock:
-                await asyncio.to_thread(connection.close)
+        async with self._lock:
+            connection = self._connection
+            if connection is not None:
+                closed = await settle(asyncio.create_task(asyncio.to_thread(connection.close)))
+                if closed.error is None:
+                    self._connection = None
+                raise_combined("journal close failed", closed.error, closed.interrupted)
 
     async def _run[T](self, action: Callable[[sqlite3.Connection], T]) -> T:
-        connection = self._connection
-        if connection is None:
-            raise RuntimeError("the remote journal is closed")
         async with self._lock:
-            return await asyncio.to_thread(action, connection)
+            connection = self._connection
+            if connection is None:
+                raise RuntimeError("the remote journal is closed")
+            return await run_owned(asyncio.to_thread(action, connection))
 
     async def begin_operation(
         self, owner: str, key: str, digest: str, session: str
@@ -101,7 +143,7 @@ class Journal:
         """Record a new accepted operation, or return the existing one for ``key``."""
 
         def begin(connection: sqlite3.Connection) -> Operation | None:
-            with connection:
+            with _transaction(connection):
                 row = connection.execute(
                     "SELECT digest, state, response, session FROM operations "
                     "WHERE owner = ? AND key = ?",
@@ -139,7 +181,7 @@ class Journal:
         encoded = json.dumps(response, separators=(",", ":"))
 
         def finish(connection: sqlite3.Connection) -> None:
-            with connection:
+            with _transaction(connection):
                 connection.execute(
                     "UPDATE operations SET state = ?, response = ? WHERE owner = ? AND key = ?",
                     (state, encoded, owner, key),
@@ -151,13 +193,31 @@ class Journal:
         self, sandbox_id: str, state: SessionState, detail: str | None = None
     ) -> None:
         def update(connection: sqlite3.Connection) -> None:
-            with connection:
+            with _transaction(connection):
                 connection.execute(
                     "UPDATE sessions SET state = ?, detail = ?, updated = ? WHERE id = ?",
                     (state, detail, time.time(), sandbox_id),
                 )
 
         await self._run(update)
+
+    async def session(self, sandbox_id: str) -> SessionRecord | None:
+        """Return the durable state and owner of one session, when present."""
+
+        def find(connection: sqlite3.Connection) -> SessionRecord | None:
+            row = connection.execute(
+                "SELECT id, owner, state, detail FROM sessions WHERE id = ?", (sandbox_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return SessionRecord(
+                cast("str", row[0]),
+                cast("str", row[1]),
+                cast("SessionState", row[2]),
+                cast("str | None", row[3]),
+            )
+
+        return await self._run(find)
 
     async def unfinished_sessions(self) -> tuple[SessionRecord, ...]:
         def find(connection: sqlite3.Connection) -> tuple[SessionRecord, ...]:
@@ -182,7 +242,7 @@ class Journal:
         encoded = json.dumps(response, separators=(",", ":"))
 
         def fail(connection: sqlite3.Connection) -> None:
-            with connection:
+            with _transaction(connection):
                 connection.execute(
                     "UPDATE operations SET state = 'failed', response = ? WHERE state = 'accepted'",
                     (encoded,),
@@ -194,9 +254,11 @@ class Journal:
         """Forget finished operations and closed sessions older than ``older_than``."""
 
         def prune(connection: sqlite3.Connection) -> None:
-            with connection:
+            with _transaction(connection):
                 connection.execute(
-                    "DELETE FROM operations WHERE state != 'accepted' AND created < ?",
+                    "DELETE FROM operations WHERE state != 'accepted' AND created < ? "
+                    "AND (session IS NULL OR EXISTS ("
+                    "SELECT 1 FROM sessions WHERE id = operations.session AND state = 'closed'))",
                     (older_than,),
                 )
                 connection.execute(

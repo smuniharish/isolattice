@@ -14,6 +14,7 @@ from isolattice import (
     CapabilityEvidence,
     CapabilityState,
     ExecutionRequest,
+    QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
     SandboxInstance,
@@ -416,18 +417,151 @@ def test_cancel_and_cleanup_errors_are_both_preserved_and_remain_failed() -> Non
     asyncio.run(check())
 
 
-def test_create_cannot_complete_after_owner_closes() -> None:
+class GatedCloseSession(FakeSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closing = asyncio.Event()
+        self.release_close = asyncio.Event()
+        self.close_calls = 0
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.closing.set()
+        await self.release_close.wait()
+
+
+def test_session_close_deadline_keeps_cleanup_and_quota_owned() -> None:
     async def check() -> None:
-        session = FakeSession()
+        session = GatedCloseSession()
+        controller = QuotaResourceController(max_instances=1)
+        sandbox = Sandbox(backend=FakeBackend(session), resource_controller=controller)
+        policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
+        instance = await sandbox.create(policy=policy)
+        closing = asyncio.create_task(instance.close())
+        await session.closing.wait()
+        try:
+            with pytest.raises(BaseExceptionGroup) as failure:
+                await asyncio.wait_for(asyncio.shield(closing), timeout=2)
+            assert failure.group_contains(TerminationVerificationError, match="still")
+            assert controller.usage("default")[0] == 1
+            assert session.close_calls == 1
+            assert instance.state == "failed"
+        finally:
+            session.release_close.set()
+            await asyncio.gather(closing, return_exceptions=True)
+        await instance.close()
+        assert controller.usage("default")[0] == 0
+        assert session.close_calls == 1
+        await sandbox.close()
+
+    asyncio.run(check())
+
+
+def test_owner_waits_for_admission_and_unregistered_session_cleanup() -> None:
+    async def check() -> None:
+        session = GatedCloseSession()
         backend = FakeBackend(session)
         backend.prepare_gate = asyncio.Event()
         sandbox = Sandbox(backend=backend)
         creating = asyncio.create_task(sandbox.create())
         await backend.preparing.wait()
+        closing = asyncio.create_task(sandbox.close())
+        try:
+            await asyncio.sleep(0)
+            assert sandbox.diagnostics().state == "closing"
+            with pytest.raises(SandboxStateError):
+                await sandbox.create()
+            backend.prepare_gate.set()
+            async with asyncio.timeout(2):
+                await session.closing.wait()
+            assert not closing.done()
+            session.release_close.set()
+            with pytest.raises(SandboxStateError):
+                await creating
+            await closing
+            assert session.close_calls == 1
+            assert sandbox.diagnostics().state == "closed"
+            assert sandbox.diagnostics().instances == ()
+        finally:
+            backend.prepare_gate.set()
+            session.release_close.set()
+            await asyncio.gather(creating, closing, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_cancelled_admission_waits_for_preparation_and_cleans_its_session() -> None:
+    async def check() -> None:
+        session = GatedCloseSession()
+        backend = FakeBackend(session)
+        backend.prepare_gate = asyncio.Event()
+        sandbox = Sandbox(backend=backend)
+        creating = asyncio.create_task(sandbox.create())
+        await backend.preparing.wait()
+        creating.cancel()
+        try:
+            backend.prepare_gate.set()
+            async with asyncio.timeout(2):
+                await session.closing.wait()
+            assert not creating.done()
+            session.release_close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await creating
+            await sandbox.close()
+            assert session.close_calls == 1
+            assert sandbox.diagnostics().instances == ()
+        finally:
+            backend.prepare_gate.set()
+            session.release_close.set()
+            await asyncio.gather(creating, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_failed_boundary_cleanup_can_be_retried_without_releasing_early() -> None:
+    async def check() -> None:
+        session = FakeSession()
+        session.fail_termination = True
+        sandbox = Sandbox(backend=FakeBackend(session))
+        instance = await sandbox.create()
+        handle = await instance.start(request("import time; time.sleep(30)"))
+        await session.started.wait()
+        with pytest.raises(TerminationVerificationError):
+            await handle.cancel(force=True)
+        assert session.terminations == 1
+        session.fail_termination = False
+        await instance.close()
+        assert session.terminations == 2
+        assert instance.state == "closed"
         await sandbox.close()
-        backend.prepare_gate.set()
-        with pytest.raises(SandboxStateError):
-            await creating
+
+    asyncio.run(check())
+
+
+def test_unknown_backend_report_is_not_a_successful_execution() -> None:
+    class UnknownReportSession(FakeSession):
+        unknown = True
+
+        async def terminate(
+            self,
+            boundary: Boundary,
+            policy: TerminationPolicy,
+            force_requested: asyncio.Event,
+        ) -> TerminationReport:
+            report = await super().terminate(boundary, policy, force_requested)
+            if self.unknown:
+                return TerminationReport(report.boundary_id, 1, 1, "unknown", False)
+            return report
+
+    async def check() -> None:
+        session = UnknownReportSession()
+        sandbox = Sandbox(backend=FakeBackend(session))
+        instance = await sandbox.create()
+        with pytest.raises(TerminationVerificationError):
+            await instance.run(request("pass"))
+        session.unknown = False
+        await instance.close()
+        await sandbox.close()
 
     asyncio.run(check())
 

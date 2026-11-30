@@ -21,6 +21,7 @@ from isolattice import (
     ArtifactKind,
     ArtifactManifest,
     ArtifactSignature,
+    BackendPreparationError,
     BackendReport,
     Candidate,
     Capability,
@@ -40,6 +41,9 @@ from isolattice import (
     SandboxPolicy,
     SandboxQuotaError,
     SandboxStateError,
+    TerminationPolicy,
+    TerminationReport,
+    TerminationVerificationError,
     policy_compatibility,
 )
 from isolattice.backends.podman import _environment_conflicts
@@ -397,8 +401,263 @@ def test_failed_cleanup_keeps_the_claim(tmp_path: Path) -> None:
         assert instance.state == "failed"
         assert controller.released == []
         session.fail_close = False
-        with pytest.raises(BaseExceptionGroup):
+        await sandbox.close()
+        assert controller.released == controller.acquired
+        assert session.closed == 2
+
+    asyncio.run(check())
+
+
+def test_failed_claim_release_retains_ownership_for_retry() -> None:
+    class FlakyController(RecordingController):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        @override
+        async def release(self, claim: ResourceClaim) -> None:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("injected claim release failure")
+            await super().release(claim)
+
+    async def check() -> None:
+        controller = FlakyController()
+        sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        instance = await sandbox.create()
+        with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
+            await instance.close()
+        assert controller.released == []
+        assert len(controller.acquired) == 1
+        await instance.close()
+        assert controller.attempts == 2
+        assert controller.released == controller.acquired
+        await sandbox.close()
+
+    asyncio.run(check())
+
+
+def test_slow_claim_release_is_bounded_and_not_started_twice() -> None:
+    class GatedController(QuotaResourceController):
+        def __init__(self) -> None:
+            super().__init__(max_instances=1)
+            self.started = asyncio.Event()
+            self.release_gate = asyncio.Event()
+            self.calls = 0
+
+        @override
+        async def release(self, claim: ResourceClaim) -> None:
+            self.calls += 1
+            self.started.set()
+            await self.release_gate.wait()
+            await super().release(claim)
+
+    async def check() -> None:
+        controller = GatedController()
+        sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
+        instance = await sandbox.create(policy=policy)
+        closing = asyncio.create_task(instance.close())
+        await controller.started.wait()
+        try:
+            with pytest.raises(BaseExceptionGroup) as failure:
+                await asyncio.wait_for(asyncio.shield(closing), timeout=2)
+            assert failure.group_contains(TerminationVerificationError, match="still running")
+            assert controller.usage("default")[0] == 1
+            assert controller.calls == 1
+        finally:
+            controller.release_gate.set()
+            await asyncio.gather(closing, return_exceptions=True)
+        await instance.close()
+        assert controller.usage("default")[0] == 0
+        assert controller.calls == 1
+        await sandbox.close()
+
+    asyncio.run(check())
+
+
+def test_owner_keeps_a_slow_failed_admission_claim_release_owned() -> None:
+    class GatedController(RecordingController):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+            self.calls = 0
+
+        @override
+        async def release(self, claim: ResourceClaim) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("injected first release failure")
+            self.started.set()
+            await self.gate.wait()
+            await super().release(claim)
+
+    async def check() -> None:
+        controller = GatedController()
+        backend = FreshSessionBackend()
+        backend.fail_prepare = True
+        policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
+        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        with pytest.raises(ExceptionGroup):
+            await sandbox.create(policy=policy)
+        closing = asyncio.create_task(sandbox.close())
+        await controller.started.wait()
+        try:
+            with pytest.raises(BaseExceptionGroup) as failure:
+                await asyncio.wait_for(asyncio.shield(closing), timeout=2)
+            assert failure.group_contains(TerminationVerificationError, match="still running")
+            assert controller.released == []
+            assert controller.calls == 2
+        finally:
+            controller.gate.set()
+            await asyncio.gather(closing, return_exceptions=True)
+        await sandbox.close()
+        assert controller.released == controller.acquired
+        assert controller.calls == 2
+
+    asyncio.run(check())
+
+
+def test_slow_claim_release_after_prepare_failure_does_not_block_create() -> None:
+    class GatedController(RecordingController):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+
+        @override
+        async def release(self, claim: ResourceClaim) -> None:
+            self.started.set()
+            await self.gate.wait()
+            await super().release(claim)
+
+    async def check() -> None:
+        controller = GatedController()
+        backend = FreshSessionBackend()
+        backend.fail_prepare = True
+        policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
+        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        creating = asyncio.create_task(sandbox.create(policy=policy))
+        await controller.started.wait()
+        try:
+            with pytest.raises(ExceptionGroup) as failure:
+                await asyncio.wait_for(asyncio.shield(creating), timeout=2)
+            assert failure.group_contains(RuntimeError, match="preparation failure")
+            assert failure.group_contains(TerminationVerificationError, match="still running")
+            assert controller.released == []
+        finally:
+            controller.gate.set()
+            await asyncio.gather(creating, return_exceptions=True)
+        await sandbox.close()
+        assert controller.released == controller.acquired
+
+    asyncio.run(check())
+
+
+def test_uncertain_preparation_retains_quota_until_reconciled() -> None:
+    class UncertainBackend(FakeBackend):
+        reconciled = False
+
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+            raise TerminationVerificationError("injected uncertain preparation")
+
+        @override
+        async def reconcile(
+            self, sandbox_id: str, policy: TerminationPolicy
+        ) -> tuple[TerminationReport, ...]:
+            if not self.reconciled:
+                raise TerminationVerificationError("injected uncertain reconciliation")
+            return ()
+
+    async def check() -> None:
+        controller = RecordingController()
+        backend = UncertainBackend(FakeSession())
+        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        with pytest.raises(TerminationVerificationError, match="uncertain preparation"):
+            await sandbox.create()
+        assert controller.released == []
+        health = await sandbox.health()
+        assert health.remaining_capacity == 0
+        assert not health.healthy
+        assert health.diagnostics.unreconciled_admissions == 1
+        with pytest.raises(SandboxQuotaError):
+            await sandbox.create()
+        with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await sandbox.close()
+        assert controller.released == []
+        backend.reconciled = True
+        await sandbox.close()
+        assert controller.released == controller.acquired
+
+    asyncio.run(check())
+
+
+def test_failed_preparation_cleanup_retains_session_and_claim_for_retry() -> None:
+    class FlakySession(FakeSession):
+        closed = False
+
+        @override
+        async def close(self) -> None:
+            if not self.closed:
+                raise RuntimeError("injected cleanup failure")
+
+    class FailedPreparation(FakeBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+            try:
+                await self.session.close()
+            except RuntimeError as cleanup:
+                raise ExceptionGroup(
+                    "preparation and cleanup failed",
+                    [
+                        RuntimeError("injected allocation failure"),
+                        BackendPreparationError(self.session, cleanup),
+                    ],
+                ) from None
+            raise AssertionError("initial cleanup should fail")
+
+    async def check() -> None:
+        controller = RecordingController()
+        session = FlakySession()
+        sandbox = Sandbox(
+            backend=FailedPreparation(session), resource_controller=controller, max_instances=1
+        )
+        with pytest.raises(ExceptionGroup) as failure:
+            await sandbox.create()
+        assert failure.group_contains(RuntimeError, match="allocation failure")
+        assert failure.group_contains(BackendPreparationError)
+        assert controller.released == []
+        health = await sandbox.health()
+        assert health.remaining_capacity == 0
+        assert len(health.diagnostics.instances) == 1
+        with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
+            await sandbox.close()
+        assert controller.released == []
+        session.closed = True
+        await sandbox.close()
+        assert controller.released == controller.acquired
+
+    asyncio.run(check())
+
+
+def test_health_counts_an_inflight_admission_against_capacity() -> None:
+    async def check() -> None:
+        backend = FakeBackend(FakeSession())
+        backend.prepare_gate = asyncio.Event()
+        sandbox = Sandbox(backend=backend, max_instances=1)
+        creating = asyncio.create_task(sandbox.create())
+        try:
+            await backend.preparing.wait()
+            health = await sandbox.health()
+            assert health.diagnostics.admitting == 1
+            assert health.remaining_capacity == 0
+            assert not health.accepting
+        finally:
+            backend.prepare_gate.set()
+        await creating
+        await sandbox.close()
 
     asyncio.run(check())
 

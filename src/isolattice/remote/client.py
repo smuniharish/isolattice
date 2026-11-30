@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .._async import settle
+from .._async import raise_with_cleanup, settle
 from ..backend import Backend, BackendSession, Boundary
 from ..backends._cli import reap_client
 from ..errors import (
@@ -417,6 +417,7 @@ class RemoteBackend(Backend):
         self._endpoints = selected
         self._timeout = float(request_timeout)
         self._python = attach_python if attach_python is not None else sys.executable
+        self._uncertain_preparations: dict[str, tuple[RemoteEndpoint, SandboxPolicy]] = {}
 
     async def _api(self, endpoint: RemoteEndpoint) -> _Api:
         context = await asyncio.to_thread(_ssl_context, endpoint)
@@ -516,6 +517,8 @@ class RemoteBackend(Backend):
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
         _reject_unproxied(policy)
         _wire.identifier(sandbox_id, "sandbox_id")
+        if sandbox_id in self._uncertain_preparations:
+            raise SandboxStateError("the previous remote admission must be reconciled first")
         candidates, problems = await self._placement()
         rejected_capability = False
         body: _wire.JSON = {"policy": _wire.encode_policy(policy)}
@@ -536,20 +539,60 @@ class RemoteBackend(Backend):
                 rejected_capability |= isinstance(error, SandboxCapabilityError)
                 problems.append(f"{endpoint.base}: {error}")
                 continue
-            except _TransportError as error:
-                await api.close()
-                raise SandboxBackendError(
-                    f"session acceptance on {endpoint.base} is unknown; an accepted "
-                    "session is released when its lease expires"
-                ) from error
-            except BaseException:
-                await api.close()
-                raise
+            except BaseException as error:
+                self._uncertain_preparations[sandbox_id] = (endpoint, policy)
+                close = await settle(asyncio.create_task(api.close()))
+                uncertain = TerminationVerificationError(
+                    f"session acceptance on {endpoint.base} is unknown; "
+                    "the operation must be reconciled"
+                )
+                uncertain.__cause__ = error
+                if not isinstance(error, Exception):
+                    raise_with_cleanup(
+                        "remote admission and transport cleanup failed",
+                        error,
+                        uncertain,
+                        close.error,
+                        close.interrupted,
+                    )
+                raise_with_cleanup(
+                    "remote admission and transport cleanup failed",
+                    uncertain,
+                    close.error,
+                    close.interrupted,
+                )
             return session
         summary = "; ".join(problems) or "no endpoint was configured"
         if rejected_capability:
             raise SandboxCapabilityError(f"no remote endpoint can enforce the policy: {summary}")
         raise SandboxBackendError(f"no remote endpoint accepted the session: {summary}")
+
+    @override
+    async def reconcile(
+        self, sandbox_id: str, policy: TerminationPolicy
+    ) -> tuple[TerminationReport, ...]:
+        pending = self._uncertain_preparations.get(sandbox_id)
+        if pending is None:
+            raise SandboxCapabilityError("no uncertain remote admission is recorded for this ID")
+        endpoint, admission_policy = pending
+        api = await self._api(endpoint)
+        try:
+            response = await api.retry(
+                "POST",
+                f"/v1/operations/{sandbox_id}/reconcile",
+                {"policy": _wire.encode_policy(admission_policy)},
+                asyncio.get_running_loop().time() + policy.cleanup_deadline,
+            )
+            if response.get("released") is not True:
+                raise TerminationVerificationError("remote admission release was not verified")
+        except (_TransportError, SandboxStateError) as error:
+            raise TerminationVerificationError(
+                "remote admission could not be reconciled"
+            ) from error
+        finally:
+            await api.close()
+        del self._uncertain_preparations[sandbox_id]
+        return ()
 
 
 class _RemoteSession(BackendSession):
@@ -582,6 +625,8 @@ class _RemoteSession(BackendSession):
         self._workspace = workspace
         self._lease = float(lease)
         self._path = f"/v1/sessions/{self._remote_id}"
+        self._released = False
+        self._closed = False
         self._heartbeat = asyncio.create_task(
             self._renew(), name=f"isolattice-remote-lease-{self._remote_id}"
         )
@@ -603,7 +648,9 @@ class _RemoteSession(BackendSession):
                 _logger.warning("remote session %s no longer accepts heartbeats", self._remote_id)
                 return
             except Exception as error:
-                _logger.warning("remote session %s heartbeat failed: %s", self._remote_id, error)
+                _logger.warning(
+                    "remote session %s heartbeat failed: %s", self._remote_id, type(error).__name__
+                )
 
     def _execution_path(self, boundary: Boundary) -> str:
         return f"{self._path}/executions/{boundary.execution_id}"
@@ -792,7 +839,7 @@ class _RemoteSession(BackendSession):
             try:
                 await self._api.call("POST", path + "/force", timeout=self._timeout)
             except Exception as error:
-                _logger.warning("remote force request failed: %s", error)
+                _logger.warning("remote force request failed: %s", type(error).__name__)
 
         forcer = asyncio.create_task(forward_force())
         try:
@@ -811,22 +858,20 @@ class _RemoteSession(BackendSession):
 
     @override
     async def close(self) -> None:
+        if self._closed:
+            return
         self._heartbeat.cancel()
         await asyncio.gather(self._heartbeat, return_exceptions=True)
-        try:
+        if not self._released:
             await self._api.retry(
                 "DELETE",
                 self._path,
                 None,
                 self._deadline(self._policy.termination.cleanup_deadline),
             )
-        except SandboxStateError as error:
-            raise SandboxTerminationError(
-                f"remote session {self._remote_id} was already released by the server; "
-                "check its unreconciled sessions"
-            ) from error
-        finally:
-            await self._api.close()
+            self._released = True
+        await self._api.close()
+        self._closed = True
 
 
 def _unknown(boundary: Boundary, error: Exception) -> NoReturn:

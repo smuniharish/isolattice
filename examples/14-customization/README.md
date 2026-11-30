@@ -126,6 +126,6 @@ it stops, and the script reports that none are open or unreconciled.
   deployment's responsibility; the example's in-memory key and plain-HTTP loopback
   server are for demonstration only.
 
-See [custom integrations](https://isolattice.readthedocs.io/en/latest/guides/custom-integrations/),
-[custom backends](https://isolattice.readthedocs.io/en/latest/guides/custom-backend/) and the
-[extension API](https://isolattice.readthedocs.io/en/latest/api/extension/).
+See [custom integrations](../../docs/guides/custom-integrations.md),
+[custom backends](../../docs/guides/custom-backend.md) and the
+[extension API](../../docs/api/extension.md).

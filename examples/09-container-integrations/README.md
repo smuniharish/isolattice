@@ -86,5 +86,5 @@ the engine are never touched.
 - Anyone with access to the endpoint controls the engine. Do not expose an
   unauthenticated TCP socket.
 
-See the [Docker backend](https://isolattice.readthedocs.io/en/latest/backends/docker/)
-and [Podman Desktop](https://isolattice.readthedocs.io/en/latest/guides/podman-desktop/) pages.
+See the [Docker backend](../../docs/backends/docker.md)
+and [Podman Desktop](../../docs/guides/podman-desktop.md) pages.

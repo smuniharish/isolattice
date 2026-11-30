@@ -2,9 +2,12 @@ sequenceDiagram
     participant Runtime
     participant Backend
     participant Session as BackendSession
+    Runtime->>Runtime: Reserve and track admission
     Runtime->>Backend: Prepare requested policy
-    Backend-->>Runtime: Session or capability error
+    Backend-->>Runtime: Session or retained cleanup failure
+    Note over Runtime: Shutdown rejects new admissions<br/>and waits for accepted work
     Runtime->>Session: Execute in an owned boundary
     Session-->>Runtime: Workload output and status
     Runtime->>Session: Clean up the boundary
-    Session-->>Runtime: Termination evidence or verification error
+    Session-->>Runtime: Verified release or retained failure
+    Runtime->>Session: Retry cleanup by the same identity

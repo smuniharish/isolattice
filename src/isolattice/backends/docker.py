@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NoReturn, override
 
 from .._async import raise_combined, raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
@@ -618,12 +618,8 @@ class DockerBackend(Backend):
             try:
                 await session._allocate_workspace()
             except BaseException as error:
-                cleanup = await settle(asyncio.create_task(session.close()))
-                raise_with_cleanup(
-                    "Docker workspace allocation and cleanup failed",
-                    error,
-                    cleanup.interrupted,
-                    cleanup.error,
+                await _cleanup_failed_preparation(
+                    session, error, "Docker workspace allocation and cleanup failed"
                 )
         return session
 
@@ -1101,7 +1097,10 @@ class _DockerSession(BackendSession):
                 thaw = error
         try:
             report = await terminate_boundary(
-                _DockerDriver(self._engine, self, boundary), policy, force_requested
+                _DockerDriver(self._engine, self, boundary),
+                policy,
+                force_requested,
+                progress=boundary.termination_progress,
             )
         except BaseException as error:
             raise_with_cleanup("Docker resume and termination failed", error, thaw)
@@ -1537,9 +1536,9 @@ class _DockerSession(BackendSession):
     async def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         self._volume_ready = False
         if self._sandbox_id is None:
+            self._closed = True
             return
         failures: list[BaseException] = []
         steps: list[Callable[[], Awaitable[None]]] = []
@@ -1553,6 +1552,7 @@ class _DockerSession(BackendSession):
             except BaseException as error:
                 failures.append(error)
         raise_combined("Docker instance resource cleanup failed", *failures)
+        self._closed = True
 
 
 class _DockerDriver(TerminationDriver):

@@ -107,6 +107,10 @@ anything, and requires a concrete subclass of the requested extension point.
 Policy validators, configuration providers and backend resolvers are additive and
 can only refuse or choose: backend `prepare()` still enforces the policy.
 
+Contract version 2 reflects retryable, identity-preserving backend session and
+resource-claim cleanup. Unpinned implementations inherit the current version;
+callers must audit them against the new obligations before trusting them.
+
 ## Open questions
 
 1. Security qualification criteria, including independent adversarial review,
