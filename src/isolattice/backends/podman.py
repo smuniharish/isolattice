@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
@@ -692,12 +692,8 @@ class PodmanBackend(Backend):
                 budget, workspace=policy.workspace, workspace_bytes=policy.workspace_bytes
             )
         except BaseException as error:
-            cleanup = await settle(asyncio.create_task(session.close()))
-            raise_with_cleanup(
-                "Podman instance allocation and cleanup failed",
-                error,
-                cleanup.interrupted,
-                cleanup.error,
+            await _cleanup_failed_preparation(
+                session, error, "Podman instance allocation and cleanup failed"
             )
         return session
 
@@ -1267,7 +1263,6 @@ class _PodmanSession(BackendSession):
     async def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         self._volume_ready = False
         failures: list[BaseException] = []
         for kind, name in (
@@ -1296,6 +1291,7 @@ class _PodmanSession(BackendSession):
             except BaseException as error:
                 failures.append(error)
         raise_combined("Podman instance resource cleanup failed", *failures)
+        self._closed = True
 
     def _instance_arguments(self) -> tuple[str, ...]:
         args: list[str] = (
@@ -2262,7 +2258,10 @@ class _PodmanSession(BackendSession):
                 thaw = error
         try:
             report = await terminate_boundary(
-                _PodmanDriver(self._engine, self, boundary), policy, force_requested
+                _PodmanDriver(self._engine, self, boundary),
+                policy,
+                force_requested,
+                progress=boundary.termination_progress,
             )
         except BaseException as error:
             raise_with_cleanup("Podman resume and termination failed", error, thaw)

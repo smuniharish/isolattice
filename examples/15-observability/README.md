@@ -139,7 +139,7 @@ Both examples release their telemetry resources before exiting.
 - Redaction removes exact or pattern matches only; encoded or transformed secrets
   pass through. It protects logs and responses, not the workload's own access.
 
-See [observability](https://isolattice.readthedocs.io/en/latest/operations/observability/),
-the [event reference](https://isolattice.readthedocs.io/en/latest/reference/events/) and
-the [events API](https://isolattice.readthedocs.io/en/latest/api/events/) and
-[OpenTelemetry API](https://isolattice.readthedocs.io/en/latest/api/otel/).
+See [observability](../../docs/operations/observability.md),
+the [event reference](../../docs/reference/events.md) and
+the [events API](../../docs/api/events.md) and
+[OpenTelemetry API](../../docs/api/otel.md).

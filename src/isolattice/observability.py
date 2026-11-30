@@ -606,22 +606,35 @@ class SandboxDiagnostics:
         backend: The backend class name.
         version: The installed Isolattice version.
         instances: Every instance the owner still tracks.
+        admitting: Accepted admissions that have not yet settled.
+        unreconciled_admissions: Preparations whose resource release is unverified.
+        pending_claims: Claims awaiting release after verified backend cleanup.
+        occupied_slots: Distinct instance IDs consuming the owner's capacity.
     """
 
     state: str
     backend: str
     version: str
     instances: tuple[InstanceDiagnostics, ...]
+    admitting: int = 0
+    unreconciled_admissions: int = 0
+    pending_claims: int = 0
+    occupied_slots: int = 0
 
     @property
     def healthy(self) -> bool:
         """Whether no instance reports pending, unobserved or failed cleanup."""
-        return self.state in {"open", "closed"} and not any(
-            item.pending_late_cleanups
-            or item.unobserved_failures
-            or item.cleanup_failures
-            or item.state == "failed"
-            for item in self.instances
+        return (
+            self.state in {"open", "closed"}
+            and not self.unreconciled_admissions
+            and not self.pending_claims
+            and not any(
+                item.pending_late_cleanups
+                or item.unobserved_failures
+                or item.cleanup_failures
+                or item.state == "failed"
+                for item in self.instances
+            )
         )
 
 
@@ -653,7 +666,8 @@ class SandboxHealth:
         """Instances that can still be created, or ``None`` when unbounded."""
         if self.max_instances is None:
             return None
-        return max(0, self.max_instances - self.instances)
+        occupied = max(self.instances, self.diagnostics.occupied_slots)
+        return max(0, self.max_instances - occupied)
 
     @property
     def healthy(self) -> bool:

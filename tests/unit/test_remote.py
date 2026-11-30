@@ -18,15 +18,19 @@ import datetime
 import hashlib
 import hmac
 import ipaddress
+import sqlite3
 import ssl
+import threading
 import uuid
 from typing import TYPE_CHECKING, Any, override
 
 import aiohttp
+from aiohttp.test_utils import make_mocked_request
 from hypothesis import given
 from hypothesis import strategies as st
 
 from isolattice import (
+    BackendPreparationError,
     BackendReport,
     Capability,
     CapabilityEvidence,
@@ -35,6 +39,7 @@ from isolattice import (
     ExecutionRequest,
     LocalArtifactStore,
     NetworkAccess,
+    QuotaResourceController,
     ResourceBudget,
     ResourceUsage,
     Sandbox,
@@ -42,11 +47,13 @@ from isolattice import (
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
+    SandboxStateError,
     SandboxTimeoutError,
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
 )
+from isolattice import _artifacts as artifact_module
 from isolattice.backend import Backend, Boundary
 from isolattice.remote import (
     Authenticator,
@@ -63,18 +70,22 @@ from isolattice.remote import (
     TokenAuthenticator,
     _wire,
 )
+from isolattice.remote import server as server_module
 from isolattice.remote._journal import Journal
+from isolattice.remote.client import _Api, _RemoteSession, _TransportError
 from isolattice.testing import (
     ConformanceError,
     check_authenticator,
     check_placement_strategy,
 )
-from tests.unit.test_async_runtime import FakeSession, request
+from tests.unit.test_async_runtime import FakeSession, exceptions, request
 from tests.unit.test_runtime_artifacts import WorkspaceSession
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
     from pathlib import Path
+
+    from isolattice.remote._journal import OperationState, SessionState
 
 ALICE = "a" * 40
 BOB = "b" * 40
@@ -343,6 +354,107 @@ def test_journal_records_operations_and_sessions(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
+def test_journal_admission_is_atomic_when_session_insert_fails(tmp_path: Path) -> None:
+    async def check() -> None:
+        journal = Journal(tmp_path / "journal-atomic.sqlite3")
+        await journal.open()
+        try:
+            session = uuid.uuid4().hex
+            await journal.begin_operation("alice", "first", "d", session)
+            with pytest.raises(sqlite3.IntegrityError):
+                await journal.begin_operation("alice", "second", "d", session)
+            assert await journal.operation("alice", "second") is None
+            record = await journal.session(session)
+            assert record is not None
+            assert record.owner == "alice"
+        finally:
+            await journal.close()
+
+    asyncio.run(check())
+
+
+def test_journal_joins_duplicate_admission_across_connections(tmp_path: Path) -> None:
+    async def check() -> None:
+        path = tmp_path / "journal-concurrent.sqlite3"
+        first, second = Journal(path), Journal(path)
+        await first.open()
+        await second.open()
+        try:
+            results = await asyncio.gather(
+                first.begin_operation("alice", "key", "digest", uuid.uuid4().hex),
+                second.begin_operation("alice", "key", "digest", uuid.uuid4().hex),
+            )
+            assert sum(result is None for result in results) == 1
+            [existing] = [result for result in results if result is not None]
+            assert existing.digest == "digest"
+            assert existing.session is not None
+            records = await first.unfinished_sessions()
+            assert [record.sandbox_id for record in records] == [existing.session]
+        finally:
+            await second.close()
+            await first.close()
+
+    asyncio.run(check())
+
+
+def test_journal_close_waits_for_cancelled_worker(tmp_path: Path) -> None:
+    async def check() -> None:
+        journal = Journal(tmp_path / "journal-worker.sqlite3")
+        await journal.open()
+        started = threading.Event()
+        release = threading.Event()
+
+        def action(connection: Any) -> None:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("test worker was not released")
+            connection.execute("SELECT 1")
+
+        operation = asyncio.create_task(journal._run(action))
+        closing: asyncio.Task[None] | None = None
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            operation.cancel()
+            closing = asyncio.create_task(journal.close())
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(closing), 0.1)
+        finally:
+            release.set()
+            await asyncio.gather(
+                operation, *(() if closing is None else (closing,)), return_exceptions=True
+            )
+            await journal.close()
+        assert operation.cancelled()
+
+    asyncio.run(check())
+
+
+def test_journal_failed_close_retains_connection_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        journal = Journal(tmp_path / "journal-close.sqlite3")
+        await journal.open()
+        original = asyncio.to_thread
+        failing = True
+
+        async def thread(function: Any, *args: Any, **kwargs: Any) -> Any:
+            if failing and getattr(function, "__name__", "") == "close":
+                raise OSError("injected journal close failure")
+            return await original(function, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", thread)
+        try:
+            with pytest.raises(OSError, match="injected journal close failure"):
+                await journal.close()
+            assert await journal.unfinished_sessions() == ()
+        finally:
+            failing = False
+            await journal.close()
+
+    asyncio.run(check())
+
+
 def test_configuration_is_validated(tmp_path: Path) -> None:
     authenticator = TokenAuthenticator({ALICE: "alice"})
     with pytest.raises(ValueError, match="ssl_context"):
@@ -521,7 +633,9 @@ def test_malformed_authenticator_owner_is_refused(tmp_path: Path, owner: object)
     asyncio.run(check())
 
 
-def test_raising_authenticator_fails_closed(tmp_path: Path) -> None:
+def test_raising_authenticator_fails_closed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     async def check() -> None:
         backend = ServedBackend()
         failing = FixedOwner(error=RuntimeError("identity provider unavailable"))
@@ -530,6 +644,291 @@ def test_raising_authenticator_fails_closed(tmp_path: Path) -> None:
             assert status == 500
             assert "identity provider" not in body["error"]["message"]
             assert backend.sessions == {}
+            assert "identity provider unavailable" not in caplog.text
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("operation", ["heartbeat", "force"])
+def test_remote_client_logs_redact_failure_details(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, operation: str
+) -> None:
+    async def check() -> None:
+        called = asyncio.Event()
+        async with aiohttp.ClientSession() as http:
+            api = _Api(RemoteEndpoint("https://example.test", ALICE), http, None)
+
+            async def fail_call(
+                method: str,
+                path: str,
+                body: _wire.JSON | None = None,
+                *,
+                timeout: float,  # noqa: ASYNC109 - matches the HTTP exchange contract
+                headers: dict[str, str] | None = None,
+            ) -> _wire.JSON:
+                called.set()
+                raise RuntimeError("sensitive remote failure detail")
+
+            async def finish_termination(
+                method: str, path: str, body: _wire.JSON | None, deadline: float
+            ) -> _wire.JSON:
+                await called.wait()
+                return _wire.encode_report(
+                    TerminationReport("remote/execution", 0, 0, "terminated", True, ())
+                )
+
+            monkeypatch.setattr(api, "call", fail_call)
+            monkeypatch.setattr(api, "retry", finish_termination)
+            session = _RemoteSession(
+                api,
+                {"session": "a" * 32, "lease_seconds": 3.0},
+                SandboxPolicy(),
+                "python",
+                1.0,
+            )
+            try:
+                if operation == "heartbeat":
+                    session._lease = 0.003
+                    await asyncio.wait_for(called.wait(), 2.0)
+                else:
+                    force = asyncio.Event()
+                    force.set()
+                    await session.terminate(session._boundary("b" * 32, "c" * 32), QUICK, force)
+                assert "RuntimeError" in caplog.text
+                assert "sensitive remote failure detail" not in caplog.text
+            finally:
+                session._heartbeat.cancel()
+                await asyncio.gather(session._heartbeat, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_remote_failure_responses_redact_backend_messages_and_reports() -> None:
+    marker = "sensitive-backend-detail"
+    report = TerminationReport(marker, 2, 3, "unknown", False, (marker,))
+    error = TerminationVerificationError(marker, report)
+    public_id = f"{uuid.uuid4().hex}/{uuid.uuid4().hex}"
+
+    status, body = server_module._failure_body(error, boundary_id=public_id)
+    assert status == 500
+    detail = body["error"]
+    assert isinstance(detail, dict)
+    assert detail["type"] == "verification"
+    assert marker not in str(body)
+    encoded_report = detail["report"]
+    assert isinstance(encoded_report, dict)
+    assert encoded_report["boundary_id"] == public_id
+    assert encoded_report["state"] == "unknown"
+    assert encoded_report["resources_released"] is False
+
+    _, body = server_module._failure_body(error)
+    detail = body["error"]
+    assert isinstance(detail, dict)
+    assert "report" not in detail
+    assert marker not in str(body)
+
+    status, body = server_module._failure_body(SandboxBackendError(marker))
+    assert status == 502
+    detail = body["error"]
+    assert isinstance(detail, dict)
+    assert detail["type"] == "backend"
+    assert marker not in str(body)
+
+
+def test_nested_uncertain_cleanup_takes_precedence_over_capability_failure() -> None:
+    report = TerminationReport("internal-boundary", 1, 1, "unknown", False)
+    error = ExceptionGroup(
+        "preparation and cleanup",
+        [
+            SandboxCapabilityError("policy refused"),
+            ExceptionGroup("cleanup", [TerminationVerificationError("cleanup unknown", report)]),
+        ],
+    )
+    public_id = f"{uuid.uuid4().hex}/{uuid.uuid4().hex}"
+    status, body = server_module._failure_body(error, boundary_id=public_id)
+    assert status == 500
+    detail = body["error"]
+    assert isinstance(detail, dict)
+    assert detail["type"] == "verification"
+    encoded_report = detail["report"]
+    assert isinstance(encoded_report, dict)
+    assert encoded_report["state"] == "unknown"
+    assert encoded_report["boundary_id"] == public_id
+
+
+@pytest.mark.parametrize("cleanup", [OSError("cleanup failed"), asyncio.CancelledError()])
+def test_grouped_preparation_failure_is_not_a_definitive_capability_rejection(
+    cleanup: BaseException,
+) -> None:
+    error = BaseExceptionGroup(
+        "preparation and cleanup", [SandboxCapabilityError("policy refused"), cleanup]
+    )
+    status, body = server_module._failure_body(error)
+    assert status == 500
+    detail = body["error"]
+    assert isinstance(detail, dict)
+    assert detail["type"] == "verification"
+
+
+def test_remote_middleware_propagates_actual_cancellation(tmp_path: Path) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "middleware.sqlite3",
+        )
+        entered = asyncio.Event()
+
+        async def handler(_: server_module.web.Request) -> server_module.web.StreamResponse:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as error:
+                raise BaseExceptionGroup(
+                    "cancelled cleanup", [error, OSError("cleanup")]
+                ) from error
+            raise AssertionError("unreachable")
+
+        request = make_mocked_request("GET", "/v1/attach")
+        task = asyncio.ensure_future(server._middleware()(request, handler))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with pytest.raises(BaseExceptionGroup) as caught:
+            await task
+        assert caught.group_contains(asyncio.CancelledError)
+        assert caught.group_contains(OSError)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cleanup", ["verification", "oserror", "cancelled"])
+def test_nested_uncertain_preparation_never_fails_over(
+    tmp_path: Path, cleanup: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    class UncertainBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            failure: BaseException
+            if cleanup == "verification":
+                failure = TerminationVerificationError("cleanup outcome is unknown")
+            elif cleanup == "cancelled":
+                failure = asyncio.CancelledError("sensitive cancellation detail")
+            else:
+                failure = OSError("sensitive cleanup detail")
+            raise BaseExceptionGroup(
+                "preparation and cleanup",
+                [
+                    SandboxCapabilityError("policy refused"),
+                    BaseExceptionGroup("cleanup", [failure]),
+                ],
+            )
+
+    async def check() -> None:
+        uncertain = UncertainBackend()
+        spare = ServedBackend()
+        async with serving(tmp_path, uncertain) as first, serving(tmp_path, spare) as second:
+            remote = RemoteBackend(
+                [RemoteEndpoint(first.url, ALICE), RemoteEndpoint(second.url, ALICE)],
+                placement=PriorityPlacement({first.url: 1}),
+            )
+            sandbox_id = uuid.uuid4().hex
+            with pytest.raises(TerminationVerificationError, match="acceptance"):
+                await remote.prepare(SandboxPolicy(termination=QUICK), sandbox_id)
+            assert spare.sessions == {}
+            assert "sensitive cleanup detail" not in caplog.text
+            assert "sensitive cancellation detail" not in caplog.text
+            with pytest.raises(TerminationVerificationError):
+                await remote.reconcile(sandbox_id, QUICK)
+            await first._reconcile_lost()
+            await remote.reconcile(sandbox_id, QUICK)
+            assert len(uncertain.reconciled) == 1
+
+    asyncio.run(check())
+
+
+def test_wire_validation_does_not_expose_underlying_value_error() -> None:
+    def fail() -> None:
+        raise ValueError("sensitive-validation-detail")
+
+    with pytest.raises(_wire.WireError, match="invalid request") as caught:
+        _wire._build(fail, "request")
+    assert "sensitive-validation-detail" not in str(caught.value)
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_remote_termination_reports_withhold_backend_details(tmp_path: Path, fails: bool) -> None:
+    class SensitiveSession(ClosingSession):
+        should_fail = fails
+
+        @override
+        async def terminate(
+            self, boundary: Boundary, policy: TerminationPolicy, force_requested: asyncio.Event
+        ) -> TerminationReport:
+            if self.should_fail:
+                report = TerminationReport(
+                    boundary.boundary_id, 1, 2, "unknown", False, ("sensitive-report-detail",)
+                )
+                raise TerminationVerificationError("sensitive-error-detail", report)
+            return TerminationReport(
+                boundary.boundary_id, 1, 2, "terminated", True, ("sensitive-report-detail",)
+            )
+
+    class SensitiveBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = SensitiveSession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = SensitiveBackend()
+        async with serving(tmp_path, backend) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            execution_id = uuid.uuid4().hex
+            path = f"/v1/sessions/{session_id}/executions"
+            body = {"execution": execution_id, "request": _wire.encode_request(request("pass"))}
+            assert (await call(server, "POST", path, body))[0] == 200
+            termination = f"{path}/{execution_id}/terminate"
+            policy = {"policy": _wire.encode_termination_policy(QUICK)}
+            status, body = await call(server, "POST", termination, policy)
+            assert status == (500 if fails else 200)
+            assert "sensitive-" not in str(body)
+            report = body["error"]["report"] if fails else body
+            assert report["boundary_id"] == f"{session_id}/{execution_id}"
+            assert report["state"] == ("unknown" if fails else "terminated")
+            assert report["resources_released"] is (not fails)
+            session = backend.sessions[session_id]
+            assert isinstance(session, SensitiveSession)
+            session.should_fail = False
+
+    asyncio.run(check())
+
+
+def test_remote_preparation_error_does_not_persist_backend_message(tmp_path: Path) -> None:
+    class FailingBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            raise SandboxBackendError("sensitive-backend-detail")
+
+    async def check() -> None:
+        async with serving(tmp_path, FailingBackend()) as server:
+            headers = key()
+            status, body = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=headers
+            )
+            assert status == 502
+            assert body["error"]["type"] == "backend"
+            assert "sensitive-backend-detail" not in str(body)
+            operation = await server._journal.operation("alice", headers["Idempotency-Key"])
+            assert operation is not None
+            assert "sensitive-backend-detail" not in str(operation.response)
+            replay_status, replay = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=headers
+            )
+            assert replay_status == status
+            assert replay == body
 
     asyncio.run(check())
 
@@ -563,6 +962,1062 @@ def test_session_creation_is_idempotent_per_owner(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
+def test_reconciled_unaccepted_key_is_tombstoned_per_owner(tmp_path: Path) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            operation = uuid.uuid4().hex
+            path = f"/v1/operations/{operation}/reconcile"
+            status, response = await call(server, "POST", path, policy_body(), token=BOB)
+            assert status == 200
+            assert response["released"] is True
+            status, created = await call(
+                server,
+                "POST",
+                "/v1/sessions",
+                policy_body(),
+                headers={"Idempotency-Key": operation},
+            )
+            assert status == 200
+            status, _ = await call(
+                server,
+                "POST",
+                "/v1/sessions",
+                policy_body(),
+                token=BOB,
+                headers={"Idempotency-Key": operation},
+            )
+            assert status == 409
+            assert (await call(server, "POST", path, policy_body(), token=BOB))[0] == 200
+            assert server.open_sessions == 1
+            assert (await call(server, "POST", path, policy_body()))[0] == 200
+            assert server.open_sessions == 0
+            assert backend.sessions[created["session"]].closed == 1
+
+    asyncio.run(check())
+
+
+def test_pending_idempotency_key_refuses_a_different_policy(tmp_path: Path) -> None:
+    class GatedBackend(ServedBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.gate = asyncio.Event()
+
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            self.started.set()
+            await self.gate.wait()
+            return await super().prepare(policy, sandbox_id)
+
+    async def check() -> None:
+        backend = GatedBackend()
+        async with serving(tmp_path, backend) as server:
+            operation = {"Idempotency-Key": uuid.uuid4().hex}
+            creating = asyncio.create_task(
+                call(server, "POST", "/v1/sessions", policy_body(), headers=operation)
+            )
+            await backend.started.wait()
+            try:
+                status, _ = await call(
+                    server,
+                    "POST",
+                    "/v1/sessions",
+                    policy_body(SandboxPolicy(max_concurrent_executions=2)),
+                    headers=operation,
+                )
+                assert status == 409
+            finally:
+                backend.gate.set()
+            assert (await creating)[0] == 200
+
+    asyncio.run(check())
+
+
+def test_failed_session_cleanup_retains_owner_and_can_be_retried(tmp_path: Path) -> None:
+    class FlakySession(ClosingSession):
+        fail = True
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            if self.fail:
+                raise SandboxBackendError("injected session cleanup failure")
+
+    class FlakyBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = FlakySession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = FlakyBackend()
+        async with serving(tmp_path, backend) as server:
+            status, created = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=key()
+            )
+            assert status == 200
+            sandbox_id = created["session"]
+            session = backend.sessions[sandbox_id]
+            assert isinstance(session, FlakySession)
+            path = f"/v1/sessions/{sandbox_id}"
+            try:
+                status, _ = await call(server, "DELETE", path)
+                assert status >= 500
+                assert sandbox_id in server.unreconciled
+                assert server.open_sessions == 1
+                assert (await call(server, "DELETE", path, token=BOB))[0] == 404
+            finally:
+                session.fail = False
+            assert (await call(server, "DELETE", path))[0] == 200
+            assert session.closed == 2
+            assert sandbox_id not in server.unreconciled
+            assert (await call(server, "DELETE", path))[0] == 200
+            assert (await call(server, "DELETE", path, token=BOB))[0] == 404
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("backend_failure", [False, True])
+def test_session_cleanup_retains_backend_and_journal_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend_failure: bool
+) -> None:
+    class FlakySession(ClosingSession):
+        fail = backend_failure
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            if self.fail:
+                raise SandboxBackendError("injected session cleanup failure")
+
+    class FlakyBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = FlakySession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = FlakyBackend()
+        async with serving(tmp_path, backend) as server:
+            status, created = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=key()
+            )
+            assert status == 200
+            sandbox_id = created["session"]
+            session = backend.sessions[sandbox_id]
+            assert isinstance(session, FlakySession)
+            path = f"/v1/sessions/{sandbox_id}"
+            set_session = server._journal.set_session
+            journal_fails = True
+
+            async def fail_journal(
+                sandbox_id: str, state: SessionState, reason: str | None = None
+            ) -> None:
+                if journal_fails and state == ("unreconciled" if backend_failure else "closed"):
+                    raise OSError("injected journal failure")
+                await set_session(sandbox_id, state, reason)
+
+            monkeypatch.setattr(server._journal, "set_session", fail_journal)
+            try:
+                assert (await call(server, "DELETE", path))[0] >= 500
+                assert sandbox_id in server.unreconciled
+                close_task = server._sessions[sandbox_id].closing
+                assert close_task is not None
+                error = close_task.exception()
+                assert error is not None
+                errors = exceptions(error)
+                assert any(isinstance(item, OSError) for item in errors)
+                if backend_failure:
+                    assert any(isinstance(item, SandboxBackendError) for item in errors)
+            finally:
+                journal_fails = False
+                session.fail = False
+            assert (await call(server, "DELETE", path))[0] == 200
+            assert session.closed == (2 if backend_failure else 1)
+            assert sandbox_id not in server.unreconciled
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_preparation_preserves_failure_when_journal_update_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    class FailedPreparation(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            if cancelled:
+                raise asyncio.CancelledError()
+            raise SandboxBackendError("injected preparation failure")
+
+    async def check() -> None:
+        backend = FailedPreparation()
+        async with serving(tmp_path, backend) as server:
+            sandbox_id = uuid.uuid4().hex
+            await server._journal.begin_operation("alice", "x" * 16, "d", sandbox_id)
+            original = server._journal.finish_operation
+            journal_fails = True
+
+            async def fail_journal(
+                owner: str, key: str, state: OperationState, response: _wire.JSON
+            ) -> None:
+                if journal_fails:
+                    raise OSError("injected journal failure")
+                await original(owner, key, state, response)
+
+            monkeypatch.setattr(server._journal, "finish_operation", fail_journal)
+            try:
+                with pytest.raises(BaseExceptionGroup) as caught:
+                    await server._prepare("alice", "x" * 16, sandbox_id, SandboxPolicy())
+                errors = exceptions(caught.value)
+                assert any(isinstance(item, OSError) for item in errors)
+                expected = asyncio.CancelledError if cancelled else SandboxBackendError
+                assert any(isinstance(item, expected) for item in errors)
+                assert sandbox_id in server.unreconciled
+            finally:
+                journal_fails = False
+            await server._reconcile_lost()
+            assert sandbox_id not in server.unreconciled
+
+    asyncio.run(check())
+
+
+def test_server_shutdown_is_bounded_shared_and_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class GatedSession(ClosingSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            self.started.set()
+            await self.release.wait()
+
+    class GatedBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = GatedSession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = GatedBackend()
+        server = RemoteServer(
+            backend,
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "shutdown.sqlite3",
+            termination=TerminationPolicy(cleanup_deadline=0.1),
+        )
+        await server.start()
+        _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+        session = backend.sessions[created["session"]]
+        assert isinstance(session, GatedSession)
+        journal_started = asyncio.Event()
+        journal_release = asyncio.Event()
+        set_session = server._journal.set_session
+
+        async def hold_journal(
+            sandbox_id: str, state: SessionState, detail: str | None = None
+        ) -> None:
+            if state == "closed":
+                journal_started.set()
+                await journal_release.wait()
+            await set_session(sandbox_id, state, detail)
+
+        monkeypatch.setattr(server._journal, "set_session", hold_journal)
+        first = asyncio.create_task(server.close())
+        second: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(session.started.wait(), 2)
+            second = asyncio.create_task(server.close())
+            results = await asyncio.wait_for(
+                asyncio.gather(
+                    asyncio.shield(first), asyncio.shield(second), return_exceptions=True
+                ),
+                1,
+            )
+            assert all(isinstance(result, TerminationVerificationError) for result in results)
+            assert session.closed == 1
+            assert server.open_sessions == 1
+            session.release.set()
+            await asyncio.wait_for(journal_started.wait(), 2)
+            session_close = server._sessions[created["session"]].closing
+            assert session_close is not None
+            with pytest.raises(TerminationVerificationError, match="cleanup is still running"):
+                await server.close()
+            assert server._sessions[created["session"]].closing is session_close
+            assert not session_close.done()
+            assert session.closed == 1
+            assert server.open_sessions == 1
+            journal_release.set()
+            await asyncio.wait_for(asyncio.shield(session_close), 5)
+        finally:
+            session.release.set()
+            journal_release.set()
+            await asyncio.gather(
+                first, *(() if second is None else (second,)), return_exceptions=True
+            )
+            remaining = server._sessions.get(created["session"])
+            if remaining is not None and remaining.closing is not None:
+                await asyncio.wait_for(asyncio.shield(remaining.closing), 5)
+            deadline = asyncio.get_running_loop().time() + 5
+            while True:
+                try:
+                    await server.close()
+                    break
+                except TerminationVerificationError:
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise
+                    await asyncio.sleep(0.01)
+        assert session.closed == 1
+        assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
+def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Path) -> None:
+    class GatedBackend(ServedBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.cancelled = False
+
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            self.started.set()
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                await self.release.wait()
+            return await super().prepare(policy, sandbox_id)
+
+    async def check() -> None:
+        backend = GatedBackend()
+        server = RemoteServer(
+            backend,
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "admission.sqlite3",
+            termination=TerminationPolicy(cleanup_deadline=0.1),
+        )
+        await server.start()
+        creating = asyncio.create_task(
+            call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+        )
+        await asyncio.wait_for(backend.started.wait(), 2)
+        closing = asyncio.create_task(server.close())
+        try:
+            with pytest.raises(TerminationVerificationError, match="preparation"):
+                await asyncio.wait_for(asyncio.shield(closing), 1)
+            assert not backend.cancelled
+            assert server.open_sessions == 1
+            backend.release.set()
+            assert (await creating)[0] == 409
+        finally:
+            backend.release.set()
+            await asyncio.gather(closing, creating, return_exceptions=True)
+            await server.close()
+        [session] = backend.sessions.values()
+        assert session.closed == 1
+        assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
+def test_remote_server_can_restart_after_verified_shutdown(tmp_path: Path) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "restart.sqlite3",
+        )
+        await server.start()
+        await server.close()
+        await server.start()
+        runner = server._runner
+        url = server.url
+        try:
+            assert (await call(server, "GET", "/v1/health"))[0] == 200
+            await server.close()
+            async with aiohttp.ClientSession() as client:
+                with pytest.raises(aiohttp.ClientConnectionError):
+                    await client.get(url + "/v1/health")
+        finally:
+            if runner is not None:
+                await runner.cleanup()
+            await server._journal.close()
+
+    asyncio.run(check())
+
+
+def test_server_start_preserves_failure_and_retryable_journal_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "startup-journal.sqlite3",
+        )
+        original_close = server._journal.close
+        cleanup_fails = True
+
+        async def fail_start(_: _wire.JSON) -> None:
+            raise OSError("startup failure")
+
+        async def close_journal() -> None:
+            if cleanup_fails:
+                raise OSError("journal cleanup failure")
+            await original_close()
+
+        monkeypatch.setattr(server._journal, "fail_interrupted_operations", fail_start)
+        monkeypatch.setattr(server._journal, "close", close_journal)
+        try:
+            with pytest.raises(BaseExceptionGroup) as caught:
+                await server.start()
+            errors = exceptions(caught.value)
+            assert any(str(error) == "startup failure" for error in errors)
+            assert any(str(error) == "journal cleanup failure" for error in errors)
+            with pytest.raises(SandboxStateError):
+                await server.start()
+            cleanup_fails = False
+            await server.close()
+            await server._journal.open()
+        finally:
+            cleanup_fails = False
+            await original_close()
+
+    asyncio.run(check())
+
+
+def test_server_close_waits_for_startup_and_prevents_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "startup-barrier.sqlite3",
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        close_entered = asyncio.Event()
+        original = server._journal.fail_interrupted_operations
+
+        async def gated_start(response: _wire.JSON) -> None:
+            entered.set()
+            await release.wait()
+            await original(response)
+
+        async def close() -> None:
+            close_entered.set()
+            await server.close()
+
+        monkeypatch.setattr(server._journal, "fail_interrupted_operations", gated_start)
+        starting = asyncio.create_task(server.start())
+        closing: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            closing = asyncio.create_task(close())
+            await asyncio.wait_for(close_entered.wait(), 2)
+            assert not closing.done()
+            with pytest.raises(SandboxStateError):
+                await server.start()
+            release.set()
+            with pytest.raises(SandboxStateError):
+                await starting
+            await closing
+            with pytest.raises(SandboxStateError):
+                _ = server.url
+            await server._journal.open()
+        finally:
+            release.set()
+            await asyncio.gather(
+                starting, *(() if closing is None else (closing,)), return_exceptions=True
+            )
+            await server.close()
+            await server._journal.close()
+
+    asyncio.run(check())
+
+
+def test_server_start_retains_failed_listener_setup_for_cleanup_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "startup-listener.sqlite3",
+        )
+        original_cleanup = server_module.web.AppRunner.cleanup
+        cleanup_fails = True
+
+        async def fail_setup(_: server_module.web.AppRunner) -> None:
+            raise OSError("listener setup failure")
+
+        async def cleanup(runner: server_module.web.AppRunner) -> None:
+            if cleanup_fails:
+                raise OSError("listener cleanup failure")
+            await original_cleanup(runner)
+
+        monkeypatch.setattr(server_module.web.AppRunner, "setup", fail_setup)
+        monkeypatch.setattr(server_module.web.AppRunner, "cleanup", cleanup)
+        try:
+            with pytest.raises(BaseExceptionGroup) as caught:
+                await server.start()
+            errors = exceptions(caught.value)
+            assert any(str(error) == "listener setup failure" for error in errors)
+            assert any(str(error) == "listener cleanup failure" for error in errors)
+            assert server._runner is not None
+            cleanup_fails = False
+            await server.close()
+            assert server._runner is None
+            await server._journal.open()
+        finally:
+            cleanup_fails = False
+            await server.close()
+            await server._journal.close()
+
+    asyncio.run(check())
+
+
+def test_server_startup_shutdown_timeout_retains_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "startup-timeout.sqlite3",
+            termination=TerminationPolicy(cleanup_deadline=0.1),
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        original = server._journal.fail_interrupted_operations
+
+        async def gated_start(response: _wire.JSON) -> None:
+            entered.set()
+            await release.wait()
+            await original(response)
+
+        monkeypatch.setattr(server._journal, "fail_interrupted_operations", gated_start)
+        starting = asyncio.create_task(server.start())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            with pytest.raises(TerminationVerificationError, match="startup"):
+                await server.close()
+            assert not starting.done()
+            with pytest.raises(SandboxStateError):
+                await server.start()
+            release.set()
+            with pytest.raises(SandboxStateError):
+                await starting
+            await server.close()
+            await server._journal.open()
+        finally:
+            release.set()
+            await asyncio.gather(starting, return_exceptions=True)
+            await server.close()
+            await server._journal.close()
+
+    asyncio.run(check())
+
+
+def test_cancelled_server_start_waits_for_owned_startup_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        server = RemoteServer(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=tmp_path / "startup-cancel.sqlite3",
+        )
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        release = asyncio.Event()
+
+        async def gated_start(_: _wire.JSON) -> None:
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                raise
+
+        monkeypatch.setattr(server._journal, "fail_interrupted_operations", gated_start)
+        starting = asyncio.create_task(server.start())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            starting.cancel()
+            await asyncio.wait_for(cancelled.wait(), 2)
+            assert not starting.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await starting
+            await server._journal.open()
+        finally:
+            release.set()
+            await asyncio.gather(starting, return_exceptions=True)
+            await server.close()
+            await server._journal.close()
+
+    asyncio.run(check())
+
+
+def test_remote_close_waits_for_upload_and_staging_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        receiving = asyncio.Event()
+        finish_upload = asyncio.Event()
+        cleaning = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+        original_receive = RemoteServer._receive_checkpoint
+
+        async def receive(self: RemoteServer, *args: Any, **kwargs: Any) -> None:
+            receiving.set()
+            await original_receive(self, *args, **kwargs)
+
+        async def make_stage(_: Path | None, *, owned_staging: set[Path] | None = None) -> Path:
+            return await artifact_module.stage(tmp_path, owned_staging=owned_staging)
+
+        async def remove_stage(path: Path) -> None:
+            cleaning.set()
+            await finish_cleanup.wait()
+            await artifact_module.unstage(path)
+
+        monkeypatch.setattr(RemoteServer, "_receive_checkpoint", receive)
+        monkeypatch.setattr(server_module, "stage", make_stage)
+        monkeypatch.setattr(server_module, "unstage", remove_stage)
+        payload = b"checkpoint:owned"
+
+        async def chunks() -> AsyncGenerator[bytes]:
+            yield payload[:4]
+            await finish_upload.wait()
+            yield payload[4:]
+
+        async with serving(tmp_path) as server, aiohttp.ClientSession() as http:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            execution_id = uuid.uuid4().hex
+
+            async def upload() -> int:
+                async with http.post(
+                    server.url + f"/v1/sessions/{session_id}/restores/{execution_id}",
+                    data=chunks(),
+                    headers={
+                        "Authorization": f"Bearer {ALICE}",
+                        "Content-Length": str(len(payload)),
+                        _wire.DIGEST_HEADER: hashlib.sha256(payload).hexdigest(),
+                    },
+                ) as response:
+                    await response.read()
+                    return response.status
+
+            uploading = asyncio.create_task(upload())
+            await asyncio.wait_for(receiving.wait(), 2)
+            deleting = asyncio.create_task(call(server, "DELETE", f"/v1/sessions/{session_id}"))
+            try:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(deleting), 0.1)
+                finish_upload.set()
+                await asyncio.wait_for(cleaning.wait(), 2)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(deleting), 0.1)
+                finish_cleanup.set()
+                assert (await deleting)[0] == 200
+                assert await uploading == 409
+            finally:
+                finish_upload.set()
+                finish_cleanup.set()
+                await asyncio.gather(deleting, uploading, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_remote_close_waits_for_checkpoint_and_staging_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class GatedSession(ClosingSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started_checkpoint = asyncio.Event()
+            self.finish_checkpoint = asyncio.Event()
+
+        @override
+        async def checkpoint(
+            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+        ) -> None:
+            self.started_checkpoint.set()
+            await self.finish_checkpoint.wait()
+            await asyncio.to_thread(destination.write_bytes, b"checkpoint")
+
+    class GatedBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = GatedSession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = GatedBackend()
+        cleaning = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+
+        async def make_stage(_: Path | None, *, owned_staging: set[Path] | None = None) -> Path:
+            return await artifact_module.stage(tmp_path, owned_staging=owned_staging)
+
+        async def remove_stage(path: Path) -> None:
+            cleaning.set()
+            await finish_cleanup.wait()
+            await artifact_module.unstage(path)
+
+        monkeypatch.setattr(server_module, "stage", make_stage)
+        monkeypatch.setattr(server_module, "unstage", remove_stage)
+        async with serving(tmp_path, backend) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            execution_id = uuid.uuid4().hex
+            base = f"/v1/sessions/{session_id}/executions"
+            status, _ = await call(
+                server,
+                "POST",
+                base,
+                {
+                    "execution": execution_id,
+                    "request": _wire.encode_request(request("import time; time.sleep(30)")),
+                },
+            )
+            assert status == 200
+            assert (await call(server, "POST", f"{base}/{execution_id}/start", {}))[0] == 200
+            session = backend.sessions[session_id]
+            assert isinstance(session, GatedSession)
+
+            async def checkpoint() -> int:
+                async with (
+                    aiohttp.ClientSession() as http,
+                    http.post(
+                        server.url + f"{base}/{execution_id}/checkpoint",
+                        json={"leave_running": True},
+                        headers={"Authorization": f"Bearer {ALICE}"},
+                    ) as response,
+                ):
+                    await response.read()
+                    return response.status
+
+            transfer = asyncio.create_task(checkpoint())
+            await asyncio.wait_for(session.started_checkpoint.wait(), 2)
+            deleting = asyncio.create_task(call(server, "DELETE", f"/v1/sessions/{session_id}"))
+            try:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(deleting), 0.1)
+                session.finish_checkpoint.set()
+                await asyncio.wait_for(cleaning.wait(), 2)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(deleting), 0.1)
+                finish_cleanup.set()
+                assert await transfer == 200
+                assert (await deleting)[0] == 200
+            finally:
+                session.finish_checkpoint.set()
+                finish_cleanup.set()
+                await asyncio.gather(deleting, transfer, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_remote_checkpoint_cleanup_failure_is_not_a_complete_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class CheckpointSession(ClosingSession):
+        @override
+        async def checkpoint(
+            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+        ) -> None:
+            await asyncio.to_thread(destination.write_bytes, b"checkpoint")
+
+    class CheckpointBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = CheckpointSession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = CheckpointBackend()
+        failing = True
+
+        async def make_stage(_: Path | None, *, owned_staging: set[Path] | None = None) -> Path:
+            return await artifact_module.stage(tmp_path, owned_staging=owned_staging)
+
+        async def unstage(path: Path) -> None:
+            if failing:
+                raise OSError("injected checkpoint staging cleanup failure")
+            await artifact_module.unstage(path)
+
+        monkeypatch.setattr(server_module, "stage", make_stage)
+        monkeypatch.setattr(server_module, "unstage", unstage)
+        async with serving(tmp_path, backend) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            execution_id = uuid.uuid4().hex
+            base = f"/v1/sessions/{session_id}/executions"
+            status, _ = await call(
+                server,
+                "POST",
+                base,
+                {
+                    "execution": execution_id,
+                    "request": _wire.encode_request(request("import time; time.sleep(30)")),
+                },
+            )
+            assert status == 200
+            assert (await call(server, "POST", f"{base}/{execution_id}/start", {}))[0] == 200
+            try:
+                async with (
+                    aiohttp.ClientSession() as http,
+                    http.post(
+                        server.url + f"{base}/{execution_id}/checkpoint",
+                        json={"leave_running": True},
+                        headers={"Authorization": f"Bearer {ALICE}"},
+                    ) as response,
+                ):
+                    with pytest.raises(aiohttp.ClientPayloadError):
+                        await response.read()
+                assert (await call(server, "DELETE", f"/v1/sessions/{session_id}"))[0] >= 500
+                assert backend.sessions[session_id].closed == 0
+            finally:
+                failing = False
+            assert (await call(server, "DELETE", f"/v1/sessions/{session_id}"))[0] == 200
+            assert backend.sessions[session_id].closed == 1
+            assert not await asyncio.to_thread(lambda: tuple(tmp_path.glob("isolattice-*")))
+
+    asyncio.run(check())
+
+
+def test_remote_client_retries_transient_session_release(tmp_path: Path) -> None:
+    class FlakySession(ClosingSession):
+        fail = True
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            if self.fail:
+                raise SandboxBackendError("injected session cleanup failure")
+
+    class FlakyBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = FlakySession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = FlakyBackend()
+        async with serving(tmp_path, backend) as server:
+            sandbox = Sandbox(backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]))
+            instance = await sandbox.create(policy=SandboxPolicy(termination=QUICK))
+            [session] = backend.sessions.values()
+            assert isinstance(session, FlakySession)
+            try:
+                with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
+                    await instance.close()
+                assert session.closed == 1
+            finally:
+                session.fail = False
+            await instance.close()
+            await sandbox.close()
+            assert session.closed == 2
+            assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
+def test_unknown_remote_acceptance_can_be_reconciled_without_replaying_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _Api.retry
+    dropped = False
+
+    async def drop_response(self: _Api, *args: Any, **kwargs: Any) -> Any:
+        nonlocal dropped
+        response = await original(self, *args, **kwargs)
+        if args[:2] == ("POST", "/v1/sessions") and not dropped:
+            dropped = True
+            raise _TransportError("injected lost acceptance response")
+        return response
+
+    monkeypatch.setattr(_Api, "retry", drop_response)
+
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            controller = QuotaResourceController(max_instances=1)
+            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            sandbox = Sandbox(backend=remote, resource_controller=controller)
+            with pytest.raises(TerminationVerificationError, match="acceptance"):
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK))
+            assert server.open_sessions == 1
+            assert controller.usage("default")[0] == 1
+            await sandbox.close()
+            assert server.open_sessions == 0
+            assert controller.usage("default")[0] == 0
+            [session] = backend.sessions.values()
+            assert session.closed == 1
+            assert len(backend.sessions) == 1
+
+    asyncio.run(check())
+
+
+def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_path: Path) -> None:
+    class FlakySession(ClosingSession):
+        fail = True
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            if self.fail:
+                raise SandboxBackendError("injected cleanup failure")
+
+    class FailedPreparation(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = FlakySession()
+            self.sessions[sandbox_id] = session
+            try:
+                await session.close()
+            except SandboxBackendError as cleanup:
+                raise ExceptionGroup(
+                    "preparation and cleanup failed",
+                    [
+                        RuntimeError("injected allocation failure"),
+                        BackendPreparationError(session, cleanup),
+                    ],
+                ) from None
+            raise AssertionError("initial cleanup should fail")
+
+    async def check() -> None:
+        backend = FailedPreparation()
+        async with serving(tmp_path, backend) as server:
+            controller = QuotaResourceController(max_instances=1)
+            sandbox = Sandbox(
+                backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]),
+                resource_controller=controller,
+            )
+            with pytest.raises(TerminationVerificationError, match="acceptance"):
+                await sandbox.create(policy=SandboxPolicy(termination=QUICK))
+            [session_id] = backend.sessions
+            session = backend.sessions[session_id]
+            assert isinstance(session, FlakySession)
+            assert session_id in server.unreconciled
+            assert controller.usage("default")[0] == 1
+            session.fail = False
+            await sandbox.close()
+            assert session.closed == 2
+            assert server.open_sessions == 0
+            assert controller.usage("default")[0] == 0
+
+    asyncio.run(check())
+
+
+def test_remote_execution_retries_unverified_termination(tmp_path: Path) -> None:
+    class FlakySession(ClosingSession):
+        @override
+        async def terminate(
+            self,
+            boundary: Boundary,
+            policy: TerminationPolicy,
+            force_requested: asyncio.Event,
+        ) -> TerminationReport:
+            if self.terminations == 0:
+                self.terminations += 1
+                return TerminationReport(boundary.boundary_id, 1, 1, "unknown", False)
+            return await super().terminate(boundary, policy, force_requested)
+
+    class FlakyBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = FlakySession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        backend = FlakyBackend()
+        async with serving(tmp_path, backend) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            execution_id = uuid.uuid4().hex
+            base = f"/v1/sessions/{session_id}/executions"
+            status, _ = await call(
+                server,
+                "POST",
+                base,
+                {"execution": execution_id, "request": _wire.encode_request(request("pass"))},
+            )
+            assert status == 200
+            path = f"{base}/{execution_id}/terminate"
+            body = {"policy": _wire.encode_termination_policy(QUICK)}
+            status, failure = await call(server, "POST", path, body)
+            assert status >= 500
+            assert failure["error"]["type"] == "verification"
+            status, result = await call(server, "POST", path, body)
+            assert status == 200
+            report = _wire.decode_report(result)
+            assert report.boundary_id == f"{session_id}/{execution_id}"
+            assert report.state == "terminated"
+            assert report.resources_released
+            assert backend.sessions[session_id].terminations == 2
+            assert (await call(server, "DELETE", f"/v1/sessions/{session_id}"))[0] == 200
+
+    asyncio.run(check())
+
+
+def test_remote_unknown_boundary_allocation_never_reports_release(tmp_path: Path) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            session_id = created["session"]
+            backend.sessions[session_id].fail_creation_unknown = True
+            execution_id = uuid.uuid4().hex
+            base = f"/v1/sessions/{session_id}/executions"
+            status, _ = await call(
+                server,
+                "POST",
+                base,
+                {"execution": execution_id, "request": _wire.encode_request(request("pass"))},
+            )
+            assert status >= 500
+            try:
+                status, result = await call(
+                    server,
+                    "POST",
+                    f"{base}/{execution_id}/terminate",
+                    {"policy": _wire.encode_termination_policy(QUICK)},
+                )
+                assert status >= 500
+                assert result["error"]["type"] == "verification"
+                assert (await call(server, "DELETE", f"/v1/sessions/{session_id}"))[0] >= 500
+                assert server.open_sessions == 1
+            finally:
+                # This fake allocated no resource; retire its simulated unknown outcome.
+                execution = server._sessions[session_id].executions[execution_id]
+                execution.created = None
+            assert (await call(server, "DELETE", f"/v1/sessions/{session_id}"))[0] == 200
+
+    asyncio.run(check())
+
+
 def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) -> None:
     async def check() -> None:
         busy, spare = ServedBackend(), ServedBackend()
@@ -585,11 +2040,14 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
                 result = await instance.run(request("print('placed')"))
                 assert result.stdout.strip() == b"placed"
             assert len(spare.sessions) == 1
-            with pytest.raises(SandboxCapabilityError, match="network-less"):
+            with pytest.raises(
+                SandboxCapabilityError, match="remote capability requirements were not satisfied"
+            ) as denied:
                 async with Sandbox(
                     backend=RemoteBackend([RemoteEndpoint(strict.url, ALICE)])
                 ) as sandbox:
                     await sandbox.create(policy=SandboxPolicy(network=NetworkAccess.ENABLED))
+            assert "network-less" not in str(denied.value)
             with pytest.raises(SandboxCapabilityError, match="snapshots"):
                 await RemoteBackend([RemoteEndpoint(strict.url, ALICE)]).prepare(
                     SandboxPolicy(workspace=True, required_capabilities=(Capability.SNAPSHOTS,)),
@@ -665,11 +2123,13 @@ def test_restart_reconciles_sessions_a_previous_server_left_open(tmp_path: Path)
         await journal.close()
 
         class Partial(ServedBackend):
+            fail = True
+
             @override
             async def reconcile(
                 self, sandbox_id: str, policy: TerminationPolicy
             ) -> tuple[TerminationReport, ...]:
-                if sandbox_id == failing:
+                if sandbox_id == failing and self.fail:
                     self.reconciled.append(sandbox_id)
                     raise SandboxCapabilityError("cannot find it")
                 return await super().reconcile(sandbox_id, policy)
@@ -678,7 +2138,8 @@ def test_restart_reconciles_sessions_a_previous_server_left_open(tmp_path: Path)
         server = RemoteServer(
             backend, TokenAuthenticator({ALICE: "alice"}), journal=journal_path, termination=QUICK
         )
-        async with server:
+        await server.start()
+        try:
             assert sorted(backend.reconciled) == sorted([lost, failing])
             assert set(server.unreconciled) == {failing}
             _, health = await call(server, "GET", "/v1/health")
@@ -689,13 +2150,66 @@ def test_restart_reconciles_sessions_a_previous_server_left_open(tmp_path: Path)
             )
             assert (status, body["error"]["type"]) == (503, "backend")
             assert backend.sessions == {}
+            with pytest.raises(TerminationVerificationError, match="remain unreconciled"):
+                await server.close()
+            remaining = {
+                record.sandbox_id for record in await server._journal.unfinished_sessions()
+            }
+            assert remaining == {failing}
+        finally:
+            backend.fail = False
+            await server.close()
         journal = Journal(journal_path)
         await journal.open()
         try:
             remaining = {record.sandbox_id for record in await journal.unfinished_sessions()}
-            assert remaining == {failing}
+            assert remaining == set()
         finally:
             await journal.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("backend_failure", [False, True])
+def test_reconciliation_retains_journal_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend_failure: bool
+) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend) as server:
+            sandbox_id = uuid.uuid4().hex
+            await server._journal.begin_operation("alice", "x" * 16, "d", sandbox_id)
+            await server._journal.set_session(sandbox_id, "open")
+            if backend_failure:
+                backend.reconcile_error = SandboxBackendError("sensitive reconciliation detail")
+            set_session = server._journal.set_session
+            journal_fails = True
+
+            async def fail_journal(
+                sandbox_id: str, state: SessionState, reason: str | None = None
+            ) -> None:
+                if journal_fails and state == ("unreconciled" if backend_failure else "closed"):
+                    raise OSError("injected journal failure")
+                await set_session(sandbox_id, state, reason)
+
+            monkeypatch.setattr(server._journal, "set_session", fail_journal)
+            try:
+                with pytest.raises((OSError, ExceptionGroup)) as caught:
+                    await server._reconcile_lost()
+                errors = exceptions(caught.value)
+                assert any(isinstance(item, OSError) for item in errors)
+                if backend_failure:
+                    assert any(isinstance(item, SandboxBackendError) for item in errors)
+                assert sandbox_id in server.unreconciled
+                assert "sensitive reconciliation detail" not in server.unreconciled[sandbox_id]
+            finally:
+                journal_fails = False
+                backend.reconcile_error = None
+            await server._reconcile_lost()
+            assert sandbox_id not in server.unreconciled
+            record = await server._journal.session(sandbox_id)
+            assert record is not None
+            assert record.state == "closed"
 
     asyncio.run(check())
 
@@ -1055,8 +2569,11 @@ def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path)
                 ) as sandbox,
                 await sandbox.create(policy=SandboxPolicy(termination=QUICK)) as instance,
             ):
-                with pytest.raises(SandboxArtifactError, match="incompatible engine"):
+                with pytest.raises(
+                    SandboxArtifactError, match="remote artifact operation failed"
+                ) as denied:
                     await instance.restore("old")
+                assert "incompatible engine" not in str(denied.value)
                 [destination] = second.migrating.values()
                 assert destination.restored == []
 
@@ -1194,14 +2711,26 @@ def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> Non
             assert not report.resources_released
             # Late cleanup is bounded by the cleanup deadline; waiting makes close() deterministic.
             await eventually(lambda: not instance.pending_late_cleanups)
-            with pytest.raises(BaseExceptionGroup) as stopped:
-                await instance.close()
-            assert stopped.group_contains(TerminationVerificationError, match="unknown")
-            # The session stays on the server for the operator to reconcile.
-            assert stopped.group_contains(SandboxBackendError, match="could not be reached")
-            with pytest.raises(BaseExceptionGroup):
-                await sandbox.close()
-            [session] = backend.sessions.values()
-            assert session.terminations == 1
+            remote_session = instance._session
+            assert isinstance(remote_session, _RemoteSession)
+            try:
+                with pytest.raises(BaseExceptionGroup) as stopped:
+                    await instance.close()
+                assert stopped.group_contains(TerminationVerificationError, match="unknown")
+                assert any(
+                    "could not be reached" in str(error.__cause__)
+                    for error in exceptions(stopped.value)
+                )
+                assert not instance._session_closed
+                with pytest.raises(BaseExceptionGroup):
+                    await sandbox.close()
+                [session] = backend.sessions.values()
+                assert session.terminations == 1
+            finally:
+                # The test deliberately destroys the server, so no recovery can follow.
+                await asyncio.gather(*instance._recovery_tasks.values(), return_exceptions=True)
+                remote_session._heartbeat.cancel()
+                await asyncio.gather(remote_session._heartbeat, return_exceptions=True)
+                await remote_session._api.close()
 
     asyncio.run(check())

@@ -122,6 +122,6 @@ or `try`/`finally`; temporary journals, configuration and audit files are delete
 - Hostile tenants may need VM or microVM boundaries; shared-kernel backends give no
   protection against kernel compromise.
 
-See [deployment](https://isolattice.readthedocs.io/en/latest/operations/deployment/),
-[remote execution](https://isolattice.readthedocs.io/en/latest/backends/remote/) and
-[security best practices](https://isolattice.readthedocs.io/en/latest/security/best-practices/).
+See [deployment](../../docs/operations/deployment.md),
+[remote execution](../../docs/backends/remote.md) and
+[security best practices](../../docs/security/best-practices.md).

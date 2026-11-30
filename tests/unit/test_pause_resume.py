@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from isolattice.termination import TerminationDriver
+    from isolattice.termination import TerminationDriver, TerminationProgress
 
 _SANDBOX = "s" * 32
 _EXECUTION = "e" * 32
@@ -294,11 +294,18 @@ def test_engine_pause_evidence_follows_cgroup_version_and_rootlessness() -> None
 class RecordingTermination:
     def __init__(self, fake: Engine) -> None:
         self.fake = fake
+        self.progress: TerminationProgress | None = None
 
     async def __call__(
-        self, driver: TerminationDriver, policy: TerminationPolicy, force: asyncio.Event
+        self,
+        driver: TerminationDriver,
+        policy: TerminationPolicy,
+        force: asyncio.Event,
+        *,
+        progress: TerminationProgress | None = None,
     ) -> TerminationReport:
         self.fake.calls.append("terminate")
+        self.progress = progress
         return TerminationReport(driver.boundary_id, 1, 1, "terminated", True)
 
 
@@ -312,13 +319,16 @@ def test_termination_resumes_a_paused_container_first(
 ) -> None:
     fake = Engine("running", "paused", failing=("unpause",) if resume_fails else ())
     session = make(monkeypatch, fake)
-    monkeypatch.setattr(module, "terminate_boundary", RecordingTermination(fake))
-    asyncio.run(session.pause_boundary(_boundary()))
+    recorder = RecordingTermination(fake)
+    boundary = _boundary()
+    monkeypatch.setattr(module, "terminate_boundary", recorder)
+    asyncio.run(session.pause_boundary(boundary))
     fake.calls.clear()
-    report = asyncio.run(session.terminate(_boundary(), TerminationPolicy(), asyncio.Event()))
+    report = asyncio.run(session.terminate(boundary, TerminationPolicy(), asyncio.Event()))
     assert fake.calls[0] == "unpause"
     assert fake.calls[-1] == "terminate"
     assert not session._paused
+    assert recorder.progress is boundary.termination_progress
     assert any("could not be resumed" in note for note in report.notes) is resume_fails
 
 
@@ -393,17 +403,25 @@ def test_linux_termination_thaws_a_frozen_leaf_first(
     leaf = _leaf(tmp_path, monkeypatch)
     session = _linux_session(leaf)
     order: list[str] = []
+    progress_seen: list[TerminationProgress | None] = []
 
     async def terminate(
-        driver: TerminationDriver, policy: TerminationPolicy, force: asyncio.Event
+        driver: TerminationDriver,
+        policy: TerminationPolicy,
+        force: asyncio.Event,
+        *,
+        progress: TerminationProgress | None = None,
     ) -> TerminationReport:
         order.append("frozen" if linux._frozen(leaf) else "thawed")
+        progress_seen.append(progress)
         return TerminationReport(driver.boundary_id, 1, 1, "terminated", True)
 
+    boundary = _boundary()
     monkeypatch.setattr(linux, "terminate_boundary", terminate)
-    asyncio.run(session.pause_boundary(_boundary()))
-    asyncio.run(session.terminate(_boundary(), TerminationPolicy(), asyncio.Event()))
+    asyncio.run(session.pause_boundary(boundary))
+    asyncio.run(session.terminate(boundary, TerminationPolicy(), asyncio.Event()))
     assert order == ["thawed"]
+    assert progress_seen == [boundary.termination_progress]
     assert not session._paused
 
 

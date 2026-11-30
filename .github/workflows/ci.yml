@@ -115,7 +115,7 @@ jobs:
         run: |
           uv venv --no-project "$RUNNER_TEMP/wheel"
           uv pip install --python "$RUNNER_TEMP/wheel" dist/*.whl
-          "$RUNNER_TEMP/wheel/bin/python" -c "import importlib.util; import isolattice; assert importlib.util.find_spec('aiobotocore') is None; assert isolattice.Sandbox"
+          "$RUNNER_TEMP/wheel/bin/python" -c "import importlib.util, sys; from importlib.metadata import version; import isolattice; assert importlib.util.find_spec('aiobotocore') is None; assert isolattice.Sandbox; assert isolattice.__version__ == version('isolattice') == sys.argv[1]" "$(uv version --short)"
           "$RUNNER_TEMP/wheel/bin/python" isolattice-skills/skills/isolattice/scripts/verify_setup.py
           ISOLATTICE_SQLITE_DATABASE="$RUNNER_TEMP/check-store.sqlite3" \
             "$RUNNER_TEMP/wheel/bin/python" isolattice-skills/skills/isolattice-extend/scripts/check_store.py \
@@ -262,6 +262,11 @@ jobs:
           cat > "$GITHUB_WORKSPACE/.bsd-test.sh" <<EOF
           set -eux
           $PACKAGES
+          if [ '${{ matrix.action }}' = freebsd ]; then
+            pkg info python312
+            ldd /usr/local/lib/python3.12/lib-dynload/pyexpat*.so
+            $PYTHON -c 'import pyexpat; print("Expat", pyexpat.EXPAT_VERSION)'
+          fi
           $PYTHON -m venv --system-site-packages --without-pip /tmp/venv
           /tmp/venv/bin/python -m pip install --upgrade pip
           /tmp/venv/bin/python -c 'import sqlite3, tomllib; p = tomllib.load(open("pyproject.toml", "rb")); print("\n".join([r for r in p["dependency-groups"]["test"] if not r.startswith(("hypothesis", "ipykernel", "nbclient", "nbformat"))] + p["project"]["optional-dependencies"]["s3"]))' > /tmp/requirements.txt
@@ -272,7 +277,7 @@ jobs:
           HYPOTHESIS_PROFILE=ci /tmp/venv/bin/python -m pytest -p no:cacheprovider \${WARNING_FILTER:+-W "\$WARNING_FILTER"}
           EOF
       - if: matrix.action == 'freebsd'
-        uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           usesh: true
           run: sh .bsd-test.sh

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
 
@@ -17,7 +17,17 @@ from .contracts import ExtensionPoint
 from .errors import SandboxBackendError, TerminationVerificationError
 from .models import TerminationPolicy, TerminationReport
 
-__all__ = ["BoundaryState", "Observation", "TerminationDriver", "terminate_boundary"]
+__all__ = [
+    "BoundaryState",
+    "Observation",
+    "TerminationDriver",
+    "TerminationProgress",
+    "terminate_boundary",
+]
+
+_MAX_DIAGNOSTIC_ENTRIES = 64
+_MAX_DIAGNOSTIC_LENGTH = 4096
+_TRUNCATED_NOTE = "...[truncated]"
 
 
 class BoundaryState(StrEnum):
@@ -37,12 +47,40 @@ class Observation:
     Attributes:
         state: The observed state; ``UNKNOWN`` never counts as terminated.
         exit_code: The workload exit code, when the backend reports it.
-        detail: A note recorded in the termination report.
+        detail: A report note. Backends must exclude secrets and workload data.
     """
 
     state: BoundaryState
     exit_code: int | None = None
     detail: str = ""
+
+
+@dataclass(slots=True)
+class TerminationProgress:
+    """Retain acknowledged release operations for one immutable boundary identity.
+
+    The trusted backend must keep this object with the boundary across retries.
+    An acknowledgement is not itself proof of release; a subsequent existence
+    check is still required.
+    """
+
+    boundary_id: str
+    removal_acknowledged: bool = field(default=False, init=False)
+    stop_released: bool = field(default=False, init=False)
+
+
+def _require_terminated(report: object, boundary_id: str) -> TerminationReport:
+    if not isinstance(report, TerminationReport):
+        raise SandboxBackendError("execution completed without a verified termination report")
+    if (
+        report.boundary_id != boundary_id
+        or report.state != "terminated"
+        or report.resources_released is not True
+    ):
+        raise TerminationVerificationError(
+            "backend did not verify termination and release of the owned boundary", report
+        )
+    return report
 
 
 class TerminationDriver(ExtensionPoint):
@@ -84,6 +122,8 @@ async def terminate_boundary(
     driver: TerminationDriver,
     policy: TerminationPolicy,
     force_requested: asyncio.Event,
+    *,
+    progress: TerminationProgress | None = None,
 ) -> TerminationReport:
     """Stop, observe twice, and release one immutable backend boundary.
 
@@ -91,6 +131,7 @@ async def terminate_boundary(
         driver: Control of the boundary.
         policy: Graceful, forced and total deadlines and retry budget.
         force_requested: Set to skip or cut short the graceful phase.
+        progress: A trusted, identity-bound record retained across cleanup retries.
 
     Returns:
         A report of a verified-empty, released boundary.
@@ -99,23 +140,43 @@ async def terminate_boundary(
         TerminationVerificationError: Emptiness or release could not be verified
             within the policy; the report records ``non_empty`` or ``unknown``.
     """
+    if progress is None:
+        progress = TerminationProgress(driver.boundary_id)
+    elif progress.boundary_id != driver.boundary_id:
+        raise ValueError("termination progress belongs to a different boundary")
     attempts = 0
     observations = 0
     last = [BoundaryState.UNKNOWN]
     notes: list[str] = []
-    removal_acknowledged = False
-    stop_released = False
+    failures: list[SandboxBackendError] = []
+    omitted_notes = [0]
+
+    def note(message: str) -> None:
+        if len(notes) < _MAX_DIAGNOSTIC_ENTRIES - 1:
+            if len(message) > _MAX_DIAGNOSTIC_LENGTH:
+                message = message[: _MAX_DIAGNOSTIC_LENGTH - len(_TRUNCATED_NOTE)] + _TRUNCATED_NOTE
+            notes.append(message)
+        else:
+            omitted_notes[0] += 1
+
+    def record_failure(action: str, error: SandboxBackendError) -> None:
+        if len(failures) < _MAX_DIAGNOSTIC_ENTRIES:
+            failures.append(error)
+        note(f"backend {action} failed ({type(error).__name__})")
 
     def report(
         state: Literal["terminated", "non_empty", "unknown"], released: bool = False
     ) -> TerminationReport:
+        recorded = list(notes)
+        if omitted_notes[0]:
+            recorded.append(f"{omitted_notes[0]} additional termination notes omitted")
         return TerminationReport(
             boundary_id=driver.boundary_id,
             attempts=attempts,
             observations=observations,
             state=state,
             resources_released=released,
-            notes=tuple(notes),
+            notes=tuple(recorded),
         )
 
     async def observe() -> Observation:
@@ -124,20 +185,20 @@ async def terminate_boundary(
         try:
             result = await driver.observe()
         except SandboxBackendError as error:
-            result = Observation(BoundaryState.UNKNOWN, detail=str(error))
+            record_failure("observation", error)
+            result = Observation(BoundaryState.UNKNOWN)
         last[0] = result.state
         if result.detail:
-            notes.append(result.detail)
+            note(result.detail)
         return result
 
     async def send_signal(*, force: bool) -> None:
-        nonlocal stop_released
         try:
             await driver.signal(force=force)
         except SandboxBackendError as error:
-            notes.append(str(error))
+            record_failure("signal", error)
             return
-        stop_released |= driver.signal_releases
+        progress.stop_released |= driver.signal_releases
 
     async def wait_for_exit(seconds: float, *, interruptible: bool) -> Observation:
         end = asyncio.get_running_loop().time() + seconds
@@ -155,23 +216,26 @@ async def terminate_boundary(
             current = await observe()
         return current
 
-    async def release() -> bool:
-        nonlocal removal_acknowledged
-        if not removal_acknowledged:
+    async def release(*, boundary_present: bool = False) -> bool:
+        if not progress.removal_acknowledged or boundary_present:
             try:
                 await driver.remove()
             except SandboxBackendError as error:
-                notes.append(str(error))
+                record_failure("removal", error)
                 return False
-            removal_acknowledged = True
+            progress.removal_acknowledged = True
         try:
             present = await driver.exists()
         except SandboxBackendError as error:
-            notes.append(str(error))
+            record_failure("existence check", error)
+            last[0] = BoundaryState.UNKNOWN
+            return False
+        if type(present) is not bool:
+            note("backend returned an invalid boundary existence result")
             last[0] = BoundaryState.UNKNOWN
             return False
         if present:
-            notes.append("boundary still exists after the backend acknowledged removal")
+            note("boundary still exists after the backend acknowledged removal")
             last[0] = BoundaryState.UNKNOWN
             return False
         return True
@@ -182,13 +246,13 @@ async def terminate_boundary(
                 attempts = attempt
                 current = await observe()
                 if current.state is BoundaryState.ABSENT and (
-                    removal_acknowledged or stop_released
+                    progress.removal_acknowledged or progress.stop_released
                 ):
                     if await release():
                         return report("terminated", True)
                 elif current.state is BoundaryState.CREATED and driver.start_requested:
                     # A non-forced removal atomically prevents a delayed start by immutable ID.
-                    if await release():
+                    if await release(boundary_present=True):
                         return report("terminated", True)
                 else:
                     if current.state is BoundaryState.RUNNING:
@@ -200,25 +264,39 @@ async def terminate_boundary(
                         if current.state is BoundaryState.RUNNING:
                             await send_signal(force=True)
                             current = await wait_for_exit(policy.force_timeout, interruptible=False)
-                    if current.state is BoundaryState.ABSENT and stop_released and await release():
+                    if (
+                        current.state is BoundaryState.ABSENT
+                        and progress.stop_released
+                        and await release()
+                    ):
                         return report("terminated", True)
                     if current.state in (BoundaryState.CREATED, BoundaryState.EXITED):
                         await asyncio.sleep(policy.verification_interval)
                         again = await observe()
-                        if again.state is current.state and await release():
+                        if again.state is current.state and await release(boundary_present=True):
                             return report("terminated", True)
                 if attempt < policy.attempts:
                     await asyncio.sleep(policy.retry_delay)
     except TimeoutError as error:
+        causes: list[Exception] = [*failures, error]
+        cause = causes[0] if len(causes) == 1 else ExceptionGroup("termination failures", causes)
         raise TerminationVerificationError(
             "termination exceeded its total deadline; boundary state is unknown",
             report("unknown"),
-        ) from error
+        ) from cause
 
     state: Literal["non_empty", "unknown"] = (
         "non_empty" if last[0] is BoundaryState.RUNNING else "unknown"
     )
-    raise TerminationVerificationError(
+    failure = TerminationVerificationError(
         "termination could not verify an empty boundary and resource release",
         report(state),
     )
+    if failures:
+        cause = (
+            failures[0]
+            if len(failures) == 1
+            else ExceptionGroup("termination backend failures", failures)
+        )
+        raise failure from cause
+    raise failure

@@ -1561,6 +1561,30 @@ def workspace_session(api: ClaimAPI, storage_class: str | None = None) -> Any:
     return current
 
 
+def test_instance_cleanup_retries_after_a_transient_claim_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        current = limited_session()
+        current._claim, current._claim_owner = CLAIM, SANDBOX
+        attempts = 0
+
+        async def release_claim(name: str, owner: str) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise SandboxBackendError("API unavailable")
+
+        monkeypatch.setattr(current, "_release_claim", release_claim)
+        with pytest.raises(TerminationVerificationError, match="could not be verified"):
+            await current.close()
+        await current.close()
+        await current.close()
+        assert attempts == 2
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("storage_class", [None, "fast-ssd"])
 def test_workspace_claim_is_requested_verified_and_released_by_uid(
     storage_class: str | None, monkeypatch: pytest.MonkeyPatch

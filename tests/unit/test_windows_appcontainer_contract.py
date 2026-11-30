@@ -12,12 +12,13 @@ from hypothesis import strategies as st
 from isolattice import (
     Capability,
     CapabilityState,
+    SandboxBackendError,
     SandboxCapabilityError,
     SandboxExecutionError,
     SandboxPolicy,
     WindowsAppContainerBackend,
 )
-from isolattice.backends.windows import _JobLimits, _windows_path
+from isolattice.backends.windows import _JobHandle, _JobLimits, _windows_path
 from isolattice.backends.windows_appcontainer import _AppContainerSession, _report
 
 
@@ -32,6 +33,55 @@ def session(workspace: Path | None = None) -> _AppContainerSession:
     )
     created._workspace = workspace
     return created
+
+
+def test_failed_instance_job_release_keeps_its_handle_for_retry() -> None:
+    class FlakyJob(_JobHandle):
+        def __init__(self) -> None:
+            self.released = False
+            self.attempts = 0
+
+        @property
+        def closed(self) -> bool:
+            return self.released
+
+        def active_processes(self) -> int:
+            return 0
+
+        def peak_memory(self) -> int:
+            raise AssertionError("not used")
+
+        def cpu_seconds(self) -> float:
+            raise AssertionError("not used")
+
+        def terminate(self) -> None:
+            raise AssertionError("not used")
+
+        def assign(self, process_handle: int) -> None:
+            raise AssertionError("not used")
+
+        def inheritable_assign_handle(self) -> int:
+            raise AssertionError("not used")
+
+        def close(self) -> None:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise SandboxBackendError("injected handle release failure")
+            self.released = True
+
+    async def check() -> None:
+        current = session()
+        job = FlakyJob()
+        current._instance_job = job
+        with pytest.raises(SandboxBackendError, match="instance job release failed"):
+            await current.close()
+        assert current._instance_job is job
+        assert not job.closed
+        await current.close()
+        assert job.closed
+        assert job.attempts == 2
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("less_privileged", [True, False])

@@ -128,4 +128,4 @@ script works in a temporary directory that is deleted on exit.
 - Fixtures allocate bounded amounts; do not adapt them into unbounded fork or memory
   bombs on a shared host.
 
-See [resource limits](https://isolattice.readthedocs.io/en/latest/guides/resource-limits/).
+See [resource limits](../../docs/guides/resource-limits.md).

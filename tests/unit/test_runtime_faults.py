@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import TYPE_CHECKING, cast, override
 
 import pytest
@@ -29,9 +30,12 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
+from isolattice import _artifacts as artifact_module
 from isolattice import _async as async_module
 from isolattice import runtime as runtime_module
 from isolattice.backend import Boundary
+from isolattice.backends import linux, macos, windows_appcontainer
+from isolattice.backends.windows import _JobHandle, _JobLimits
 from tests.unit.test_async_runtime import (
     FakeBackend,
     FakeSession,
@@ -99,6 +103,250 @@ def test_root_exit_observes_returncode_while_wait_is_held_open() -> None:
         process = HeldProcess(killable=False)
         asyncio.get_running_loop().call_later(0.05, setattr, process, "returncode", 7)
         assert await async_module.root_exit(_process(process)) == 7
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "appcontainer"])
+def test_cancelled_native_preparation_waits_for_allocation_before_cleanup(
+    platform: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        started = asyncio.Event()
+        release = threading.Event()
+        allocated = threading.Event()
+        closes: list[bool] = []
+        loop = asyncio.get_running_loop()
+
+        def allocate(*args: object, **kwargs: object) -> None:
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test allocator was not released")
+            allocated.set()
+
+        async def close(*args: object) -> None:
+            closes.append(allocated.is_set())
+
+        async def probe(*args: object) -> None:
+            return
+
+        if platform == "linux":
+            monkeypatch.setattr(linux, "_inspect_host", lambda _: linux._Host(None, 6, frozenset()))
+            monkeypatch.setattr(linux.LinuxNamespaceBackend, "_probe", probe)
+            target = linux._LinuxSession
+            backend = linux.LinuxNamespaceBackend(cgroup_root="/sys/fs/cgroup/user.slice/delegated")
+        elif platform == "macos":
+            monkeypatch.setattr(macos, "_inspect_host", lambda: macos._Host(None, "15.0"))
+            monkeypatch.setattr(macos.MacOSSeatbeltBackend, "_probe", probe)
+            monkeypatch.setattr(macos.MacOSSeatbeltBackend, "_new_state", lambda *_: tmp_path)
+            target = macos._SeatbeltSession
+            backend = macos.MacOSSeatbeltBackend(read_only_paths=())
+        else:
+            monkeypatch.setattr(windows_appcontainer, "_supported_host", lambda: None)
+            monkeypatch.setattr(windows_appcontainer.WindowsAppContainerBackend, "_probe", probe)
+            target = windows_appcontainer._AppContainerSession
+            backend = windows_appcontainer.WindowsAppContainerBackend(read_only_paths=())
+        monkeypatch.setattr(target, "allocate", allocate)
+        monkeypatch.setattr(target, "close", close)
+        task = asyncio.create_task(backend.prepare(SandboxPolicy(), "a" * 32))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), 0.1)
+            assert closes == []
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert closes == [True]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "appcontainer"])
+def test_cancelled_native_boundary_allocation_hands_off_its_resource(
+    platform: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class Job(_JobHandle):
+        def __init__(self) -> None:
+            self.released = False
+
+        @property
+        def closed(self) -> bool:
+            return self.released
+
+        def active_processes(self) -> int:
+            return 0
+
+        def peak_memory(self) -> int:
+            return 0
+
+        def cpu_seconds(self) -> float:
+            return 0.0
+
+        def terminate(self) -> None:
+            raise AssertionError("an unstarted job must not be terminated")
+
+        def assign(self, process_handle: int) -> None:
+            raise AssertionError("an unstarted job must not receive a process")
+
+        def inheritable_assign_handle(self) -> int:
+            raise AssertionError("an unstarted job must not be inherited")
+
+        def close(self) -> None:
+            self.released = True
+
+    async def check() -> None:
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        registered: list[Boundary] = []
+        job = Job()
+
+        def wait_for_allocation() -> None:
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test allocator was not released")
+
+        if platform == "linux":
+            current = linux._LinuxSession(
+                cgroup_root=tmp_path,
+                read_only_paths=(),
+                state_directory=None,
+                limits=linux._Limits(),
+                scratch_bytes=None,
+                landlock_abi=1,
+                startup_timeout=1,
+                helper_interpreter="python",
+            )
+            current._instance = tmp_path
+            monkeypatch.setattr(linux._Limits, "apply", lambda *_: wait_for_allocation())
+            monkeypatch.setattr(linux._Limits, "verify", lambda *_: None)
+            monkeypatch.setattr(linux, "_populated", lambda _: False)
+        elif platform == "macos":
+            current = macos._SeatbeltSession(
+                read_only_paths=(), startup_timeout=1, helper_interpreter="python"
+            )
+            current._state = tmp_path
+            monkeypatch.setattr(
+                current, "_working_directory", lambda *args: (wait_for_allocation(), tmp_path)[1]
+            )
+            monkeypatch.setattr(current, "_executable", lambda *_: "python")
+        else:
+            current = windows_appcontainer._AppContainerSession(
+                limits=_JobLimits(),
+                read_only_paths=(),
+                state_directory=None,
+                less_privileged=True,
+                startup_timeout=1,
+                helper_interpreter=tmp_path / "python.exe",
+            )
+            current._sid = "fake"
+            current._root = tmp_path
+            current._instance_job = Job()
+            monkeypatch.setattr(
+                windows_appcontainer, "_new_instance_job", lambda _: (wait_for_allocation(), job)[1]
+            )
+        task = asyncio.create_task(
+            current.create_boundary(
+                ExecutionRequest(argv=(r"C:\safe.exe",)), "sandbox", "execution", registered.append
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), 0.1)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(registered) == 1
+        report = await current.terminate(
+            registered[0],
+            TerminationPolicy(
+                graceful_timeout=0,
+                force_timeout=0.1,
+                verification_interval=0.01,
+                total_timeout=1,
+            ),
+            asyncio.Event(),
+        )
+        assert report.state == "terminated"
+        assert report.resources_released
+        if platform == "appcontainer":
+            assert job.closed
+
+    asyncio.run(check())
+
+
+def test_cancelled_staging_allocation_removes_the_created_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        directory = tmp_path / "owned-staging"
+
+        def make_directory(*, prefix: str, dir: Path | None) -> str:
+            directory.mkdir()
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test staging allocation was not released")
+            return str(directory)
+
+        monkeypatch.setattr(artifact_module.tempfile, "mkdtemp", make_directory)
+        task = asyncio.create_task(artifact_module.stage(tmp_path))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), 0.1)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not directory.exists()
+
+    asyncio.run(check())
+
+
+def test_cancelled_staging_allocation_retains_failed_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        directory = tmp_path / "owned-staging"
+        owned: set[Path] = set()
+        original_unstage = artifact_module.unstage
+
+        def make_directory(*, prefix: str, dir: Path | None) -> str:
+            directory.mkdir()
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test staging allocation was not released")
+            return str(directory)
+
+        async def unstage(_: Path) -> None:
+            raise OSError("injected staging cleanup failure")
+
+        monkeypatch.setattr(artifact_module.tempfile, "mkdtemp", make_directory)
+        monkeypatch.setattr(artifact_module, "unstage", unstage)
+        task = asyncio.create_task(artifact_module.stage(tmp_path, owned_staging=owned))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+        finally:
+            release.set()
+        with pytest.raises(BaseExceptionGroup, match="staging allocation was cancelled"):
+            await task
+        assert owned == {directory}
+        assert directory.exists()
+        await original_unstage(directory)
 
     asyncio.run(check())
 
@@ -438,22 +686,30 @@ def test_cancellation_during_cleanup_of_a_finished_workload_is_reported() -> Non
 
 
 class _ReportlessSession(FakeSession):
+    return_report = False
+
     @override
     async def terminate(
         self, boundary: Boundary, policy: TerminationPolicy, force_requested: asyncio.Event
     ) -> TerminationReport:
-        await super().terminate(boundary, policy, force_requested)
+        report = await super().terminate(boundary, policy, force_requested)
+        if self.return_report:
+            return report
         return None  # pyrefly: ignore[bad-return]
 
 
 def test_completion_without_a_termination_report_is_a_backend_error() -> None:
     async def check() -> None:
-        async with (
-            Sandbox(backend=FakeBackend(_ReportlessSession())) as sandbox,
-            await sandbox.create() as instance,
-        ):
-            with pytest.raises(SandboxBackendError, match="verified termination report"):
-                await instance.run(request("pass"))
+        session = _ReportlessSession()
+        sandbox = Sandbox(backend=FakeBackend(session))
+        instance = await sandbox.create()
+        with pytest.raises(SandboxBackendError, match="verified termination report"):
+            await instance.run(request("pass"))
+        with pytest.raises(BaseExceptionGroup):
+            await instance.close()
+        session.return_report = True
+        await instance.close()
+        await sandbox.close()
 
     asyncio.run(check())
 
@@ -585,6 +841,7 @@ def test_event_sink_failures_are_logged_not_raised(caplog: pytest.LogCaptureFixt
     with caplog.at_level(logging.ERROR, logger="isolattice"):
         asyncio.run(check())
     assert any("event sink failed" in record.getMessage() for record in caplog.records)
+    assert "telemetry is down" not in caplog.text
 
 
 def test_body_and_cleanup_failures_are_combined() -> None:

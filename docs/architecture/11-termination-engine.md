@@ -26,7 +26,11 @@ BoundaryState: CREATED, RUNNING, EXITED, ABSENT, UNKNOWN
 ```
 
 Every method acts on the immutable boundary identity. A `SandboxBackendError` from a
-driver is recorded as a note and treated as `UNKNOWN`; it never counts as success.
+driver is recorded by operation and exception type, without its arbitrary message.
+Failed observations and existence checks are `UNKNOWN`; failed signals or removals
+are not evidence of release. Failure causes remain attached to a failed verification
+exception and must be redacted before logging. Drivers must exclude secrets and
+workload data from explicit `Observation.detail` notes.
 
 ## Algorithm
 
@@ -36,6 +40,14 @@ initial process. A driver must not report a boundary as released while a pending
 start might still launch a workload. If cleanup cannot be verified,
 `TerminationVerificationError` carries a report with state `non_empty` (last seen
 running) or `unknown`.
+
+`TerminationProgress` retains acknowledged stop and removal operations for the
+same boundary identity across retries. Acknowledgement is not proof of release:
+the backend must independently return a boolean existence result confirming
+absence. If the same boundary is still observed present, its idempotent removal
+is requested again; an acknowledged removal is not repeated solely because an
+absent boundary's existence check was uncertain. Invalid or unknown observations
+never count as release.
 
 ## Policy
 
@@ -57,9 +69,14 @@ cancellation, `stop()` and `kill()`. `kill()` and `cancel(force=True)` set
 `TerminationVerificationError` with state `unknown`, emits `TERMINATION_UNKNOWN` and
 keeps the cleanup running as an owned late cleanup; see the
 [lifecycle](09-lifecycle-state-machine.md).
+The runtime also checks that a successful backend report names the owned
+boundary and says both `terminated` and `resources_released=True`.
 
 ## Report
 
 `TerminationReport` records `boundary_id`, `attempts`, `observations`, `state`
 (`terminated`, `non_empty` or `unknown`), `resources_released` and `notes`. Only
-`terminated` with `resources_released=True` is success.
+`terminated` with `resources_released=True` is success. The shared engine caps
+diagnostic notes and retained backend causes at 64; omitted notes are counted in its
+report. Each engine note is limited to 4096 characters and explicitly marked if
+truncated. Backends may append their own bounded, safe diagnostic notes.

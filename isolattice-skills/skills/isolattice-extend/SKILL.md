@@ -13,19 +13,20 @@ description: >-
   does not involve isolattice.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with isolattice 0.1 installed. The bundled script and
-  templates run offline with pytest; a custom Backend needs its own host.
+  Python 3.12 or newer with the unreleased isolattice 0.2 source installed
+  from a checkout. The bundled script and templates run offline with pytest;
+  a custom Backend needs its own host.
 metadata:
-  version: "0.1.1"
-  documentation: "https://isolattice.readthedocs.io/en/latest/"
+  version: "0.2.0.dev0"
+  documentation: "https://github.com/smuniharish/isolattice/tree/main/docs"
 ---
 
 # Extending isolattice
 
 Every isolattice extension point is an abstract base class. Subclass it,
 implement every abstract method and pass the instance to `Sandbox` or to a
-backend constructor. Isolattice never discovers plugins on its own and never
-loads code by name.
+backend constructor. Isolattice never discovers plugins on its own; its optional
+named loader imports only references explicitly allowlisted by the caller.
 
 | Extension point | Subclass | Pass it to |
 | --- | --- | --- |
@@ -58,6 +59,10 @@ loads code by name.
 
 - Subclass the ABC explicitly. Isolattice checks `isinstance` and refuses
   duck-typed objects.
+- Audit the implementation against the installed contracts before use. To pin
+  a reviewed version, declare a literal `contract_version = 2` in the class;
+  inheriting the version or assigning the imported `CONTRACT_VERSION` follows
+  later upgrades and does not prove compatibility. A pin is not an audit.
 - Report failures with `SandboxArtifactError` (stores) or
   `SandboxBackendError` (backends). Never return a partial result.
 - A store keeps bytes; it never vouches for integrity. The runtime re-checks

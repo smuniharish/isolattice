@@ -384,9 +384,10 @@ if sys.platform == "win32":
 
         @override
         def close(self) -> None:
-            handle, self._handle = self._handle, None
+            handle = self._handle
             if handle is not None:
                 _close_handle(handle)
+                self._handle = None
 
     def _resume_suspended(pid: int) -> None:
         snapshot = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
@@ -924,7 +925,10 @@ class _WindowsJobSession(BackendSession):
             raise SandboxBackendError("the boundary is not owned by this Windows session")
         driver = _JobDriver(boundary, job)
         report = await terminate_boundary(
-            driver, replace(policy, graceful_timeout=0), force_requested
+            driver,
+            replace(policy, graceful_timeout=0),
+            force_requested,
+            progress=boundary.termination_progress,
         )
         del self._jobs[boundary.boundary_id]
         notes = list(report.notes)

@@ -13,6 +13,7 @@ import hmac
 import io
 import json
 import tarfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -22,6 +23,7 @@ from hypothesis import strategies as st
 
 from isolattice import (
     ArtifactKind,
+    ArtifactManifest,
     ArtifactSigner,
     ArtifactVerifier,
     Capability,
@@ -32,14 +34,17 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxArtifactError,
+    SandboxBackendError,
     SandboxCapabilityError,
     SandboxEvent,
     SandboxPolicy,
     SandboxStateError,
+    TerminationPolicy,
+    TerminationVerificationError,
     _artifacts,
 )
 from isolattice.backend import Backend, Boundary
-from tests.unit.test_async_runtime import FakeBackend, FakeSession
+from tests.unit.test_async_runtime import FakeBackend, FakeSession, exceptions
 from tests.unit.test_async_runtime import request as make_request
 
 if TYPE_CHECKING:
@@ -275,6 +280,88 @@ def test_snapshot_round_trip_verifies_and_restores(tmp_path: Path) -> None:
         published = next(e for e in sink.events if e.kind is EventKind.ARTIFACT_PUBLISHED)
         assert published.detail["key"] == "runs/base"
         assert published.detail["artifact_kind"] == "workspace-snapshot"
+
+    asyncio.run(check())
+
+
+def test_stalled_snapshot_keeps_session_owned_after_close_deadline(tmp_path: Path) -> None:
+    class GatedSession(WorkspaceSession):
+        def __init__(self, root: Path) -> None:
+            super().__init__(root)
+            self.export_started = asyncio.Event()
+            self.finish_export = asyncio.Event()
+
+        @override
+        async def export_workspace(self, destination: Path) -> None:
+            self.export_started.set()
+            await self.finish_export.wait()
+            await super().export_workspace(destination)
+
+    async def check() -> None:
+        root = tmp_path / "workspace"
+        root.mkdir()
+        session = GatedSession(root)
+        async with owner(FakeBackend(session), store(tmp_path), tmp_path) as sandbox:
+            instance = await sandbox.create(
+                policy=SandboxPolicy(
+                    workspace=True,
+                    termination=TerminationPolicy(cleanup_deadline=0.1),
+                )
+            )
+            snapshot = asyncio.create_task(instance.snapshot("workspace"))
+            await asyncio.wait_for(session.export_started.wait(), 2)
+            with pytest.raises(SandboxStateError, match="taking a cold snapshot"):
+                await instance.start(make_request("pass"))
+            with pytest.raises(SandboxStateError, match="taking a cold snapshot"):
+                await instance.restore("missing")
+            closing = asyncio.create_task(instance.close())
+            try:
+                with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
+                    await asyncio.wait_for(asyncio.shield(closing), 1)
+                assert session.closed == 0
+                assert instance.state == "failed"
+                session.finish_export.set()
+                await snapshot
+                await instance.close()
+                assert session.closed == 1
+                assert list((tmp_path / "staging").iterdir()) == []
+            finally:
+                session.finish_export.set()
+                await asyncio.gather(snapshot, closing, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_failed_snapshot_staging_cleanup_is_retained_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        root = tmp_path / "workspace"
+        root.mkdir()
+        session = WorkspaceSession(root)
+        original_unstage = _artifacts.unstage
+        failing = True
+
+        async def unstage(path: Path) -> None:
+            if failing:
+                raise OSError("injected staging cleanup failure")
+            await original_unstage(path)
+
+        monkeypatch.setattr(_artifacts, "unstage", unstage)
+        async with owner(FakeBackend(session), store(tmp_path), tmp_path) as sandbox:
+            instance = await sandbox.create(policy=workspace_policy())
+            try:
+                with pytest.raises(OSError, match="injected staging cleanup failure"):
+                    await instance.snapshot("workspace")
+                with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
+                    await instance.close()
+                assert session.closed == 0
+                assert list((tmp_path / "staging").iterdir())
+            finally:
+                failing = False
+            await instance.close()
+            assert session.closed == 1
+            assert list((tmp_path / "staging").iterdir()) == []
 
     asyncio.run(check())
 
@@ -638,7 +725,10 @@ def test_session_close_runs_once_and_failures_surface(tmp_path: Path) -> None:
         assert any("injected session close" in str(item) for item in raised.value.exceptions)
         with pytest.raises(BaseExceptionGroup):
             await other.close()
-        assert failing.closed == 1
+        assert failing.closed == 2
+        failing.fail_close = False
+        await other.close()
+        assert failing.closed == 3
 
     asyncio.run(check())
 
@@ -698,6 +788,197 @@ def test_checkpoint_and_restore_wiring(tmp_path: Path) -> None:
             assert session.kept_connections == [False, True]
             await kept.cancel(force=True)
         assert list((tmp_path / "staging").iterdir()) == []
+
+    asyncio.run(check())
+
+
+def test_restore_and_staging_cleanup_failures_are_both_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailedRestore(WorkspaceSession):
+        @override
+        async def restore_boundary(
+            self,
+            source: Path,
+            sandbox_id: str,
+            execution_id: str,
+            register: Callable[[Boundary], None],
+            *,
+            keep_connections: bool = False,
+        ) -> Boundary:
+            raise SandboxBackendError("injected restore failure")
+
+    artifacts = store(tmp_path)
+
+    async def check() -> None:
+        session = FailedRestore(tmp_path)
+        async with (
+            owner(FakeBackend(session), artifacts, tmp_path) as sandbox,
+            await sandbox.create() as instance,
+        ):
+            handle = await instance.start(make_request("import time; time.sleep(30)"))
+            await session.started.wait()
+            await handle.checkpoint("checkpoint")
+            await handle.cancel(force=True)
+
+            original_unstage = _artifacts.unstage
+            fail_once = True
+
+            async def fail_cleanup(path: Path) -> None:
+                nonlocal fail_once
+                if fail_once:
+                    fail_once = False
+                    raise OSError("injected restore staging failure")
+                await original_unstage(path)
+
+            monkeypatch.setattr(_artifacts, "unstage", fail_cleanup)
+            restored = await instance.restore("checkpoint")
+            with pytest.raises(ExceptionGroup) as caught:
+                await restored.wait()
+            errors = exceptions(caught.value)
+            assert any(isinstance(error, SandboxBackendError) for error in errors)
+            assert any(isinstance(error, OSError) for error in errors)
+        assert list((tmp_path / "staging").iterdir()) == []
+
+    asyncio.run(check())
+
+
+def test_cancelled_restore_keeps_staging_worker_owned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifacts = store(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    original_unstage = _artifacts.unstage
+    calls = 0
+
+    async def gated_unstage(path: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await asyncio.to_thread(release.wait)
+        await original_unstage(path)
+
+    async def check() -> None:
+        session = WorkspaceSession(tmp_path)
+        policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
+        async with (
+            owner(FakeBackend(session), artifacts, tmp_path) as sandbox,
+            await sandbox.create(policy=policy) as instance,
+        ):
+            handle = await instance.start(make_request("import time; time.sleep(30)"))
+            await session.started.wait()
+            await handle.checkpoint("checkpoint")
+            await handle.cancel(force=True)
+            monkeypatch.setattr(_artifacts, "unstage", gated_unstage)
+            restored = await instance.restore("checkpoint")
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                with pytest.raises(TerminationVerificationError):
+                    await restored.cancel(force=True)
+                assert calls == 1
+                assert instance.pending_late_cleanups == 1
+                assert list((tmp_path / "staging").iterdir())
+                assert session.closed == 0
+            finally:
+                release.set()
+                for task in tuple(instance._late_cleanups):
+                    await asyncio.wait_for(asyncio.shield(task), 5)
+        assert list((tmp_path / "staging").iterdir()) == []
+
+    asyncio.run(check())
+
+
+def test_instance_close_waits_for_inflight_checkpoint(tmp_path: Path) -> None:
+    class GatedSession(WorkspaceSession):
+        def __init__(self) -> None:
+            super().__init__(tmp_path)
+            self.checkpoint_started = asyncio.Event()
+            self.finish_checkpoint = asyncio.Event()
+
+        @override
+        async def checkpoint(
+            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
+        ) -> None:
+            self.checkpoint_started.set()
+            await self.finish_checkpoint.wait()
+            await super().checkpoint(boundary, destination, leave_running=leave_running)
+
+    async def check() -> None:
+        session = GatedSession()
+        async with owner(FakeBackend(session), store(tmp_path), tmp_path) as sandbox:
+            instance = await sandbox.create()
+            handle = await instance.start(make_request("import time; time.sleep(30)"))
+            await session.started.wait()
+            checkpoint = asyncio.create_task(handle.checkpoint("checkpoint"))
+            await asyncio.wait_for(session.checkpoint_started.wait(), 2)
+            closing = asyncio.create_task(instance.close())
+            try:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(closing), 0.1)
+                assert session.closed == 0
+                session.finish_checkpoint.set()
+                await checkpoint
+                await closing
+                assert session.closed == 1
+                assert list((tmp_path / "staging").iterdir()) == []
+            finally:
+                session.finish_checkpoint.set()
+                await asyncio.gather(checkpoint, closing, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_instance_close_waits_for_inflight_restore(tmp_path: Path, cancel: bool) -> None:
+    class GatedStore(LocalArtifactStore):
+        def __init__(self, root: Path) -> None:
+            super().__init__(root)
+            self.fetch_started = asyncio.Event()
+            self.finish_fetch = asyncio.Event()
+
+        @override
+        async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+            self.fetch_started.set()
+            await self.finish_fetch.wait()
+            return await super().fetch(key, destination, max_bytes=max_bytes)
+
+    async def check() -> None:
+        root = tmp_path / "store"
+        root.mkdir()
+        artifacts = GatedStore(root)
+        session = WorkspaceSession(tmp_path)
+        async with owner(FakeBackend(session), artifacts, tmp_path) as sandbox:
+            instance = await sandbox.create()
+            handle = await instance.start(make_request("import time; time.sleep(30)"))
+            await session.started.wait()
+            await handle.checkpoint("checkpoint")
+            await handle.cancel(force=True)
+            restoring = asyncio.create_task(instance.restore("checkpoint"))
+            await asyncio.wait_for(artifacts.fetch_started.wait(), 2)
+            if cancel:
+                restoring.cancel()
+                await asyncio.sleep(0)
+            closing = asyncio.create_task(instance.close())
+            try:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(closing), 0.1)
+                assert session.closed == 0
+                artifacts.finish_fetch.set()
+                if cancel:
+                    with pytest.raises(asyncio.CancelledError):
+                        await restoring
+                else:
+                    with pytest.raises(SandboxStateError, match="not accepting"):
+                        await restoring
+                await closing
+                assert session.closed == 1
+                assert session.restored == []
+                assert list((tmp_path / "staging").iterdir()) == []
+            finally:
+                artifacts.finish_fetch.set()
+                await asyncio.gather(restoring, closing, return_exceptions=True)
 
     asyncio.run(check())
 

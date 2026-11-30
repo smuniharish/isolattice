@@ -18,8 +18,11 @@ ran on.
 | Skill | `tests/skill/` | `uv run pytest tests/skill` | Nothing |
 | Live | `tests/integration/` | See [live suites](#live-suites) | A real engine, OS or service |
 
-Running `uv run pytest` with no path collects all three; live tests without
-configuration skip.
+Running `uv run pytest` with no path collects all three. Configured-engine suites
+without profiles skip, but native suites run automatically on their matching OS.
+In particular, an unfiltered run on Windows starts the Windows live tests. Use an
+approved disposable environment for live adversarial or resource-pressure tests;
+do not run them on a shared workstation.
 
 Pytest runs with `--strict-config --strict-markers` and turns every warning into
 an error. Live suites use the markers `podman`, `docker`, `kubernetes` and `s3`;
@@ -34,7 +37,10 @@ and the backend contracts (Podman, Docker, Kubernetes, Linux, Windows Job Object
 AppContainer) with recorded engine responses. BSD jobs skip the remote tests when
 their OS-packaged aiohttp predates the `remote` extra's floor. It also tests the repository
 tooling: `scripts/validate_repository.py`, `scripts/check_live_skips.py` and the
-example inventory.
+example inventory. Some unit tests launch owned local subprocesses; the
+control-output overflow test emits one byte beyond the 1 MiB limit and waits
+for cleanup rather than producing an unlimited stream. Windows directory-symlink tests require
+Developer Mode or the corresponding privilege and otherwise report a skip, not a pass.
 
 Hypothesis property tests live in
 [tests/unit/test_properties.py](https://github.com/smuniharish/isolattice/blob/main/tests/unit/test_properties.py).
@@ -73,6 +79,15 @@ AppContainer tests, on these platforms:
 | macOS, arm64 and Intel | 15 and 26 hosted runners | 3.12 to 3.15 |
 | Other Linux distributions | Debian, Fedora, AlmaLinux, Rocky Linux, Amazon Linux, openSUSE Leap and Tumbleweed, Arch Linux, Alpine (musl), Void Linux (musl) containers as an unprivileged user | 3.12 and 3.14 |
 | BSD | FreeBSD, OpenBSD and NetBSD virtual machines | the system Python package |
+
+The [FreeBSD CI failure](https://github.com/smuniharish/isolattice/actions/runs/46393452777/job/141761394149)
+occurred while `pip` imported `pyexpat`, before package tests, because
+`XML_GetCurrentLineNumber64` could not be resolved. That run used the FreeBSD VM
+builder 2.2.8; a [later run](https://github.com/smuniharish/isolattice/actions/runs/46393965452/job/141763129147)
+using builder 2.2.9 passed the FreeBSD suite. CI now pins the VM action used by
+the passing run and prints Python package and Expat linkage details. The exact
+library mismatch was not independently diagnosed, and each new commit still
+needs its own FreeBSD run.
 
 macOS runs the core and backend contracts, with a separate live Seatbelt suite.
 The BSDs run the core and backend contracts but have no native backend. The
@@ -173,7 +188,12 @@ workspace snapshots, so they also need the default Podman profile and the
 afterwards, including any incomplete multipart uploads. The credentials therefore
 need permission to list and delete objects and to list and abort multipart uploads
 in the test bucket. The maintainer verified the suite against RustFS 1.0.4
-running in rootless Podman.
+running in rootless Podman. The seven S3-only cases also ran against a
+task-owned, loopback-only RustFS 1.0.7 server on Windows. The two
+Podman-dependent snapshot cases passed separately against RustFS 1.0.4 on a
+task-owned rootless Podman 6.1.4 service in WSL, which shares its kernel with
+other WSL workloads. These runs do not qualify a distributed or production S3
+deployment.
 
 ### Linux namespaces
 

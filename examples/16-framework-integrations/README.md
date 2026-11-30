@@ -160,4 +160,4 @@ input and output directories.
   and a backend qualified for the intended threat model. Never pass host credentials
   to workloads.
 
-See the [public API specification](https://isolattice.readthedocs.io/en/latest/architecture/03-public-api-specification/), [FastAPI lifespan documentation](https://fastapi.tiangolo.com/advanced/events/), [Starlette lifespan](https://www.starlette.io/lifespan/) and [nbclient](https://nbclient.readthedocs.io/).
+See the [public API specification](../../docs/architecture/03-public-api-specification.md), [FastAPI lifespan documentation](https://fastapi.tiangolo.com/advanced/events/), [Starlette lifespan](https://www.starlette.io/lifespan/) and [nbclient](https://nbclient.readthedocs.io/).

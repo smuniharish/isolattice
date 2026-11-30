@@ -17,7 +17,7 @@ application requires; never pick a weaker one silently.
 | Windows | `WindowsAppContainerBackend()` | AppContainer token (less privileged by default), no network capability, Job Object limits, workspaces | Workloads write only to their instance directory. |
 | Windows | `WindowsJobBackend(working_directory=...)` | process-tree containment, memory, CPU-rate and process limits, kill on close | Not a security boundary. Needs `network=ENABLED` and `read_only_root=False`. |
 
-| Remote host | `RemoteBackend([RemoteEndpoint(url, token)])` (`isolattice[remote]`) | whatever the server's backend enforces; server-side leases and crash reconciliation | Run `RemoteServer` next to the engine; TLS beyond loopback. No snapshots or checkpoints. |
+| Remote host | `RemoteBackend([RemoteEndpoint(url, token)])` (`isolattice[remote]`) | whatever the server's backend enforces; server-side leases and crash reconciliation | Run `RemoteServer` next to the engine; TLS beyond loopback. Checkpoints transfer up to 16 GiB; no snapshots or pause. |
 
 On macOS, use a container backend when workloads need subprocesses, network or limits.
 
@@ -46,4 +46,4 @@ for capability, evidence in reports[0].capabilities.items():
 satisfies a required capability. `limitations` lists what the backend never
 enforces on this host.
 
-Full guides: <https://isolattice.readthedocs.io/en/latest/backends/linux/>.
+Full guides: <https://github.com/smuniharish/isolattice/blob/main/docs/backends/linux.md>.

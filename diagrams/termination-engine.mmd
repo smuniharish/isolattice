@@ -2,4 +2,6 @@ flowchart TD
     Trigger["Execution ends or<br/>stop is requested"] --> Cleanup["Clean up the<br/>owned boundary"]
     Cleanup --> Evidence{"Termination and<br/>release verified?"}
     Evidence -->|yes| Done["TerminationReport"]
-    Evidence -->|no| Fail["TerminationVerificationError<br/>non_empty or unknown"]
+    Evidence -->|no| Fail["TerminationVerificationError<br/>retain identity and claim"]
+    Fail --> Retry["Explicit retry with<br/>retained progress"]
+    Retry --> Cleanup

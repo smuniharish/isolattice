@@ -23,7 +23,7 @@ from abc import ABC
 from collections.abc import Collection
 from typing import ClassVar
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 """The contract version every built-in extension point currently implements."""
 
 _REFERENCE = re.compile(
@@ -54,9 +54,9 @@ class ExtensionPoint(ABC):  # noqa: B024 - a marker base; extension points add a
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
-        declared = cls.__dict__.get("contract_version")
-        if declared is None:
+        if "contract_version" not in cls.__dict__:
             return
+        declared = cls.__dict__["contract_version"]
         if type(declared) is not int or declared < 1:
             raise TypeError(f"{cls.__qualname__}.contract_version must be a positive int")
         if ExtensionPoint in cls.__bases__:

@@ -71,6 +71,22 @@ to regenerate the PNG files, then `--check` to confirm they are current.
 [Testing](testing.md) describes the skill suite, the live backend suites, their
 environment variables and the coverage gate.
 
+## Recommended `main` ruleset
+
+The following is a maintainer recommendation, not a claim that repository settings
+have been changed. Require pull requests, at least one reviewer approval where
+practical, dismissal of stale approvals, and successful status checks. Prevent
+force pushes and branch deletion, and restrict bypass permissions to maintainers
+with a documented emergency procedure.
+
+Require the CI checks named **Lint, type check and repository invariants**,
+**Build and smoke-test the package**, **Documentation**, **Markdown lint** and
+**Combined coverage**, plus the lowest-dependency, BSD and distribution matrix
+checks. The combined-coverage job depends on the hosted-platform tests and all
+live backend jobs. Select the actual expanded matrix check names after CI has
+reported them, and review the ruleset when the matrix changes. A scheduled
+external-link check is not a substitute for the pull-request documentation check.
+
 ## Public architecture documentation
 
 - **Public contracts:** Explain what the package does, how to configure and

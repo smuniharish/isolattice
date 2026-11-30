@@ -96,4 +96,4 @@ temporary `LocalArtifactStore` that is deleted on exit.
   spec (unprivileged user, no capabilities, read-only root, private namespaces,
   seccomp, no devices) before use.
 
-See [checkpoints](https://isolattice.readthedocs.io/en/latest/guides/checkpoints/).
+See [checkpoints](../../docs/guides/checkpoints.md).

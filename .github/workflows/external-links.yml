@@ -18,7 +18,12 @@ jobs:
       - name: Check public links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --no-progress --max-retries 2 --timeout 30 --scheme https --scheme http --exclude-loopback --exclude-private "README.md" "docs/**/*.md"
+          # Reduce request bursts without treating transient failures as valid links.
+          args: >-
+            --no-progress --max-retries 2 --retry-wait-time 3 --timeout 30
+            --max-concurrency 8 --host-concurrency 2
+            --scheme https --scheme http --exclude-loopback --exclude-private
+            "README.md" "docs/**/*.md"
           lycheeVersion: v0.24.2
           fail: true
         env:

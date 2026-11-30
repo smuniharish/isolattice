@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
+from ._async import raise_combined, raise_with_cleanup, settle
 from .errors import SandboxArtifactError
 from .models import ArtifactKind, ArtifactManifest
 
@@ -24,9 +25,30 @@ ROOTFS_FORMAT = "rootfs-tar"
 CHECKPOINT_FORMAT = "backend-checkpoint"
 
 
-async def stage(parent: Path | None) -> Path:
+async def stage(parent: Path | None, *, owned_staging: set[Path] | None = None) -> Path:
     """Create a private staging directory for one artifact operation."""
-    return Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="isolattice-", dir=parent))
+    allocation = asyncio.create_task(
+        asyncio.to_thread(tempfile.mkdtemp, prefix="isolattice-", dir=parent)
+    )
+    outcome = await settle(allocation)
+    if outcome.error is not None:
+        raise_combined(
+            "staging allocation failed or was cancelled", outcome.error, outcome.interrupted
+        )
+    directory = Path(allocation.result())
+    if owned_staging is not None:
+        owned_staging.add(directory)
+    if outcome.interrupted is not None:
+        cleanup = await settle(asyncio.create_task(unstage(directory)))
+        if cleanup.error is None and owned_staging is not None:
+            owned_staging.discard(directory)
+        raise_with_cleanup(
+            "staging allocation was cancelled and cleanup failed",
+            outcome.interrupted,
+            cleanup.error,
+            cleanup.interrupted,
+        )
+    return directory
 
 
 def _ignore_missing(_function: object, _path: str, error: BaseException) -> None:

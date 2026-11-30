@@ -37,6 +37,7 @@ All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 | Health | `GET /v1/health` | Protocol version, accepting flag, session count, capacity and unreconciled count |
 | Capabilities | `GET /v1/capabilities` | The server backend's report; snapshots, pause and bind mounts are `UNSUPPORTED` |
 | Create session | `POST /v1/sessions` | Requires `Idempotency-Key`; returns the session ID and lease |
+| Reconcile admission | `POST /v1/operations/{key}/reconcile` | Owner-scoped reconciliation of the original policy and key; returns verified release |
 | Heartbeat | `POST /v1/sessions/{id}/heartbeat` | Extends the lease |
 | Close session | `DELETE /v1/sessions/{id}` | Terminates every execution and releases the backend session |
 | Create execution | `POST …/executions` | Idempotent on the client-generated execution ID |
@@ -51,19 +52,27 @@ All paths are under `/v1`; requests and responses are JSON bounded to 4 MiB.
 
 ## Idempotency and lost responses
 
-Session creation is journaled in SQLite before the backend allocates anything. The
-key is scoped to the owner and bound to a digest of the request:
+Session creation is journaled in SQLite before the backend allocates anything.
+Its operation and session ownership records are committed atomically. The key is
+scoped to the owner and bound to a digest of the request:
 
 - A repeated key with the same request replays the stored response, including a
   failure; a different request with the same key is rejected with HTTP 409.
 - A request that is still preparing is joined, never run twice.
 - An operation interrupted by a server crash is answered with HTTP 503 after the
   restart. It is never rerun, and its possibly allocated resources are reconciled.
+- Reconciliation of an unaccepted key records a tombstone before reporting release,
+  so a late create cannot allocate after the reconciliation result.
 
 The client retries a create request with the same key within `startup_timeout`.
-When acceptance stays unknown after a transport error it raises
-`SandboxBackendError` and does not fail over: an accepted session is released by
-lease expiry.
+When acceptance stays unknown, the client raises `TerminationVerificationError`
+and does not fail over. It retains the endpoint, policy and owner-scoped key;
+an explicit owner cleanup asks the server to close the original session or
+confirm its durable closed record. A missing or unreconciled record is not proof
+of release, and the client's quota claim remains held until reconciliation.
+When no in-memory session remains, retry confirmation after the server's periodic
+reconciliation. Nested cleanup uncertainty takes precedence over a capability
+rejection and cannot trigger failover.
 
 ## Leases and reconciliation
 
@@ -76,6 +85,33 @@ lease expiry.
   `Backend.reconcile` for each. Podman, Docker and Kubernetes remove resources by
   their owned labels. Sessions that cannot be reconciled stay in `unreconciled` and
   in the health count; they are retried every 30 seconds.
+- Failed session cleanup keeps its authenticated owner and session in memory for
+  retry. Backend cleanup and journal failures are retained together; a journal
+  retry does not repeat an already completed backend close. Successful deletion is
+  repeatable while its owner-scoped closed journal record is retained. A bare HTTP
+  404 is not a release receipt.
+- Preparation failures or cancellation are retained alongside journal-update
+  failures; uncertain sessions remain marked for identity-based reconciliation.
+- Remote failure logs and unreconciled details report exception types rather than
+  arbitrary exception text, which may contain workload or authentication data.
+  Remote backend errors use generic messages while retaining their error types.
+  Termination reports retain state, counts and the public boundary identity but
+  withhold backend-supplied diagnostic notes. Failure reports are omitted when
+  no public boundary identity is available. Trusted backends must also avoid
+  secrets in capability evidence, names and other metadata they supply.
+- Session shutdown waits for accepted checkpoint uploads, exports and their staging
+  cleanup before releasing their execution boundaries. Failed staging removals stay
+  owned for retry. An export that cannot finish cleanup does not complete the archive
+  response.
+- Server startup tracks journal and listener ownership before setup. Concurrent
+  shutdown waits for startup and prevents it from beginning to serve. Startup
+  failure or cancellation retains any cleanup failure; a timed-out or failed
+  cleanup remains owned and can be retried with `close()`.
+- Server shutdown stops new admissions, joins accepted preparations and sessions up
+  to its configured cleanup deadline, and retains unresolved tasks and journal
+  ownership for retry. It reports failure while any session remains unreconciled.
+  Journal operations and connection close are serialized until their worker threads
+  settle, even if a waiter is cancelled.
 
 ## Scheduling and failover
 

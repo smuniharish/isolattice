@@ -5,13 +5,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from .errors import SandboxBackendError
+from .errors import SandboxBackendError, TerminationVerificationError
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
 
 _EXIT_POLL_INTERVAL = 0.1
 _ATTACH_EXIT_GRACE = 2.0
 _ATTACH_REAP_TIMEOUT = 5.0
+
+
+def contains_uncertain_termination(error: BaseException) -> bool:
+    """Return whether an exception tree contains an unverified termination."""
+    if isinstance(error, TerminationVerificationError):
+        return True
+    if isinstance(error, BaseExceptionGroup):
+        return any(contains_uncertain_termination(child) for child in error.exceptions)
+    return False
 
 
 async def root_exit(process: asyncio.subprocess.Process) -> int:
@@ -70,7 +82,8 @@ async def settle[T](task: asyncio.Task[T]) -> Settled[T]:
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError as error:
-            if not task.done() and interrupted is None:
+            current = asyncio.current_task()
+            if interrupted is None and current is not None and current.cancelling():
                 interrupted = error
         except BaseException:
             break
@@ -78,6 +91,14 @@ async def settle[T](task: asyncio.Task[T]) -> Settled[T]:
         return Settled(task.result(), None, interrupted)
     except BaseException as error:
         return Settled(None, error, interrupted)
+
+
+async def run_owned[T](operation: Coroutine[Any, Any, T]) -> T:
+    """Wait for an owned operation to finish before propagating cancellation."""
+    task = asyncio.create_task(operation)
+    outcome = await settle(task)
+    raise_combined("owned operation failed or was cancelled", outcome.error, outcome.interrupted)
+    return task.result()
 
 
 async def wait_until(task: asyncio.Task[object], deadline: float) -> asyncio.CancelledError | None:

@@ -99,5 +99,5 @@ child exiting is not enough. An unknown state is a failure, never a success.
 - Identity is the boundary (container ID, cgroup, Job Object), never a reusable PID or
   a process group.
 
-See [process management](https://isolattice.readthedocs.io/en/latest/guides/process-management/)
-and [process-tree termination](https://isolattice.readthedocs.io/en/latest/guides/process-tree-termination/).
+See [process management](../../docs/guides/process-management.md)
+and [process-tree termination](../../docs/guides/process-tree-termination.md).

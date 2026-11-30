@@ -11,7 +11,7 @@ its own evidence: availability, the probe error, each capability state with its
 detail, and the stated limitations. `--require NAME` exits with status 1 unless that
 backend reports itself available, so a deployment can gate on discovered evidence
 rather than on `sys.platform`. The CI
-[version and privilege matrix](https://isolattice.readthedocs.io/en/latest/reference/tested-platforms/#version-and-privilege-matrix)
+[version and privilege matrix](../../docs/reference/tested-platforms.md#version-and-privilege-matrix)
 lists where each backend is exercised.
 
 The platform-specific backend examples live with their backend:
@@ -93,5 +93,5 @@ container removal for Podman.
   not a security boundary, and shared-kernel backends remain exposed to kernel
   vulnerabilities.
 
-See [platform limitations](https://isolattice.readthedocs.io/en/latest/security/platform-limitations/)
-and the [testing guide](https://isolattice.readthedocs.io/en/latest/development/testing/).
+See [platform limitations](../../docs/security/platform-limitations.md)
+and the [testing guide](../../docs/development/testing.md).

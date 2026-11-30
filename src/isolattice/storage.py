@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import uuid
+import tempfile
 from abc import abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, override
@@ -27,6 +27,7 @@ from .models import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import BinaryIO
 
 __all__ = ["ArtifactSigner", "ArtifactStore", "ArtifactVerifier", "LocalArtifactStore"]
 
@@ -137,26 +138,22 @@ class ArtifactVerifier(ExtensionPoint):
         """Return whether ``signature`` authenticates the canonical payload."""
 
 
-def _write_exclusive(path: Path, data: bytes) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
-    with os.fdopen(descriptor, "wb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
+def _copy_stream(reader: BinaryIO, writer: BinaryIO, limit: int | None) -> None:
+    copied = 0
+    while block := reader.read(_COPY_SIZE):
+        copied += len(block)
+        if limit is not None and copied > limit:
+            raise SandboxArtifactError("stored artifact exceeds its size limit")
+        writer.write(block)
+    writer.flush()
+    os.fsync(writer.fileno())
 
 
 def _copy_exclusive(source: Path, destination: Path, limit: int | None) -> None:
-    copied = 0
     with source.open("rb") as reader:
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
         with os.fdopen(descriptor, "wb") as writer:
-            while block := reader.read(_COPY_SIZE):
-                copied += len(block)
-                if limit is not None and copied > limit:
-                    raise SandboxArtifactError("stored artifact exceeds its size limit")
-                writer.write(block)
-            writer.flush()
-            os.fsync(writer.fileno())
+            _copy_stream(reader, writer, limit)
 
 
 class LocalArtifactStore(ArtifactStore):
@@ -215,24 +212,35 @@ class LocalArtifactStore(ArtifactStore):
                 f"could not create artifact directory for {key!r}"
             ) from error
         self._contained(final.parent)
-        token = uuid.uuid4().hex
-        staged = final.with_name(f".{final.name}.{token}.partial")
-        staged_record = final.with_name(f".{final.name}.{token}.manifest.partial")
+        staged: Path | None = None
+        staged_record: Path | None = None
+        linking = False
         archive_linked = False
         published = False
         failure: BaseException | None = None
         cleanup_errors: list[BaseException] = []
         try:
-            _write_exclusive(staged_record, manifest.to_json())
-            _copy_exclusive(archive, staged, None)
+            manifest_data = manifest.to_json()
+            descriptor, name = tempfile.mkstemp(prefix=".m-", dir=final.parent)
+            staged_record = Path(name)
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(manifest_data)
+                file.flush()
+                os.fsync(file.fileno())
+            with archive.open("rb") as reader:
+                descriptor, name = tempfile.mkstemp(prefix=".a-", dir=final.parent)
+                staged = Path(name)
+                with os.fdopen(descriptor, "wb") as writer:
+                    _copy_stream(reader, writer, None)
             # Linking refuses to replace a concurrently published key, unlike rename;
             # the manifest is linked last so it only ever names a complete archive.
+            linking = True
             os.link(staged, final)
             archive_linked = True
             os.link(staged_record, record)
             published = True
         except BaseException as error:
-            if isinstance(error, FileExistsError):
+            if isinstance(error, FileExistsError) and linking:
                 failure = SandboxArtifactError(f"artifact {key!r} already exists")
                 failure.__cause__ = error
             elif isinstance(error, OSError):
@@ -249,6 +257,8 @@ class LocalArtifactStore(ArtifactStore):
                     cleanup_errors.append(rollback)
         finally:
             for path in (staged, staged_record):
+                if path is None:
+                    continue
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as cleanup_error:
@@ -289,14 +299,25 @@ class LocalArtifactStore(ArtifactStore):
         final, record = self._paths(key)
         self._contained(final)
         self._contained(record)
-        claim = record.with_name(f".{record.name}.{uuid.uuid4().hex}.deleting")
         try:
-            descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
-            os.close(descriptor)
+            descriptor, claim_name = tempfile.mkstemp(prefix=".d-", dir=record.parent)
         except FileNotFoundError:
             return False
         except OSError as error:
             raise SandboxArtifactError(f"could not delete artifact {key!r}") from error
+        claim = Path(claim_name)
+        try:
+            os.close(descriptor)
+        except OSError as error:
+            failure = SandboxArtifactError(f"could not close deletion claim for {key!r}")
+            failure.__cause__ = error
+            cleanup_error: BaseException | None = None
+            try:
+                claim.unlink()
+            except OSError as cleanup:
+                cleanup_error = SandboxArtifactError(f"could not clean deletion claim for {key!r}")
+                cleanup_error.__cause__ = cleanup
+            raise_with_cleanup("artifact deletion and cleanup failed", failure, cleanup_error)
         try:
             record.replace(claim)
         except OSError as error:

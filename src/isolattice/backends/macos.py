@@ -40,7 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
-from ..backend import Backend, BackendSession, Boundary
+from .._async import raise_combined, run_owned, settle
+from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
 from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
 from ..models import (
     BackendReport,
@@ -558,7 +559,7 @@ class MacOSSeatbeltBackend(Backend):
         if host.problem is not None:
             return _report(host)
         try:
-            await self._probe()
+            await run_owned(self._probe())
         except (SandboxBackendError, SandboxCapabilityError, SandboxExecutionError) as error:
             return _report(host, str(error))
         return _report(host)
@@ -637,27 +638,25 @@ class MacOSSeatbeltBackend(Backend):
             if value is not None:
                 raise SandboxCapabilityError(f"the Seatbelt backend cannot enforce {name}")
         require_supported(policy, _report(host))
-        await self._probe()
+        await run_owned(self._probe())
         session = _SeatbeltSession(
             read_only_paths=await asyncio.to_thread(self._exposed_paths),
             startup_timeout=self._startup_timeout,
             helper_interpreter=self._helper_interpreter,
         )
         try:
-            state = await asyncio.to_thread(self._new_state, f"isolattice-{sandbox_id[:12]}-")
-            await asyncio.to_thread(session.allocate, state, policy.workspace)
+
+            def allocate() -> None:
+                state = self._new_state(f"isolattice-{sandbox_id[:12]}-")
+                session.allocate(state, policy.workspace)
+
+            await run_owned(asyncio.to_thread(allocate))
         except BaseException as error:
-            try:
-                await session.close()
-            except BaseException as cleanup:
-                raise SandboxBackendError(
-                    f"instance allocation failed ({error}) and cleanup failed ({cleanup})"
-                ) from error
             if isinstance(error, OSError):
-                raise SandboxBackendError(
-                    f"instance allocation failed: {type(error).__name__}"
-                ) from error
-            raise
+                wrapped = SandboxBackendError(f"instance allocation failed: {type(error).__name__}")
+                wrapped.__cause__ = error
+                error = wrapped
+            await _cleanup_failed_preparation(session, error, "macOS instance preparation failed")
         return session
 
 
@@ -750,16 +749,25 @@ class _SeatbeltSession(BackendSession):
             uuid.uuid4().hex, f"isolattice-{execution_id}", sandbox_id, execution_id
         )
         scratch = state / f"x-{execution_id}"
-        await asyncio.to_thread(scratch.mkdir, 0o700)
-        try:
-            await asyncio.to_thread(self._working_directory, scratch, request.cwd)
+        allocated = False
+
+        def allocate() -> None:
+            nonlocal allocated
+            scratch.mkdir(mode=0o700)
+            allocated = True
+            self._working_directory(scratch, request.cwd)
             environment = self._environment(scratch, request)
-            await asyncio.to_thread(self._executable, request.argv[0], environment)
-        except BaseException:
-            await asyncio.to_thread(remove_tree, scratch)
-            raise
-        self._executions[boundary.boundary_id] = _Execution(scratch)
-        register(boundary)
+            self._executable(request.argv[0], environment)
+
+        outcome = await settle(asyncio.create_task(asyncio.to_thread(allocate)))
+        if allocated:
+            self._executions[boundary.boundary_id] = _Execution(scratch)
+            register(boundary)
+        raise_combined(
+            "Seatbelt boundary allocation failed or was cancelled",
+            outcome.error,
+            outcome.interrupted,
+        )
         return boundary
 
     @override
@@ -820,7 +828,9 @@ class _SeatbeltSession(BackendSession):
         if execution is None:
             raise SandboxBackendError("the boundary is not owned by this Seatbelt session")
         driver = _SeatbeltDriver(boundary, execution)
-        report = await terminate_boundary(driver, policy, force_requested)
+        report = await terminate_boundary(
+            driver, policy, force_requested, progress=boundary.termination_progress
+        )
         del self._executions[boundary.boundary_id]
         notes = list(report.notes)
         if driver.orphaned:
@@ -840,7 +850,9 @@ class _SeatbeltSession(BackendSession):
     async def close(self) -> None:
         failures: list[str] = []
         if self._executions:
-            failures.append(f"{len(self._executions)} execution boundaries were not terminated")
+            raise SandboxBackendError(
+                f"{len(self._executions)} execution boundaries were not terminated"
+            )
         if self._state is not None:
             try:
                 await asyncio.to_thread(remove_tree, self._state)

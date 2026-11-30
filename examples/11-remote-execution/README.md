@@ -67,5 +67,5 @@ the sessions its journal still lists.
 - Clients trust the server to enforce the policy it reports. The server's backend
   shares the host kernel, so kernel and engine exploits remain out of scope.
 
-See [remote execution](https://isolattice.readthedocs.io/en/latest/guides/remote-execution/)
-and the [remote backend protocol](https://isolattice.readthedocs.io/en/latest/architecture/15-remote-backend-protocol/).
+See [remote execution](../../docs/guides/remote-execution.md)
+and the [remote backend protocol](../../docs/architecture/15-remote-backend-protocol.md).

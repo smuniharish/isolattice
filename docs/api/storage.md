@@ -49,7 +49,9 @@ reconciliation.
 
 For `LocalArtifactStore`, grant write access to the store directories and their
 parents only to trusted principals. Checks reject existing paths resolving outside
-the root, but do not protect against a hostile concurrent symlink swap.
+the root, but do not protect against a hostile concurrent symlink swap. Publication
+stages files exclusively under short names independent of the artifact key. Final
+paths still need to fit the operating system and filesystem limits.
 Cancelled filesystem operations wait up to `cleanup_timeout` (30 seconds by default)
 for their worker to finish. If it is still running, the outcome is unknown and
 the store retains and logs the worker while the event loop runs. A completed

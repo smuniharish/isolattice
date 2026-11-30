@@ -2,8 +2,23 @@
 
 ## Unreleased
 
-- Classify the package as Production/Stable in source metadata; this does not
-  certify individual backend configurations or hostile workloads.
+- Advance the source version to `0.2.0.dev0`, distinct from the immutable
+  published `0.1.1` distributions, and retain the Beta classifier.
+- Track in-flight instance admissions through shutdown, retain uncertain
+  resources and claims, and permit explicit cleanup retries.
+- Advance extension contracts to version 2 for retry-safe backend and resource
+  cleanup; audit unpinned extensions before upgrading.
+- Verify termination reports by boundary identity and preserve acknowledged
+  release progress across recovery attempts.
+- Bound termination diagnostics and keep arbitrary backend error messages out
+  of report notes while retaining failure causes.
+- Reconcile unknown remote admissions with owner-scoped journal evidence.
+- Track remote server startup through shutdown and retain failed listener or
+  journal cleanup for retry.
+- Redact backend error messages and report notes from remote responses and
+  journals; nested cleanup uncertainty prevents unsafe failover.
+- Retain in-flight checkpoint transfers, artifact staging and journal workers
+  through cancellation and shutdown; failed cleanup remains retryable.
 - Revise the README and document unimplemented capabilities as proposed
   enhancements.
 - Added live PyPI download badges to the README and documentation home page.

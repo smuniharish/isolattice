@@ -173,6 +173,6 @@ of scope. The Windows Job Object backend is containment only, not a security bou
   medium-integrity files, keys and processes, but reads, the network and services
   such as WMI stay available. This is hardening, not isolation.
 
-See the [Linux](https://isolattice.readthedocs.io/en/latest/backends/linux/),
-[Windows](https://isolattice.readthedocs.io/en/latest/backends/windows/) and
-[macOS](https://isolattice.readthedocs.io/en/latest/backends/macos/) backend pages.
+See the [Linux](../../docs/backends/linux.md),
+[Windows](../../docs/backends/windows.md) and
+[macOS](../../docs/backends/macos.md) backend pages.

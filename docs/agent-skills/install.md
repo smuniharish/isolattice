@@ -100,7 +100,7 @@ the skills, so you can leave them out.
 
     ```text
     PASS  Python 3.14.10 (3.12 or newer required)
-    PASS  isolattice 0.1.1 (0.1 expected by this skill)
+    PASS  isolattice 0.2.0.dev0 (0.2 expected by this skill)
     INFO  aiobotocore 3.10.0 (>=3.10.0,<4 for the s3 extra)
     INFO  engine clients on PATH: podman, kubectl; platform win32
     PASS  policies default to no network and a read-only root, and fail closed

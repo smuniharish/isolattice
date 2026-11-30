@@ -56,4 +56,4 @@ also require `## Run` and `## Expected output`.
 - Never put credentials in example code or commands.
 
 Link documentation with absolute URLs such as
-`https://isolattice.readthedocs.io/en/latest/backends/podman/`.
+`../../docs/backends/podman.md`.

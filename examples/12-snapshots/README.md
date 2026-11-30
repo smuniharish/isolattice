@@ -97,7 +97,7 @@ Owned containers, volumes and imported image removed: True
   public keys. The example creates an ephemeral key only to show the signature and
   verification flow; it is not suitable for persistent artifacts. Signatures
   authenticate manifest data but neither authorize the workload nor encrypt snapshot
-  contents. See the [signing API](https://isolattice.readthedocs.io/en/latest/api/signing/).
+  contents. See the [signing API](../../docs/api/signing.md).
 - [`tests/integration/test_podman_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_podman_backend.py)
   runs the Podman scripts and
   [`test_docker_backend.py`](https://github.com/smuniharish/isolattice/blob/main/tests/integration/test_docker_backend.py)
@@ -126,5 +126,5 @@ temporary artifact directory is deleted when the script exits.
   cleared. Podman's Docker-compatible API refuses Docker workspaces and snapshots.
 - Do not snapshot secrets you would not store in the artifact store.
 
-See [snapshots](https://isolattice.readthedocs.io/en/latest/guides/snapshots/) and the
-[storage API](https://isolattice.readthedocs.io/en/latest/api/storage/).
+See [snapshots](../../docs/guides/snapshots.md) and the
+[storage API](../../docs/api/storage.md).

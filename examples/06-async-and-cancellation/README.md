@@ -91,4 +91,4 @@ the instance and sandbox.
 - Output queues are bounded (`output_queue_chunks`); a slow consumer applies back
   pressure instead of growing memory.
 
-See [timeouts and cancellation](https://isolattice.readthedocs.io/en/latest/guides/timeout-and-cancellation/).
+See [timeouts and cancellation](../../docs/guides/timeout-and-cancellation.md).
