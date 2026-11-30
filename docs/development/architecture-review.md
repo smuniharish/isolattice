@@ -2,7 +2,7 @@
 
 This is the current assessment of what Isolattice implements, what it does not,
 and the risks that remain. The numbered [architecture documents](../architecture/01-project-overview.md)
-hold the full design; the
+describe the public architecture and contributor contracts; the
 [decision records](../architecture/22-architecture-decision-records.md) hold the
 decisions.
 
@@ -76,10 +76,11 @@ Lifecycle events never carry workload output, environment values or secrets.
 
 ## Release status and planned enhancements
 
-The package metadata uses the Production/Stable development-status classifier.
-This describes release maturity, not certification of every backend,
-configuration or workload. No backend is certified for hostile multi-tenant
-workloads, and an independent third-party security review has not been completed.
+The source metadata uses the Production/Stable development-status classifier;
+the published PyPI 0.1.1 release remains Beta. This status does not certify
+every backend, configuration or workload. No backend is certified for hostile
+multi-tenant workloads, and an independent third-party security review has not
+been completed.
 
 The following enhancements are proposed, not implemented, and have concrete
 dependencies:

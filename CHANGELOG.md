@@ -6,8 +6,20 @@
   certify individual backend configurations or hostile workloads.
 - Revise the README and document unimplemented capabilities as proposed
   enhancements.
+- Added live PyPI download badges to the README and documentation home page.
 
-## 0.1.0
+## 0.1.1
+
+- Simplified public architecture diagrams and lifecycle explanations while
+  retaining integration contracts and security limitations.
+- Documented upstream Agent Skills separately from Python extras.
+- Updated compatible build, documentation and development dependencies.
+- Removed automated PyPI publishing and documented manual release preparation.
+
+## 0.1.0 and subsequent source development
+
+The entries below combine the 0.1.0 release with later changes on the source
+branch. Some of those changes are not present in the published 0.1.1 release.
 
 - Architecture and repository foundation for Isolattice.
 - Documentation, example specifications, coding-agent workflows and validation.
