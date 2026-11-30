@@ -139,9 +139,10 @@ readiness and end-of-stream handling.
 ### Live tests
 
 Each backend's live suite runs its scripts as separate CLI processes with
-`PYTHONPATH=src`, asserts exit code 0, empty stderr (Podman) and expected output
-lines, and includes an inventory test that fails when a matching script has no
-live test case:
+`PYTHONPATH=src`, asserts exit code 0 and expected output lines, and includes an
+inventory test that fails when a matching script has no live test case. Podman
+examples must have no unexpected stderr; the code-runner example emits three
+redacted warnings for its intentionally refused requests.
 
 | Scripts | Live suite | Inventory test |
 | --- | --- | --- |

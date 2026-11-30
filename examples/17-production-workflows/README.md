@@ -60,6 +60,9 @@ Open sessions after requests: 0
 Unreconciled sessions: 0
 ```
 
+The server also logs three redacted capability refusals on stderr. The unknown
+token is rejected before admission.
+
 `podman_failover.py`:
 
 ```text
@@ -102,8 +105,8 @@ Token in audit log: False
   requires a read-only root, no capabilities, `no-new-privileges`, user 65534,
   disabled networking, private namespaces and no restart policy. It also requires
   that the canary never reaches a container or the output, that no owned container,
-  pod or volume is left behind, and that stderr carries nothing but sub-second
-  asyncio slow-callback notices.
+  pod or volume is left behind, and that stderr carries only sub-second asyncio
+  slow-callback notices and the code runner's three redacted refusal warnings.
 
 ## Cleanup
 

@@ -13,7 +13,22 @@ import pytest
 from isolattice import ExecutionRequest, OutputChunk, TerminationReport
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
+
+
+def test_code_runner_stderr_allows_only_expected_redacted_refusals(
+    unexpected_example_stderr: Callable[[str, bytes], list[bytes]],
+) -> None:
+    filename = "podman_code_runner_service.py"
+    refusal = b"remote session preparation " + b"a" * 32 + b" failed: SandboxCapabilityError"
+    expected = b"\n".join([refusal] * 3)
+    assert not unexpected_example_stderr(filename, expected)
+    assert unexpected_example_stderr("another_example.py", expected) == [refusal] * 3
+    unexpected = refusal + b": sensitive detail"
+    assert unexpected_example_stderr(filename, expected + b"\n" + unexpected) == [unexpected]
+    for count in (2, 4):
+        with pytest.raises(AssertionError):
+            unexpected_example_stderr(filename, b"\n".join([refusal] * count))
 
 
 @pytest.mark.parametrize(
