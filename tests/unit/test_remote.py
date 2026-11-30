@@ -1494,8 +1494,9 @@ def test_server_start_retains_failed_listener_setup_for_cleanup_retry(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("hold_journal_close", [False, True])
 def test_server_startup_shutdown_timeout_retains_ownership(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold_journal_close: bool
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
@@ -1506,14 +1507,24 @@ def test_server_startup_shutdown_timeout_retains_ownership(
         )
         entered = asyncio.Event()
         release = asyncio.Event()
+        journal_started = asyncio.Event()
+        journal_release = asyncio.Event()
         original = server._journal.fail_interrupted_operations
+        original_close = server._journal.close
 
         async def gated_start(response: _wire.JSON) -> None:
             entered.set()
             await release.wait()
             await original(response)
 
+        async def gated_close() -> None:
+            if hold_journal_close:
+                journal_started.set()
+                await journal_release.wait()
+            await original_close()
+
         monkeypatch.setattr(server._journal, "fail_interrupted_operations", gated_start)
+        monkeypatch.setattr(server._journal, "close", gated_close)
         starting = asyncio.create_task(server.start())
         try:
             await asyncio.wait_for(entered.wait(), 2)
@@ -1522,15 +1533,38 @@ def test_server_startup_shutdown_timeout_retains_ownership(
             assert not starting.done()
             with pytest.raises(SandboxStateError):
                 await server.start()
+            if hold_journal_close:
+                server._termination = TerminationPolicy(cleanup_deadline=1.0)
             release.set()
-            with pytest.raises(SandboxStateError):
+            if hold_journal_close:
+                await asyncio.wait_for(journal_started.wait(), 5)
+            with pytest.raises((SandboxStateError, BaseExceptionGroup)) as caught:
                 await starting
-            await server.close()
+            errors = exceptions(caught.value)
+            assert len(errors) in (1, 2)
+            assert isinstance(errors[0], SandboxStateError)
+            assert str(errors[0]) == "the remote server is closing"
+            if len(errors) == 2:
+                assert isinstance(errors[1], TerminationVerificationError)
+                assert str(errors[1]) in {
+                    "remote admissions are still being tracked",
+                    "remote journal cleanup is still running",
+                }
+                assert server._journal_owned
+            if hold_journal_close:
+                assert len(errors) == 2
+                assert str(errors[1]) == "remote journal cleanup is still running"
+                assert server._journal_cleanup is not None
+                assert not server._journal_cleanup.done()
+            journal_release.set()
+            await close_server_with_retries(server)
+            assert not server._journal_owned
             await server._journal.open()
         finally:
             release.set()
+            journal_release.set()
             await asyncio.gather(starting, return_exceptions=True)
-            await server.close()
+            await close_server_with_retries(server)
             await server._journal.close()
 
     asyncio.run(check())
