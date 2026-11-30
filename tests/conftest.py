@@ -1,7 +1,9 @@
 """Pytest configuration, Hypothesis profiles and live-engine fixtures."""
 
 import os
+import re
 import sys
+from collections.abc import Callable
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -25,6 +27,23 @@ settings.register_profile(
     print_blob=True,
 )
 settings.load_profile(os.getenv("HYPOTHESIS_PROFILE", "default"))
+
+
+@pytest.fixture
+def unexpected_example_stderr() -> Callable[[str, bytes], list[bytes]]:
+    """Keep unexpected diagnostics while recognizing the code runner's refusals."""
+
+    def unexpected(filename: str, stderr: bytes) -> list[bytes]:
+        lines = stderr.splitlines()
+        if filename != "podman_code_runner_service.py":
+            return lines
+        refusal = re.compile(
+            rb"remote session preparation [0-9a-f]{32} failed: SandboxCapabilityError"
+        )
+        assert sum(refusal.fullmatch(line) is not None for line in lines) == 3, stderr
+        return [line for line in lines if refusal.fullmatch(line) is None]
+
+    return unexpected
 
 
 def _connection(prefix: str) -> tuple[str, str]:

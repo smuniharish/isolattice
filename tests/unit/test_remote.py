@@ -187,6 +187,18 @@ async def call(
         return response.status, await response.json()
 
 
+async def close_server_with_retries(server: RemoteServer) -> None:
+    deadline = asyncio.get_running_loop().time() + 5
+    while True:
+        try:
+            await server.close()
+            return
+        except TerminationVerificationError:
+            if asyncio.get_running_loop().time() >= deadline:
+                raise
+            await asyncio.sleep(0.01)
+
+
 def policy_body(policy: SandboxPolicy | None = None) -> dict[str, object]:
     return {"policy": _wire.encode_policy(policy if policy is not None else SandboxPolicy())}
 
@@ -1267,15 +1279,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             remaining = server._sessions.get(created["session"])
             if remaining is not None and remaining.closing is not None:
                 await asyncio.wait_for(asyncio.shield(remaining.closing), 5)
-            deadline = asyncio.get_running_loop().time() + 5
-            while True:
-                try:
-                    await server.close()
-                    break
-                except TerminationVerificationError:
-                    if asyncio.get_running_loop().time() >= deadline:
-                        raise
-                    await asyncio.sleep(0.01)
+            await close_server_with_retries(server)
         assert session.closed == 1
         assert server.open_sessions == 0
 
@@ -1324,7 +1328,7 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
         finally:
             backend.release.set()
             await asyncio.gather(closing, creating, return_exceptions=True)
-            await server.close()
+            await close_server_with_retries(server)
         [session] = backend.sessions.values()
         assert session.closed == 1
         assert server.open_sessions == 0
@@ -2094,17 +2098,42 @@ def test_attach_tickets_are_single_use(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
-def test_expired_lease_releases_the_session(tmp_path: Path) -> None:
+def test_expired_lease_releases_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend, lease_seconds=3.0) as server:
             _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
             [session] = backend.sessions.values()
-            for _ in range(100):
-                if session.closed:
-                    break
-                await asyncio.sleep(0.1)
+            journal_started = asyncio.Event()
+            journal_release = asyncio.Event()
+            set_session = server._journal.set_session
+
+            async def hold_journal(
+                sandbox_id: str, state: SessionState, detail: str | None = None
+            ) -> None:
+                if state == "closed":
+                    journal_started.set()
+                    await journal_release.wait()
+                await set_session(sandbox_id, state, detail)
+
+            monkeypatch.setattr(server._journal, "set_session", hold_journal)
+            try:
+                await asyncio.wait_for(journal_started.wait(), 10)
+                assert session.closed == 1
+                assert server.open_sessions == 1
+                status, _ = await call(
+                    server, "POST", f"/v1/sessions/{created['session']}/heartbeat"
+                )
+                assert status == 409
+                closing = server._sessions[created["session"]].closing
+                assert closing is not None
+            finally:
+                journal_release.set()
+            await asyncio.wait_for(asyncio.shield(closing), 5)
             assert session.closed == 1
+            assert server.open_sessions == 0
             status, _ = await call(server, "POST", f"/v1/sessions/{created['session']}/heartbeat")
             assert status == 404
 

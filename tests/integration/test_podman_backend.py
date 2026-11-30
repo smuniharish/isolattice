@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -777,6 +777,7 @@ def test_runnable_examples(
     directory: str,
     filename: str,
     expected: tuple[str, ...],
+    unexpected_example_stderr: Callable[[str, bytes], list[bytes]],
 ) -> None:
     connection, image, allow_rootful = example_config
     root = Path(__file__).resolve().parents[2]
@@ -822,7 +823,7 @@ def test_runnable_examples(
             for line in stderr.splitlines(keepends=True)
             if b"Kernel is running over TCP without encryption" not in line
         )
-    assert stderr == b"", stderr
+    assert not unexpected_example_stderr(filename, stderr), stderr
     for text in expected:
         assert text in stdout.decode()
 

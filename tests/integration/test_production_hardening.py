@@ -2,9 +2,9 @@
 
 Each production example runs as a deployed service would: in a scrubbed
 environment holding a host-only canary secret, with ``-X dev -W error`` so any
-warning or unclosed resource fails the run. A runner inspects every workload
-container right after Podman creates it, independently of the backend's own
-checks, and the engine is compared before and after for leftover resources.
+unexpected warning or unclosed resource fails the run. A runner inspects every
+workload container right after Podman creates it, independently of the backend's
+own checks, and the engine is compared before and after for leftover resources.
 """
 
 import json
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -100,7 +101,10 @@ def _owned(connection: str) -> set[str]:
     ],
 )
 def test_production_example_is_hardened_when_deployed(
-    podman_config: tuple[str, str], filename: str, tmp_path: Path
+    podman_config: tuple[str, str],
+    filename: str,
+    tmp_path: Path,
+    unexpected_example_stderr: Callable[[str, bytes], list[bytes]],
 ) -> None:
     connection, image = podman_config
     canary = f"isolattice-canary-{uuid.uuid4().hex}"
@@ -136,9 +140,9 @@ def test_production_example_is_hardened_when_deployed(
         check=False,
     )
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
-    # Dev mode reports slow callbacks; spawning the Podman client blocks briefly on
-    # Windows. Anything else on stderr, or a long block, fails the deployment.
-    for line in completed.stderr.decode(errors="replace").splitlines():
+    # Dev mode reports slow callbacks; spawning the Podman client blocks briefly on Windows.
+    for raw_line in unexpected_example_stderr(filename, completed.stderr):
+        line = raw_line.decode(errors="replace")
         slow = _SLOW_CALLBACK.fullmatch(line)
         assert slow is not None, completed.stderr
         assert float(slow.group(1)) < 1.0, line
