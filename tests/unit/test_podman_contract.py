@@ -22,6 +22,7 @@ from isolattice import (
     SandboxError,
     SandboxExecutionError,
     SandboxPolicy,
+    TerminationReport,
     TerminationVerificationError,
 )
 from isolattice.backend import Boundary
@@ -72,6 +73,111 @@ def test_instance_cleanup_retries_after_a_transient_engine_failure(
         assert attempts == 2
 
     asyncio.run(check())
+
+
+def test_pod_cleanup_never_removes_a_replacement_by_reused_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox_id = "b" * 32
+    name = f"isolattice-{sandbox_id}"
+    original, replacement = "a" * 64, "c" * 64
+    current: str | None = original
+    removals: list[str] = []
+
+    async def owned(kind: str, inspected: str) -> dict[str, object] | None:
+        nonlocal current
+        assert (kind, inspected) == ("pod", name)
+        if current is None:
+            return None
+        identity = current
+        current = replacement
+        return {"Id": identity, "CreateInfra": False}
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        nonlocal current
+        if operation == "pod existence check":
+            assert args[-1] == original
+            return _cli.CommandResult(b"", b"", 1)
+        assert operation == "pod removal"
+        removals.append(args[-1])
+        if args[-1] == name:
+            current = None
+            return _cli.CommandResult(b"", b"", 0)
+        assert args[-1] == original
+        raise SandboxBackendError("the original pod disappeared")
+
+    async def check() -> None:
+        session = podman._PodmanSession(engine(), sandbox_id=sandbox_id)
+        session._pod_name = name
+        monkeypatch.setattr(session, "_owned", owned)
+        monkeypatch.setattr(podman, "_invoke", invoke)
+        with pytest.raises(SandboxBackendError, match="original pod"):
+            await session.close()
+        assert current == replacement
+        assert not session._closed
+        await session.close()
+        assert current == replacement
+        assert session._closed
+        assert removals == [original]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
+def test_reconcile_retains_instance_resources_until_container_release_is_verified(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    attempts = 0
+    closes = 0
+    sandbox_id = "b" * 32
+    execution_id = "c" * 32
+    identifier = "a" * 64
+
+    async def probe(self: PodmanBackend) -> podman._Engine:
+        return engine()
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        assert operation == "owned container listing"
+        return _cli.CommandResult(identifier.encode(), b"", 0)
+
+    async def rebuild(_: podman._Engine, container_id: str, owner: str) -> Boundary:
+        return Boundary(container_id, "owned", owner, execution_id, start_requested=True)
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            if failure == "unknown":
+                return TerminationReport(boundary.boundary_id, 1, 1, "unknown", False)
+            if failure == "wrong-identity":
+                return TerminationReport("different-boundary", 1, 2, "terminated", True)
+            if failure == "unreleased":
+                return TerminationReport(boundary.boundary_id, 1, 2, "terminated", False)
+            raise TerminationVerificationError("injected unknown container state")
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    async def close(self: object) -> None:
+        nonlocal closes
+        closes += 1
+
+    monkeypatch.setattr(PodmanBackend, "_probe", probe)
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    monkeypatch.setattr(PodmanBackend, "_reconciled_boundary", staticmethod(rebuild))
+    monkeypatch.setattr(podman._PodmanSession, "terminate", terminate)
+    monkeypatch.setattr(podman._PodmanSession, "close", close)
+    target = PodmanBackend(connection="test", image="image")
+    with pytest.raises(TerminationVerificationError):
+        asyncio.run(target.reconcile(sandbox_id, SandboxPolicy().termination))
+    assert closes == 0
+    reports = asyncio.run(target.reconcile(sandbox_id, SandboxPolicy().termination))
+    assert len(reports) == 1
+    assert reports[0].resources_released
+    assert attempts == 2
+    assert closes == 1
 
 
 def configuration() -> dict[str, object]:

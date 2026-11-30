@@ -124,13 +124,13 @@ categories:
   - id: remote
     category: 11
     status: partial
-    features: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
+    features: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, cleanup-deadlines, isolated-lease-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
     api: docs/architecture/03-public-api-specification.md
     architecture: [docs/architecture/15-remote-backend-protocol.md]
     examples: examples/11-remote-execution/README.md
     security: docs/security/threat-model.md
     planned_tests: [partition-acceptance]
-    implemented: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
+    implemented: [endpoint-registry, capability-negotiation, health-capacity, authn-authz-owner, heartbeat-leases-expiry, durable-idempotency, orphan-cleanup, cleanup-deadlines, isolated-lease-cleanup, boundary-verification, priority, round-robin, least-loaded, lowest-latency, capability-aware, failover, migration-restart-boundaries]
     tests: [tests/unit/test_remote.py, tests/integration/test_remote_podman.py, tests/integration/test_podman_backend.py]
     runnable_examples: [examples/11-remote-execution/podman_remote.py]
   - id: snapshots

@@ -53,9 +53,10 @@ Unreconciled sessions: 0
 
 ## Cleanup
 
-The client `Sandbox` and instance release the remote session when they exit. The
-server terminates any session whose lease expires and, after a restart, removes
-the sessions its journal still lists.
+The client `Sandbox` and instance request remote session cleanup when they exit.
+The server also starts cleanup when a lease expires and reconciles unfinished
+journal records after a restart. Incomplete cleanup raises and remains owned for
+retry; it is not proof of release. Only one server may use a journal at a time.
 
 ## Security
 

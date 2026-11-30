@@ -38,7 +38,13 @@ from ..models import (
     TerminationReport,
     _positive_number,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    Observation,
+    TerminationDriver,
+    _require_terminated,
+    terminate_boundary,
+)
 from . import _bootstrap
 from ._cli import (
     CommandError,
@@ -671,13 +677,15 @@ class DockerBackend(Backend):
                         f"cannot prove ownership of container {identifier[:12]} by identity"
                     )
                 boundary = Boundary(identifier, name, sandbox_id, execution, start_requested=True)
-                reports.append(await session.terminate(boundary, policy, asyncio.Event()))
+                report = await session.terminate(boundary, policy, asyncio.Event())
+                reports.append(_require_terminated(report, boundary.boundary_id))
             except BaseException as error:
                 failures.append(error)
-        try:
-            await session.close()
-        except BaseException as error:
-            failures.append(error)
+        if not failures:
+            try:
+                await session.close()
+            except BaseException as error:
+                failures.append(error)
         raise_combined("Docker reconciliation failed", *failures)
         return tuple(reports)
 

@@ -84,6 +84,8 @@ if TYPE_CHECKING:
 
     from aiohttp.typedefs import Handler, Middleware
 
+    from ._journal import SessionRecord
+
 __all__ = ["Authenticator", "RemoteAdmission", "RemoteServer", "TokenAuthenticator"]
 
 _TICKET_SECONDS = 60.0
@@ -207,6 +209,7 @@ class _Session:
     tombstones: set[str] = field(default_factory=set)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closing: asyncio.Task[None] | None = None
+    closing_started: float | None = None
     backend_closed: bool = False
 
 
@@ -315,8 +318,8 @@ class RemoteServer:
         port: TCP port; ``0`` picks a free port, see :attr:`url`.
         ssl_context: Server TLS context; require client certificates in it for mTLS.
         admission: Optional server-side policy admission.
-        max_sessions: Maximum concurrently open sessions.
-        lease_seconds: Sessions without a heartbeat for this long are terminated.
+        max_sessions: Maximum sessions owned, including unresolved cleanup.
+        lease_seconds: Sessions without a heartbeat for this long begin cleanup.
         termination: Termination policy for lease expiry, shutdown and reconciliation.
 
     Raises:
@@ -382,6 +385,7 @@ class RemoteServer:
         self._shutdown_task: asyncio.Task[None] | None = None
         self._admission_barrier: asyncio.Task[tuple[asyncio.Task[_wire.JSON], ...]] | None = None
         self._reconciliation_task: asyncio.Task[None] | None = None
+        self._reconciliations: dict[str, asyncio.Task[None]] = {}
         self._runner_cleanup: asyncio.Task[None] | None = None
         self._journal_cleanup: asyncio.Task[None] | None = None
         self._accepting = False
@@ -401,8 +405,8 @@ class RemoteServer:
 
     @property
     def open_sessions(self) -> int:
-        """Sessions currently open or being created, as reported by ``/v1/health``."""
-        return len(self._sessions) + len(self._pending)
+        """Owned sessions, including preparation and unresolved release."""
+        return len(self._sessions.keys() | self._preparing | self._unreconciled.keys())
 
     async def __aenter__(self) -> Self:
         await self.start()
@@ -454,7 +458,17 @@ class RemoteServer:
                 "status": 503,
             }
         )
-        await self._reconcile_lost()
+        records = await self._journal.unfinished_sessions()
+        if records:
+            for record in records:
+                self._unreconciled[record.sandbox_id] = "session reconciliation pending"
+            reconciliation = self._start_reconciliation()
+            deadline = asyncio.get_running_loop().time() + self._termination.cleanup_deadline
+            interrupted = await wait_until(reconciliation, deadline)
+            if interrupted is not None:
+                raise interrupted
+            if reconciliation.done():
+                reconciliation.result()
         if self._closing:
             raise SandboxStateError("the remote server is closing")
         application = web.Application(client_max_size=_MAX_BODY, middlewares=[self._middleware()])
@@ -475,6 +489,7 @@ class RemoteServer:
         self._url = f"{'https' if self._ssl is not None else 'http'}://{host}:{address[1]}"
         self._accepting = True
         self._maintenance = asyncio.create_task(self._maintain(), name="isolattice-remote-leases")
+        self._maintenance.add_done_callback(self._maintenance_finished)
 
     async def close(self) -> None:
         """Stop serving and verify release, retaining failed cleanup for a retry."""
@@ -495,6 +510,11 @@ class RemoteServer:
             _logger.warning(
                 "remote owned task %s failed: %s", task.get_name(), type(error).__name__
             )
+
+    def _maintenance_finished(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            self._accepting = False
+            self._observe_task(task)
 
     async def _shutdown(self) -> None:
         deadline = asyncio.get_running_loop().time() + self._termination.cleanup_deadline
@@ -529,6 +549,7 @@ class RemoteServer:
                 error = self._maintenance.exception()
                 if error is not None:
                     failures.append(error)
+                    self._maintenance = None
         if self._admission_barrier is None:
 
             async def accepted() -> tuple[asyncio.Task[_wire.JSON], ...]:
@@ -545,22 +566,37 @@ class RemoteServer:
                     failures.append(
                         TerminationVerificationError("remote session preparation is still running")
                     )
-        for session in tuple(self._sessions.values()):
+        session_closures = [
+            (session, self._start_session_close(session))
+            for session in tuple(self._sessions.values())
+        ]
+        for session, cleanup in session_closures:
             await wait(
-                self._start_session_close(session),
+                cleanup,
                 f"remote session {session.sandbox_id} cleanup is still running",
             )
         if failures:
             raise_combined("remote server shutdown failed", *failures)
-        if self._unreconciled:
-            task = self._reconciliation_task
-            if task is None or task.done():
-                task = asyncio.create_task(self._reconcile_lost())
-                task.add_done_callback(self._observe_task)
-                self._reconciliation_task = task
+        task = self._reconciliation_task
+        if (
+            task is not None
+            and not task.done()
+            and not await wait(task, "remote session reconciliation is still running")
+        ):
+            raise_combined("remote server shutdown failed", *failures)
+        if (
+            self._unreconciled
+            or self._reconciliations
+            or (
+                task is not None
+                and task.done()
+                and (task.cancelled() or task.exception() is not None)
+            )
+        ):
+            task = self._start_reconciliation()
             if not await wait(task, "remote session reconciliation is still running"):
                 raise_combined("remote server shutdown failed", *failures)
-            if self._unreconciled:
+            if self._unreconciled or self._reconciliations:
                 raise TerminationVerificationError(
                     "remote sessions remain unreconciled; their resources are still owned"
                 )
@@ -730,7 +766,7 @@ class RemoteServer:
                 if existing is None:
                     if not self._accepting:
                         raise _ApiError("state", 409, "the remote server is shutting down")
-                    if len(self._sessions) + len(self._pending) >= self._max_sessions:
+                    if self.open_sessions >= self._max_sessions:
                         raise _ApiError("capacity", 503, "the remote server is at capacity")
                     sandbox_id = uuid.uuid4().hex
                     self._preparing.add(sandbox_id)
@@ -773,6 +809,7 @@ class RemoteServer:
         body = _wire.fields(await _body(request), "session request", "policy")
         _wire.decode_policy(body["policy"])
         digest = _wire.digest(body)
+        deadline = asyncio.get_running_loop().time() + self._termination.cleanup_deadline
         async with self._admission_lock:
             operation = await self._journal.operation(owner, key)
             if operation is None:
@@ -796,8 +833,17 @@ class RemoteServer:
         if sandbox_id is None:
             raise TerminationVerificationError("the accepted admission has no session identity")
         if pending is not None:
+            interrupted = await wait_until(pending, deadline)
+            if not pending.done():
+                raise_combined(
+                    "remote admission reconciliation cancelled or incomplete",
+                    interrupted,
+                    TerminationVerificationError("remote session preparation is still running"),
+                )
+            if interrupted is not None:
+                raise interrupted
             try:
-                await asyncio.shield(pending)
+                pending.result()
             except asyncio.CancelledError:
                 raise
             except BaseException as error:
@@ -810,7 +856,7 @@ class RemoteServer:
         if session is not None:
             if session.owner != owner:
                 raise _ApiError("not_found", 404, "the remote session does not exist")
-            await self._close_session(session)
+            await self._close_session(session, deadline=deadline)
         record = await self._journal.session(sandbox_id)
         if record is None or record.owner != owner or record.state != "closed":
             raise TerminationVerificationError(
@@ -930,7 +976,7 @@ class RemoteServer:
             return web.json_response({})
         if session.owner != request[_OWNER]:
             raise _ApiError("not_found", 404, "the remote session does not exist")
-        await asyncio.shield(self._close_session(session))
+        await self._close_session(session)
         return web.json_response({})
 
     async def _create_execution(self, request: web.Request) -> web.Response:
@@ -1308,10 +1354,15 @@ class RemoteServer:
         await execution.frames.put((CHANNEL_EXIT, struct.pack(">q", execution.exit_code)))
 
     async def _attach(self, request: web.Request) -> web.StreamResponse:
-        ticket = self._tickets.pop(request.headers.get(TICKET_HEADER, ""), None)
+        token = request.headers.get(TICKET_HEADER, "")
+        ticket = self._tickets.get(token)
         loop = asyncio.get_running_loop()
-        if ticket is None or ticket.deadline < loop.time():
+        if ticket is None:
             raise _ApiError("unauthorized", 401, "the attach ticket is not valid")
+        if ticket.deadline < loop.time():
+            await self._expire_ticket(token, ticket)
+            raise _ApiError("unauthorized", 401, "the attach ticket is not valid")
+        del self._tickets[token]
         session = self._sessions.get(ticket.sandbox_id)
         if session is None or session.owner != ticket.owner or session.closing is not None:
             raise _ApiError("not_found", 404, "the remote session does not exist")
@@ -1321,24 +1372,51 @@ class RemoteServer:
         execution.ticket = None
         socket = web.WebSocketResponse(max_msg_size=MAX_FRAME, heartbeat=20.0)
         execution.attached = socket
-        await socket.prepare(request)
-        sender = asyncio.create_task(self._send_frames(socket, execution))
+        terminal_sent = asyncio.Event()
+        sender: asyncio.Task[None] | None = None
+        failure: BaseException | None = None
         try:
+            await socket.prepare(request)
+            sender = asyncio.create_task(self._send_frames(socket, execution, terminal_sent))
             # The receiver ends when either side closes; an early client disconnect
             # leaves the sender waiting for frames, so it is cancelled below.
             await self._receive_frames(socket, execution, execution.process)
-        finally:
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+        except BaseException as error:
+            failure = error
+
+        async def cleanup(execution: _Execution) -> None:
+            if not terminal_sent.is_set() and execution.failure is None:
+                execution.failure = SandboxBackendError("the remote attach connection was lost")
+            async with session.lock:
+                self._start_execution_termination(session, execution, session.policy.termination)
+            if sender is not None:
+                sender.cancel()
+                outcome = await settle(sender)
+                if outcome.error is not None and not isinstance(
+                    outcome.error, asyncio.CancelledError
+                ):
+                    _logger.warning("remote attach sender failed: %s", type(outcome.error).__name__)
+                    if execution.failure is not None and execution.failure.__cause__ is None:
+                        execution.failure.__cause__ = outcome.error
             await socket.close()
+
+        cleaned = await settle(asyncio.create_task(cleanup(execution)))
+        if failure is not None:
+            raise_with_cleanup(
+                "remote attach and cleanup failed", failure, cleaned.error, cleaned.interrupted
+            )
+        raise_combined("remote attach cleanup failed", cleaned.error, cleaned.interrupted)
         return socket
 
     @staticmethod
-    async def _send_frames(socket: web.WebSocketResponse, execution: _Execution) -> None:
+    async def _send_frames(
+        socket: web.WebSocketResponse, execution: _Execution, terminal_sent: asyncio.Event
+    ) -> None:
         while True:
             channel, data = await execution.frames.get()
             await socket.send_bytes(bytes((channel,)) + data)
             if channel in (CHANNEL_EXIT, CHANNEL_FAILED):
+                terminal_sent.set()
                 await socket.close()
                 return
 
@@ -1395,18 +1473,25 @@ class RemoteServer:
                     ("no boundary was allocated",),
                 )
                 return web.json_response(_wire.encode_report(report))
-            if execution.termination is None or (
-                execution.termination.done()
-                and (
-                    execution.termination.cancelled()
-                    or execution.termination.exception() is not None
-                )
-            ):
-                execution.termination = asyncio.create_task(
-                    self._terminate(session, execution, policy)
-                )
-            termination = execution.termination
-        report = await asyncio.shield(termination)
+            termination = self._start_execution_termination(session, execution, policy)
+        deadline = asyncio.get_running_loop().time() + min(
+            policy.cleanup_deadline, self._termination.cleanup_deadline
+        )
+        interrupted = await wait_until(termination, deadline)
+        if not termination.done():
+            raise_combined(
+                "remote execution termination cancelled or incomplete",
+                interrupted,
+                TerminationVerificationError("remote execution termination is still running"),
+            )
+        outcome = await settle(termination)
+        raise_combined(
+            "remote execution termination cancelled or failed",
+            interrupted,
+            outcome.interrupted,
+            outcome.error,
+        )
+        report = termination.result()
         return web.json_response(
             _wire.encode_report(_remote_report(report, f"{session.sandbox_id}/{execution_id}"))
         )
@@ -1414,6 +1499,36 @@ class RemoteServer:
     async def _force_execution(self, request: web.Request) -> web.Response:
         self._execution(request, self._owned(request)).force.set()
         return web.json_response({})
+
+    def _start_execution_termination(
+        self, session: _Session, execution: _Execution, policy: TerminationPolicy
+    ) -> asyncio.Task[TerminationReport]:
+        task = execution.termination
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            task = asyncio.create_task(
+                self._terminate(session, execution, policy),
+                name=f"isolattice-remote-execution-{execution.execution_id}-cleanup",
+            )
+            task.add_done_callback(self._observe_task)
+            execution.termination = task
+        return task
+
+    async def _expire_ticket(self, token: str, ticket: _Ticket) -> None:
+        session = self._sessions.get(ticket.sandbox_id)
+        if session is None:
+            self._tickets.pop(token, None)
+            return
+        async with session.lock:
+            if self._tickets.get(token) is not ticket:
+                return
+            del self._tickets[token]
+            execution = session.executions.get(ticket.execution_id)
+            if execution is None or execution.ticket != token or execution.attached is not None:
+                return
+            execution.ticket = None
+            if execution.failure is None:
+                execution.failure = SandboxBackendError("the remote attach ticket expired")
+            self._start_execution_termination(session, execution, session.policy.termination)
 
     async def _terminate(
         self, session: _Session, execution: _Execution, policy: TerminationPolicy
@@ -1508,36 +1623,68 @@ class RemoteServer:
             session.closing.done()
             and (session.closing.cancelled() or session.closing.exception() is not None)
         ):
-            session.closing = asyncio.create_task(self._finish_session(session))
+            session.closing_started = asyncio.get_running_loop().time()
+            session.closing = asyncio.create_task(
+                self._finish_session(session),
+                name=f"isolattice-remote-session-{session.sandbox_id}-cleanup",
+            )
             session.closing.add_done_callback(self._observe_task)
         return session.closing
 
-    async def _close_session(self, session: _Session) -> None:
-        await asyncio.shield(self._start_session_close(session))
+    async def _close_session(self, session: _Session, *, deadline: float | None = None) -> None:
+        task = self._start_session_close(session)
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + self._termination.cleanup_deadline
+        interrupted = await wait_until(task, deadline)
+        if not task.done():
+            reason = "remote session cleanup is still running"
+            self._unreconciled[session.sandbox_id] = reason
+            raise_combined(
+                "remote session close cancelled or incomplete",
+                interrupted,
+                TerminationVerificationError(reason),
+            )
+        outcome = await settle(task)
+        raise_combined(
+            "remote session close cancelled or failed",
+            interrupted,
+            outcome.interrupted,
+            outcome.error,
+        )
 
     async def _finish_session(self, session: _Session) -> None:
         failures: list[BaseException] = []
+        cleanup_failures: list[BaseException] = []
         terminations: list[asyncio.Task[TerminationReport]] = []
+        released_recorded = False
+        if not session.backend_closed:
+            try:
+                await self._journal.set_session(session.sandbox_id, "closing")
+                await self._journal.set_session(session.sandbox_id, "cleanup_pending")
+            except BaseException as error:
+                failures.append(error)
         async with session.lock:
-            for execution in session.executions.values():
-                termination = execution.termination
-                if termination is None or (
-                    termination.done()
-                    and (termination.cancelled() or termination.exception() is not None)
-                ):
-                    termination = asyncio.create_task(
-                        self._terminate(session, execution, session.policy.termination)
-                    )
-                    execution.termination = termination
-                terminations.append(termination)
+            terminations.extend(
+                self._start_execution_termination(session, execution, session.policy.termination)
+                for execution in session.executions.values()
+            )
         for termination in terminations:
             settled = await settle(termination)
             if settled.error is not None:
-                failures.append(settled.error)
-        if not failures and not session.backend_closed:
+                cleanup_failures.append(settled.error)
+            if settled.interrupted is not None:
+                failures.append(settled.interrupted)
+        if not cleanup_failures and not session.backend_closed:
             try:
                 await session.backend.close()
                 session.backend_closed = True
+            except BaseException as error:
+                cleanup_failures.append(error)
+        failures.extend(cleanup_failures)
+        if not cleanup_failures and session.backend_closed:
+            try:
+                await self._journal.set_session(session.sandbox_id, "released")
+                released_recorded = True
             except BaseException as error:
                 failures.append(error)
         if not failures:
@@ -1548,10 +1695,11 @@ class RemoteServer:
         if failures:
             reason = f"session cleanup failed: {type(failures[0]).__name__}"
             self._unreconciled[session.sandbox_id] = reason
-            try:
-                await self._journal.set_session(session.sandbox_id, "unreconciled", reason)
-            except BaseException as error:
-                failures.append(error)
+            if not released_recorded:
+                try:
+                    await self._journal.set_session(session.sandbox_id, "unreconciled", reason)
+                except BaseException as error:
+                    failures.append(error)
         else:
             self._unreconciled.pop(session.sandbox_id, None)
             self._sessions.pop(session.sandbox_id, None)
@@ -1561,9 +1709,10 @@ class RemoteServer:
         raise_combined("remote session cleanup failed", *failures)
 
     async def _reconcile_lost(self) -> None:
-        for record in await self._journal.unfinished_sessions():
-            if record.sandbox_id in self._sessions or record.sandbox_id in self._preparing:
-                continue
+        await asyncio.shield(self._start_reconciliation())
+
+    async def _reconcile_record(self, record: SessionRecord) -> None:
+        if record.state != "released":
             try:
                 reports = await self._backend.reconcile(record.sandbox_id, self._termination)
                 for report in reports:
@@ -1578,17 +1727,85 @@ class RemoteServer:
                         "reconciliation and journal update failed", error, journal_error
                     )
                 _logger.warning("remote session %s is unreconciled: %s", record.sandbox_id, reason)
-                continue
-            try:
-                await self._journal.set_session(
-                    record.sandbox_id, "closed", f"reconciled {len(reports)} boundaries"
+                return
+            detail = f"reconciled {len(reports)} boundaries"
+        else:
+            detail = "release verified"
+        try:
+            if record.state != "released":
+                await self._journal.set_session(record.sandbox_id, "released", detail)
+            await self._journal.set_session(record.sandbox_id, "closed", detail)
+        except BaseException as error:
+            self._unreconciled[record.sandbox_id] = (
+                f"reconciliation journal update failed: {type(error).__name__}"
+            )
+            raise
+        self._unreconciled.pop(record.sandbox_id, None)
+
+    async def _reconcile_batch(self, *, prune: bool) -> None:
+        deadline = asyncio.get_running_loop().time() + self._termination.cleanup_deadline
+        records = await self._journal.unfinished_sessions()
+        previously_owned = set(self._reconciliations)
+        pending = iter(
+            record
+            for record in records
+            if record.sandbox_id not in self._sessions
+            and record.sandbox_id not in self._preparing
+            and record.sandbox_id not in previously_owned
+        )
+        for record in records:
+            if (
+                record.sandbox_id not in self._sessions
+                and record.sandbox_id not in self._preparing
+                and record.sandbox_id not in previously_owned
+            ):
+                self._unreconciled.setdefault(record.sandbox_id, "session reconciliation pending")
+        failures: list[BaseException] = []
+        exhausted = False
+        while True:
+            for sandbox_id, task in tuple(self._reconciliations.items()):
+                if task.done():
+                    del self._reconciliations[sandbox_id]
+                    try:
+                        task.result()
+                    except BaseException as error:
+                        failures.append(error)
+            while not exhausted and len(self._reconciliations) < self._max_sessions:
+                record = next(pending, None)
+                if record is None:
+                    exhausted = True
+                    break
+                task = asyncio.create_task(
+                    self._reconcile_record(record),
+                    name=f"isolattice-remote-reconcile-{record.sandbox_id}",
                 )
-            except BaseException as error:
-                self._unreconciled[record.sandbox_id] = (
-                    f"reconciliation journal update failed: {type(error).__name__}"
-                )
-                raise
-            self._unreconciled.pop(record.sandbox_id, None)
+                task.add_done_callback(self._observe_task)
+                self._reconciliations[record.sandbox_id] = task
+            if not self._reconciliations:
+                break
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            done, _ = await asyncio.wait(
+                tuple(self._reconciliations.values()),
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+        if prune:
+            await self._journal.prune(time.time() - _JOURNAL_RETENTION)
+        raise_combined("remote reconciliation failed", *failures)
+
+    def _start_reconciliation(self, *, prune: bool = False) -> asyncio.Task[None]:
+        task = self._reconciliation_task
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._reconcile_batch(prune=prune), name="isolattice-remote-reconciliation"
+            )
+            task.add_done_callback(self._observe_task)
+            self._reconciliation_task = task
+        return task
 
     async def _maintain(self) -> None:
         loop = asyncio.get_running_loop()
@@ -1598,29 +1815,29 @@ class RemoteServer:
             now = loop.time()
             for key, ticket in list(self._tickets.items()):
                 if ticket.deadline < now:
-                    del self._tickets[key]
+                    await self._expire_ticket(key, ticket)
             for session in list(self._sessions.values()):
                 if session.lease_deadline < now and (
                     session.closing is None or (session.closing.done() and now >= next_reconcile)
                 ):
                     _logger.warning("remote session %s lease expired", session.sandbox_id)
-                    try:
-                        await self._close_session(session)
-                    except Exception as error:
-                        _logger.warning(
-                            "remote session %s could not be released: %s",
-                            session.sandbox_id,
-                            type(error).__name__,
-                        )
+                    self._start_session_close(session)
+                if (
+                    session.closing is not None
+                    and not session.closing.done()
+                    and session.closing_started is not None
+                    and now - session.closing_started >= self._termination.cleanup_deadline
+                    and session.sandbox_id not in self._unreconciled
+                ):
+                    self._unreconciled[session.sandbox_id] = (
+                        "remote session cleanup is still running"
+                    )
+                    _logger.warning(
+                        "remote session %s cleanup is still running", session.sandbox_id
+                    )
             if now >= next_reconcile:
                 next_reconcile = now + _RECONCILE_INTERVAL
-                try:
-                    await self._reconcile_lost()
-                    await self._journal.prune(time.time() - _JOURNAL_RETENTION)
-                except Exception as error:
-                    _logger.warning(
-                        "remote session reconciliation failed: %s", type(error).__name__
-                    )
+                self._start_reconciliation(prune=True)
 
 
 def _replay(response: _wire.JSON | None) -> web.Response:

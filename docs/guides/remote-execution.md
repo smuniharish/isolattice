@@ -19,7 +19,8 @@ python -m pip install ".[remote]"
 
 The server serves exactly one backend. Bind beyond loopback only with TLS; the
 constructor refuses otherwise. Keep the journal on durable storage, because a
-restarted server reconciles the sessions it lists.
+restarted server reconciles the sessions it lists. Run only one server per journal;
+the journal does not fence another server from reconciling its live sessions.
 
 ```python
 import asyncio
@@ -59,9 +60,9 @@ asyncio.run(serve())
 | `host`, `port` | `127.0.0.1`, `0` | Bind address; `0` picks a free port, see `server.url` |
 | `ssl_context` | `None` | Required beyond loopback; require client certificates in it for mTLS |
 | `admission` | `None` | A `RemoteAdmission` that rejects policies per owner |
-| `max_sessions` | `16` | Open sessions; further creates are rejected with HTTP 503 |
-| `lease_seconds` | `30` | 3 to 3600; a session without a heartbeat for this long is terminated |
-| `termination` | `TerminationPolicy()` | Used for lease expiry, shutdown and reconciliation |
+| `max_sessions` | `16` | Capacity includes open, preparing and unreconciled sessions; further creates are rejected with HTTP 503 |
+| `lease_seconds` | `30` | 3 to 3600; a session without a heartbeat for this long begins cleanup |
+| `termination` | `TerminationPolicy()` | Used for lease expiry, shutdown and reconciliation; `cleanup_deadline` bounds a caller's wait |
 
 To authenticate another way, for example with signed expiring tokens or an
 identity provider, subclass `isolattice.remote.Authenticator`, return the owner
@@ -70,9 +71,10 @@ identity provider, subclass `isolattice.remote.Authenticator`, return the owner
 and an authenticator that raises fails the request without creating a session; see
 [example 14](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_remote_authenticator.py).
 
-Leaving the context terminates and closes every session. `server.unreconciled`
-lists sessions whose resources could not be verified released, with the reason; the
-`/v1/health` endpoint reports their count.
+Leaving the context attempts to terminate and close every session. An incomplete
+shutdown raises; retain the server and retry `close()` rather than assuming release.
+`server.unreconciled` lists sessions whose resources could not be verified released,
+with the reason; the `/v1/health` endpoint reports their count.
 
 ## Connect a client
 
@@ -149,8 +151,9 @@ class NoNetwork(RemoteAdmission):
 | --- | --- |
 | Lost response to session creation | The client retries with the same idempotency key until `startup_timeout`; the server replays the stored response |
 | Acceptance still unknown | `SandboxBackendError`, no failover; an accepted session is released by lease expiry |
-| Client host disappears | Heartbeats stop; the server terminates the session when the lease expires |
-| Attach WebSocket drops | The execution fails with `SandboxBackendError` and its boundary is terminated; it is never reported as a clean exit |
+| Client host disappears | Heartbeats stop; the server starts session cleanup when the lease expires |
+| Attach WebSocket drops | The execution fails with `SandboxBackendError` and the server owns boundary cleanup; it is never reported as a clean exit |
+| Cleanup exceeds the deadline | The waiter receives `TerminationVerificationError`; cleanup remains owned and can be joined or retried |
 | Server process crashes | The restarted server answers interrupted operations with HTTP 503 and reconciles open sessions by owned labels |
 | Termination cannot be verified | `TerminationVerificationError` with the server's report |
 
@@ -166,6 +169,9 @@ class NoNetwork(RemoteAdmission):
   crun and make the checkpoint fail with runc (see [checkpoints](checkpoints.md)).
 - Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
   Kubernetes. Other server backends report such sessions as unreconciled.
+- The journal requires exclusive server ownership. Recovery also depends on trusted
+  engine or cluster ownership metadata, including the identity limitations in the
+  [protocol](../architecture/15-remote-backend-protocol.md#limitations).
 - Running workloads never move implicitly: failover applies only to new sessions.
 - The server is trusted to enforce what it reports. Its backend's threat model still
   applies: container, Pod and namespace backends share the server's kernel.

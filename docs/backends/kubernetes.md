@@ -247,9 +247,12 @@ labelled as owned by that sandbox and deletes, by UID, each one whose name match
 its execution label. In Job mode, owned Jobs are released first, together with
 their Pods, before any remaining standalone Pods. A backend configured with
 `workspace_bytes` then releases the sandbox's owner-labelled workspace claim by UID.
-Pods and claims whose ownership it cannot prove are left in place and
-reported in a combined `SandboxBackendError`. The remote server uses this after a
-crash.
+The claim UID observed in the listing is used as the deletion precondition, so a
+replacement after that listing is not deleted. The original workspace UID is not
+persisted across server restarts, so recovery still trusts the ownership label on
+the listed claim. Pods and claims whose ownership it cannot prove are left in place
+and reported in a combined `SandboxBackendError`. The remote server uses this after
+a crash.
 
 ## Limitations
 

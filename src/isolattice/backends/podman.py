@@ -40,7 +40,13 @@ from ..models import (
     TerminationReport,
     _positive_number,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    Observation,
+    TerminationDriver,
+    _require_terminated,
+    terminate_boundary,
+)
 from ._cli import (
     CommandError,
     CommandResult,
@@ -730,13 +736,15 @@ class PodmanBackend(Backend):
             try:
                 boundary = await self._reconciled_boundary(engine, identifier, sandbox_id)
                 if boundary is not None:
-                    reports.append(await session.terminate(boundary, policy, asyncio.Event()))
+                    report = await session.terminate(boundary, policy, asyncio.Event())
+                    reports.append(_require_terminated(report, boundary.boundary_id))
             except BaseException as error:
                 failures.append(error)
-        try:
-            await session.close()
-        except BaseException as error:
-            failures.append(error)
+        if not failures:
+            try:
+                await session.close()
+            except BaseException as error:
+                failures.append(error)
         raise_combined("Podman reconciliation failed", *failures)
         return tuple(reports)
 
@@ -1122,6 +1130,7 @@ class _PodmanSession(BackendSession):
         self._pod_name: str | None = None
         self._pod: tuple[str, str] | None = None
         self._holder_name: str | None = None
+        self._pod_ids: dict[str, str] = {}
         self._volume: str | None = None
         self._volume_ready = False
         self._marks: dict[str, int | None] = {}
@@ -1186,7 +1195,9 @@ class _PodmanSession(BackendSession):
                 or not budget.matches(data)
             ):
                 raise SandboxCapabilityError("Podman did not apply the instance budget to the pod")
-            self._pod = (_identifier(data.get("Id"), "pod inspection"), cgroup)
+            pod_id = _identifier(data.get("Id"), "pod inspection")
+            self._pod = (pod_id, cgroup)
+            self._pod_ids[pod] = pod_id
         if workspace:
             volume = f"isolattice-{self._sandbox_id}-workspace"
             self._volume = volume
@@ -1249,6 +1260,8 @@ class _PodmanSession(BackendSession):
         await _invoke(self._engine, "workspace holder start", "pod", "start", holder)
         pod = await self._owned("pod", holder)
         held = await self._owned("volume", volume)
+        if pod is not None:
+            self._pod_ids[holder] = _identifier(pod.get("Id"), "workspace holder inspection")
         count = held.get("MountCount") if held is not None else None
         if (
             pod is None
@@ -1274,14 +1287,30 @@ class _PodmanSession(BackendSession):
                 continue
             try:
                 data = await self._owned(kind, name)
+                known = self._pod_ids.get(name) if kind == "pod" else None
                 if data is None:
+                    if known is not None and await self._pod_exists(known):
+                        raise TerminationVerificationError("an owned Podman pod changed name")
                     continue
+                target = name
+                if kind == "pod":
+                    target = _identifier(data.get("Id"), "pod inspection")
+                    if known is not None and target != known:
+                        if await self._pod_exists(known):
+                            raise TerminationVerificationError("an owned Podman pod changed name")
+                        continue
+                    self._pod_ids[name] = target
                 if kind == "pod" and data.get("CreateInfra") is True:
                     # Only the workspace holder has an infra container; it must stop first.
-                    await _invoke(self._engine, "workspace holder stop", "pod", "stop", name)
+                    await _invoke(self._engine, "workspace holder stop", "pod", "stop", target)
                 # Without --force, removal fails rather than deleting live executions.
-                await _invoke(self._engine, f"{kind} removal", kind, "rm", name)
-                if await self._owned(kind, name) is not None:
+                await _invoke(self._engine, f"{kind} removal", kind, "rm", target)
+                exists = (
+                    await self._pod_exists(target)
+                    if kind == "pod"
+                    else await self._owned(kind, name) is not None
+                )
+                if exists:
                     raise TerminationVerificationError(f"Podman {kind} {name} still exists")
             except BaseException as error:
                 failures.append(error)
@@ -1292,6 +1321,12 @@ class _PodmanSession(BackendSession):
                 failures.append(error)
         raise_combined("Podman instance resource cleanup failed", *failures)
         self._closed = True
+
+    async def _pod_exists(self, identifier: str) -> bool:
+        result = await _invoke(
+            self._engine, "pod existence check", "pod", "exists", identifier, accepted=(0, 1)
+        )
+        return result.returncode == 0
 
     def _instance_arguments(self) -> tuple[str, ...]:
         args: list[str] = (

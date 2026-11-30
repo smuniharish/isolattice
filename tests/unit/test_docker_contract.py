@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import json
 from collections.abc import Callable
 from decimal import Decimal
 
@@ -19,6 +20,8 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxExecutionError,
     SandboxPolicy,
+    TerminationReport,
+    TerminationVerificationError,
 )
 from isolattice.backend import Boundary
 from isolattice.backends import _bootstrap, docker
@@ -79,6 +82,63 @@ def test_instance_cleanup_retries_after_a_transient_engine_failure(
         assert attempts == 2
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
+def test_reconcile_retains_instance_resources_until_container_release_is_verified(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    attempts = 0
+    closes = 0
+    identifier = "a" * 64
+
+    async def probe(self: DockerBackend) -> docker._Engine:
+        return engine(podman=False)
+
+    async def invoke(
+        _: docker._Engine, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes]:
+        if operation == "owned container listing":
+            return identifier.encode(), b""
+        assert operation == "container reconciliation"
+        inspection = {
+            "Name": f"/isolattice-{SANDBOX}-{EXECUTION}",
+            "Config": {
+                "Labels": {docker._OWNER_LABEL: SANDBOX, docker._EXECUTION_LABEL: EXECUTION}
+            },
+        }
+        return json.dumps(inspection).encode(), b""
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            if failure == "unknown":
+                return TerminationReport(boundary.boundary_id, 1, 1, "unknown", False)
+            if failure == "wrong-identity":
+                return TerminationReport("different-boundary", 1, 2, "terminated", True)
+            if failure == "unreleased":
+                return TerminationReport(boundary.boundary_id, 1, 2, "terminated", False)
+            raise TerminationVerificationError("injected unknown container state")
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    async def close(self: object) -> None:
+        nonlocal closes
+        closes += 1
+
+    monkeypatch.setattr(DockerBackend, "_probe", probe)
+    monkeypatch.setattr(docker, "_invoke", invoke)
+    monkeypatch.setattr(docker._DockerSession, "terminate", terminate)
+    monkeypatch.setattr(docker._DockerSession, "close", close)
+    target = DockerBackend(host="h", image="i")
+    with pytest.raises(TerminationVerificationError):
+        asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+    assert closes == 0
+    reports = asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+    assert len(reports) == 1
+    assert reports[0].resources_released
+    assert attempts == 2
+    assert closes == 1
 
 
 def test_available_report_never_claims_isolation_or_unimplemented_features() -> None:
