@@ -9,10 +9,10 @@ Isolattice can run workloads on another machine in two ways:
   `RemoteBackend`. The server owns enforcement, leases and cleanup, and reconciles
   its sessions after a crash. This guide covers the service.
 
-Install the extra on both hosts:
+Install the extra from a source checkout on both hosts:
 
 ```bash
-pip install "isolattice[remote]"
+python -m pip install ".[remote]"
 ```
 
 ## Run a server

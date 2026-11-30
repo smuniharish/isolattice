@@ -20,9 +20,10 @@ local = Sandbox(backend=backend, artifact_store=LocalArtifactStore("artifacts"))
 remote = Sandbox(backend=backend, artifact_store=S3ArtifactStore(bucket="sandbox-artifacts"))
 ```
 
-`S3ArtifactStore` needs the `s3` extra: `pip install "isolattice[s3]"`.
-Ed25519 implementations need `pip install "isolattice[signing]"`. An S3 endpoint
-must enforce `If-None-Match: *` on writes and ETag `If-Match` on deletes. Test
+`S3ArtifactStore` needs the `s3` extra, and Ed25519 implementations need
+`signing`; see [installation](../getting-started/installation.md) for installing
+extras from the source checkout. An S3 endpoint must enforce `If-None-Match: *`
+on writes and ETag `If-Match` on deletes. Test
 those conditions on the actual endpoint: a server that silently ignores
 conditional headers is not supported. RustFS is covered by the live S3 suite;
 other implementations need their own verification.

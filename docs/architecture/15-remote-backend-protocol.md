@@ -3,8 +3,8 @@
 `isolattice.remote` serves one server-side `Backend` to authenticated clients over
 HTTP and a WebSocket. `RemoteServer` owns enforcement, sessions and cleanup;
 `RemoteBackend` is an ordinary `Backend`, so the client runtime keeps its policy
-validation, bounded streams, timeouts and verified-termination rules. Install it
-with `pip install "isolattice[remote]"` (aiohttp).
+validation, bounded streams, timeouts and verified-termination rules. Install the
+`remote` extra from a source checkout; see [installation](../getting-started/installation.md).
 
 ## Trust model
 
@@ -23,6 +23,10 @@ with `pip install "isolattice[remote]"` (aiohttp).
   server's `ssl.SSLContext` and with `client_certificate` on the endpoint.
 - Tokens never appear in `repr`, argv, logs or events. Workload stdin is never sent
   in a control request.
+- If contact is lost and termination cannot be verified, the outcome remains
+  unknown rather than being treated as a successful stop.
+
+![Trusted remote boundary; lost contact is not proof of termination](../assets/diagrams/remote-execution.png)
 
 ## Operations
 
@@ -73,8 +77,6 @@ lease expiry.
   their owned labels. Sessions that cannot be reconciled stay in `unreconciled` and
   in the health count; they are retried every 30 seconds.
 
-![Idempotent remote session creation and restart reconciliation](../assets/diagrams/remote-execution.png)
-
 ## Scheduling and failover
 
 `RemoteBackend` reports the weakest state of each capability across reachable
@@ -107,9 +109,10 @@ environment before restoring. Transfers are bounded at 16 GiB.
   On Windows, killing a virtual-environment launcher can leave the helper running
   until the server closes its WebSocket.
 - Moves need compatible engines on both servers (see the
-  [checkpoint architecture](14-checkpoint-architecture.md)), and established TCP
-  connections are closed by the move (crun) or prevent it (runc). The live test
-  uses two servers over one engine, so it is not cross-host evidence.
+  [checkpoint architecture](14-checkpoint-architecture.md)). Established TCP
+  connections are closed on crun unless `keep_connections=True` is requested;
+  runc refuses checkpoints with established TCP connections. The live test uses
+  two servers over one engine, so it is not cross-host evidence.
 
 See the [remote backend page](../backends/remote.md) and the
 [remote execution guide](../guides/remote-execution.md).

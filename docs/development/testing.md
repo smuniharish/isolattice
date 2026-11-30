@@ -74,8 +74,8 @@ AppContainer tests, on these platforms:
 | Other Linux distributions | Debian, Fedora, AlmaLinux, Rocky Linux, Amazon Linux, openSUSE Leap and Tumbleweed, Arch Linux, Alpine (musl), Void Linux (musl) containers as an unprivileged user | 3.12 and 3.14 |
 | BSD | FreeBSD, OpenBSD and NetBSD virtual machines | the system Python package |
 
-macOS and the BSDs run the core runtime, artifact stores and backend contracts.
-They have no native backend; use a container or Kubernetes backend there. The
+macOS runs the core and backend contracts, with a separate live Seatbelt suite.
+The BSDs run the core and backend contracts but have no native backend. The
 [tested platforms](../reference/tested-platforms.md) page lists every CI job,
 including the live backend jobs.
 

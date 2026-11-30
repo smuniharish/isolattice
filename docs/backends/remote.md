@@ -36,9 +36,10 @@ that host disappears, cleanup depends on the engine (for example the Kubernetes
 
 ## Isolattice remote service
 
-`pip install "isolattice[remote]"` adds `isolattice.remote`. A `RemoteServer` runs
-on the engine host and serves one backend; clients use `RemoteBackend` like any
-other backend.
+The `remote` extra in the source checkout adds `isolattice.remote`; see
+[installation](../getting-started/installation.md). A `RemoteServer` runs on the
+engine host and serves one backend; clients use `RemoteBackend` like any other
+backend.
 
 | | Remote engine | Remote service |
 | --- | --- | --- |
