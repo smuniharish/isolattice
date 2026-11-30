@@ -54,7 +54,7 @@ otel = [
 ]
 fastapi = [
   "fastapi>=0.165.0,<1",
-  "httpx2>=2.16.2,<3",
+  "httpx2>=2.17.0,<3",
 ]
 signing = [
   "cryptography>=50.0.2,<51.0.0",
@@ -73,7 +73,7 @@ Repository = "https://github.com/smuniharish/isolattice"
 [dependency-groups]
 test = [
   "coverage[toml]>=7.18.0",
-  "hypothesis>=6.170.26",
+  "hypothesis>=6.170.27",
   "ipykernel>=7.4.0,<8",
   "markdown>=3.11.4,<4",
   "nbclient>=0.11.0,<1",

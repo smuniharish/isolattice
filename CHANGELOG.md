@@ -13,6 +13,12 @@
 - Bound termination diagnostics and keep arbitrary backend error messages out
   of report notes while retaining failure causes.
 - Reconcile unknown remote admissions with owner-scoped journal evidence.
+- Retain one bounded-wait cleanup task per remote session, isolate expired-session
+  maintenance and journal verified release before final closure.
+- Reconcile container resources only after verified boundary release; pin observed
+  Kubernetes claim UIDs and Podman pod IDs for cleanup.
+- Update the FastAPI test client and Hypothesis dependencies, and document the
+  HTTPX2 URL-cache secret-handling limitation.
 - Track remote server startup through shutdown and retain failed listener or
   journal cleanup for retry.
 - Redact backend error messages and report notes from remote responses and

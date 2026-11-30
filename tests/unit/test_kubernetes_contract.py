@@ -23,6 +23,7 @@ from isolattice import (
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxPolicy,
+    TerminationReport,
     TerminationVerificationError,
     TransportProtocol,
 )
@@ -958,9 +959,9 @@ def test_reconcile_terminates_only_provably_owned_pods(monkeypatch: pytest.Monke
         selectors.extend(arg for arg in args if arg.startswith("--selector="))
         return listing, b"", 0
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> object:
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
         terminated.append(boundary)
-        return "report"
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
@@ -980,13 +981,14 @@ def test_reconcile_returns_every_report_and_rejects_bad_ids(
     async def invoke(*args: object, **kwargs: object) -> tuple[bytes, bytes, int]:
         return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> object:
-        return boundary.name
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
-    assert asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination)) == (NAME,)
+    reports = asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    assert reports == (TerminationReport(POD_UID, 1, 2, "terminated", True),)
     with pytest.raises(ValueError, match="sandbox_id"):
         asyncio.run(backend().reconcile("not-a-sandbox", SandboxPolicy().termination))
 
@@ -1429,16 +1431,19 @@ def test_reconcile_releases_jobs_first_and_skips_their_pods(
 
     async def terminate(
         self: kubernetes._KubernetesSession, boundary: Boundary, *args: object
-    ) -> object:
+    ) -> TerminationReport:
         terminated.append((self._cluster.jobs, boundary))
-        return boundary.name
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
     reports = asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
     assert operations == ["owned Job listing", "owned Pod listing"]
-    assert reports == (NAME, f"isolattice-{other}")
+    assert reports == (
+        TerminationReport(POD_UID, 1, 2, "terminated", True),
+        TerminationReport(standalone, 1, 2, "terminated", True),
+    )
     assert terminated == [
         (True, Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)),
         (False, Boundary(standalone, f"isolattice-{other}", SANDBOX, other, start_requested=True)),
@@ -1810,6 +1815,94 @@ def test_reconcile_releases_owned_claims_after_pods(monkeypatch: pytest.MonkeyPa
     order.clear()
     asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination))
     assert order == ["owned Pod listing", "owned PersistentVolumeClaim listing"]
+
+
+def test_reconcile_does_not_delete_a_claim_replaced_after_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = ClaimAPI()
+    claim = admitted_claim(
+        {
+            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "spec": {"resources": {"requests": {}}},
+        }
+    )
+    api.claim = claim
+    replacement_uid = "4f0e0d0c-0b0a-4908-8706-050403020100"
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod listing":
+            return owned_listing(), b"", 0
+        if operation == "owned PersistentVolumeClaim listing":
+            listed = json.dumps({"items": [api.claim]}).encode()
+            api.claim = admitted_claim(claim, uid=replacement_uid)
+            return listed, b"", 0
+        return await api(config, operation, *args, **kwargs)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    assert asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination)) == ()
+    assert api.deletions == []
+    assert api.claim is not None
+    assert api.claim["metadata"]["uid"] == replacement_uid
+
+
+@pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
+def test_reconcile_retains_workspace_until_pod_release_is_verified(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    api = ClaimAPI()
+    api.claim = admitted_claim(
+        {
+            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "spec": {"resources": {"requests": {}}},
+        }
+    )
+    attempts = 0
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return cluster()
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod listing":
+            return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
+        if operation == "owned PersistentVolumeClaim listing":
+            return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        return await api(config, operation, *args, **kwargs)
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            if failure == "unknown":
+                return TerminationReport(boundary.boundary_id, 1, 1, "unknown", False)
+            if failure == "wrong-identity":
+                return TerminationReport("different-boundary", 1, 2, "terminated", True)
+            if failure == "unreleased":
+                return TerminationReport(boundary.boundary_id, 1, 2, "terminated", False)
+            raise TerminationVerificationError("injected unknown pod state")
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
+    target = workspace_backend()
+    with pytest.raises(TerminationVerificationError):
+        asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+    assert api.claim is not None
+    assert api.deletions == []
+    reports = asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+    assert len(reports) == 1
+    assert reports[0].resources_released
+    assert attempts == 2
+    assert len(api.deletions) == 1
 
 
 def test_reconcile_refuses_a_misnamed_owner_labelled_claim(

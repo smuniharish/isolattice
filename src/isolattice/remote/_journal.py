@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
 from .._async import raise_combined, raise_with_cleanup, run_owned, settle
+from ..errors import SandboxBackendError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -24,7 +25,9 @@ if TYPE_CHECKING:
     from ._wire import JSON
 
 type OperationState = Literal["accepted", "completed", "failed"]
-type SessionState = Literal["preparing", "open", "closed", "unreconciled"]
+type SessionState = Literal[
+    "preparing", "open", "closing", "cleanup_pending", "unreconciled", "released", "closed"
+]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS operations (
@@ -182,10 +185,12 @@ class Journal:
 
         def finish(connection: sqlite3.Connection) -> None:
             with _transaction(connection):
-                connection.execute(
+                cursor = connection.execute(
                     "UPDATE operations SET state = ?, response = ? WHERE owner = ? AND key = ?",
                     (state, encoded, owner, key),
                 )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote operation journal record is missing")
 
         await self._run(finish)
 
@@ -194,10 +199,12 @@ class Journal:
     ) -> None:
         def update(connection: sqlite3.Connection) -> None:
             with _transaction(connection):
-                connection.execute(
+                cursor = connection.execute(
                     "UPDATE sessions SET state = ?, detail = ?, updated = ? WHERE id = ?",
                     (state, detail, time.time(), sandbox_id),
                 )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote session journal record is missing")
 
         await self._run(update)
 

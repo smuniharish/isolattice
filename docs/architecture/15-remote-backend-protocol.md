@@ -70,6 +70,9 @@ and does not fail over. It retains the endpoint, policy and owner-scoped key;
 an explicit owner cleanup asks the server to close the original session or
 confirm its durable closed record. A missing or unreconciled record is not proof
 of release, and the client's quota claim remains held until reconciliation.
+After the journal lookup, reconciliation waits for an in-flight admission and its
+session cleanup under one cleanup deadline; if that deadline expires, the admission
+remains owned and the caller can retry with the same key.
 When no in-memory session remains, retry confirmation after the server's periodic
 reconciliation. Nested cleanup uncertainty takes precedence over a capability
 rejection and cannot trigger failover.
@@ -77,14 +80,27 @@ rejection and cannot trigger failover.
 ## Leases and reconciliation
 
 - The client heartbeats while a session is open. A session without a heartbeat for
-  `lease_seconds` (3 to 3600, default 30) is terminated and closed by the server.
-- Attach tickets are single-use and expire after 60 seconds. If the attach
-  WebSocket drops, the execution fails with `SandboxBackendError` and its boundary
-  is terminated; it is never reported as a clean exit.
-- On start, the server lists sessions its journal still records as open and calls
-  `Backend.reconcile` for each. Podman, Docker and Kubernetes remove resources by
-  their owned labels. Sessions that cannot be reconciled stay in `unreconciled` and
-  in the health count; they are retried every 30 seconds.
+  `lease_seconds` (3 to 3600, default 30) begins server-owned cleanup. Expired
+  sessions are handled independently; one stalled backend does not prevent another
+  session's cleanup from starting.
+- Attach tickets are single-use and expire after 60 seconds. A dropped WebSocket
+  fails the execution with `SandboxBackendError`, and the server owns boundary
+  cleanup rather than reporting a clean exit. Expired unattached tickets and normal
+  attach completion also initiate execution cleanup.
+- Each session has one cleanup task. A close caller waits at most
+  `TerminationPolicy.cleanup_deadline`; a timeout reports
+  `TerminationVerificationError` and leaves that task owned and running. Later
+  callers join it; once it fails, a later attempt can retry without overlapping it.
+  Verified backend closure is not repeated if only journal finalization fails.
+- Journal states distinguish `open`, `closing`, `cleanup_pending`, `unreconciled`,
+  `released`, and `closed`. `released` means backend cleanup has succeeded; only
+  then can the record be finalized as `closed`. If a write fails, in-memory
+  ownership and the failure remain available for retry.
+- At startup, the server marks unfinished records as unreconciled and attempts
+  `Backend.reconcile` for each, except that an already `released` record only needs
+  journal finalization. Restart reconciliation is bounded by `max_sessions` active
+  tasks; a stalled task stays owned and is not duplicated. Unfinished records count
+  against capacity, and failed reconciliation is retried every 30 seconds.
 - Failed session cleanup keeps its authenticated owner and session in memory for
   retry. Backend cleanup and journal failures are retained together; a journal
   retry does not repeat an already completed backend close. Successful deletion is
@@ -109,9 +125,10 @@ rejection and cannot trigger failover.
   cleanup remains owned and can be retried with `close()`.
 - Server shutdown stops new admissions, joins accepted preparations and sessions up
   to its configured cleanup deadline, and retains unresolved tasks and journal
-  ownership for retry. It reports failure while any session remains unreconciled.
-  Journal operations and connection close are serialized until their worker threads
-  settle, even if a waiter is cancelled.
+  ownership for retry. It raises rather than reporting success while cleanup is
+  incomplete; callers must retain the server and retry `close()`. Journal operations
+  and connection close are serialized until their worker threads settle, even if a
+  waiter is cancelled.
 
 ## Scheduling and failover
 
@@ -141,6 +158,18 @@ environment before restoring. Transfers are bounded at 16 GiB.
   `SandboxCapabilityError`.
 - `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
   other server backends are reported as unreconciled after a crash.
+- A journal has no cross-process server fencing. Operators must ensure that exactly
+  one server owns a journal and that the previous server has stopped before another
+  opens it; concurrent servers can reconcile each other's active sessions.
+- SQLite operations run in owned, serialized worker tasks. The cleanup deadline does
+  not cancel a blocked filesystem or SQLite operation, which can delay subsequent
+  journal access even after a cleanup waiter times out.
+- Recovery depends on trusted engine or cluster ownership metadata. Kubernetes
+  workspace claim UIDs are not persisted across server restarts, while Docker and
+  Podman volumes are removed by name after label inspection. A same-labelled
+  replacement cannot always be distinguished from the original, and volume
+  inspection and removal are not atomic. Do not allow other principals to replace
+  or relabel resources in the server's ownership namespace.
 - The attach helper is a Python subprocess (`python -m isolattice.remote._attach`).
   On Windows, killing a virtual-environment launcher can leave the helper running
   until the server closes its WebSocket.

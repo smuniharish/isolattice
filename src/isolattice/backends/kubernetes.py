@@ -40,7 +40,13 @@ from ..models import (
     TerminationReport,
     _positive_number,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    Observation,
+    TerminationDriver,
+    _require_terminated,
+    terminate_boundary,
+)
 from . import _bootstrap
 from . import _kubernetes_network as _network
 from ._cli import (
@@ -704,12 +710,11 @@ class KubernetesBackend(Backend):
                     )
                     # Owned NetworkPolicies are released after the boundary, by UID and owner.
                     sessions[kind]._network_requested.add(uid)
-                    reports.append(
-                        await sessions[kind].terminate(boundary, policy, asyncio.Event())
-                    )
+                    report = await sessions[kind].terminate(boundary, policy, asyncio.Event())
+                    reports.append(_require_terminated(report, boundary.boundary_id))
                 except BaseException as error:
                     failures.append(error)
-        if self._workspace_bytes is not None:
+        if not failures and self._workspace_bytes is not None:
             # Claims are released last, after every Pod that could mount them.
             try:
                 await self._reconcile_claims(sessions["Pod"], sandbox_id)
@@ -731,19 +736,28 @@ class KubernetesBackend(Backend):
         if not isinstance(items, list):
             raise SandboxBackendError("Kubernetes returned an invalid PersistentVolumeClaim list")
         expected = _claim_name(sandbox_id)
+        if len(items) > 1:
+            raise SandboxBackendError("Kubernetes returned multiple owned workspace claims")
         for item in items:
             metadata = mapping(
                 mapping(item, _PRODUCT, "PersistentVolumeClaim").get("metadata"),
                 _PRODUCT,
                 "PersistentVolumeClaim metadata",
             )
-            if metadata.get("name") != expected:
+            uid = metadata.get("uid")
+            labels = mapping(metadata.get("labels"), _PRODUCT, "claim labels")
+            if (
+                metadata.get("name") != expected
+                or not isinstance(uid, str)
+                or _UID.fullmatch(uid) is None
+                or labels.get(_OWNER_LABEL) != sandbox_id
+            ):
                 raise SandboxBackendError(
-                    "cannot prove ownership of an owner-labelled PersistentVolumeClaim"
+                    "cannot prove ownership and identity of a PersistentVolumeClaim"
                 )
-        if items:
             session._claim = expected
             session._claim_owner = sandbox_id
+            session._claim_uid = uid
             await session.close()
 
 

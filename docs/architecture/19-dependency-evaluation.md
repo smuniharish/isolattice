@@ -19,7 +19,7 @@ whether it can be optional.
 | `aiobotocore>=3.10.0,<4` | `S3ArtifactStore`, extra `s3` | Accepted as optional |
 | `opentelemetry-api>=1.45.2,<2` | `OpenTelemetryMetricsEventSink`, extra `otel` | Accepted as optional |
 | `opentelemetry-sdk>=1.45.2,<2` | SDK for the `otel` extra and its example | Accepted as optional |
-| `fastapi>=0.165.0,<1`, `httpx2>=2.16.2,<3` | FastAPI lifespan example and in-process test client, extra `fastapi` | Accepted as optional |
+| `fastapi>=0.165.0,<1`, `httpx2>=2.17.0,<3` | FastAPI lifespan example and in-process test client, extra `fastapi` | Accepted as optional |
 | `cryptography>=50.0.2,<51` | Ed25519 artifact signing and verification, extra `signing` | Accepted as optional |
 
 ### aiobotocore
@@ -47,6 +47,9 @@ whether it can be optional.
   does not start a network listener.
 - **Cost:** FastAPI and HTTPX2 are installed only by the `fastapi` extra. The core
   imports neither package.
+- **Secret handling:** HTTPX2 2.17 caches recent parsed URLs, including any embedded
+  credentials. Do not put credentials in URLs; use the client's authentication
+  mechanisms. See the [HTTPX2 2.17 release notes](https://github.com/pydantic/httpx2/releases/tag/v2.17.0).
 - **Validation:** a live Podman example verifies a request, workload exit, boundary
   release and lifespan cleanup. It does not qualify a network-facing service or
   hostile-code workload.
@@ -101,9 +104,9 @@ both are Node.js tools installed globally, not project dependencies.
 ## Compatibility notes
 
 The declared support floor remains Python 3.12. See `pyproject.toml` for direct
-requirements and `uv.lock` for the resolved versions. The 2026-11-18
+requirements and `uv.lock` for the resolved versions. The 2026-11-30
 [PyPI](https://pypi.org/) review kept botocore 1.43.117 and python-dateutil
-2.9.0.post0: newer stable releases do not satisfy the requirements of
+2.9.0.post0: botocore 1.44.15 and python-dateutil 4.0.0 exceed the requirements of
 [aiobotocore 3.10.0](https://pypi.org/project/aiobotocore/3.10.0/).
 Keep these indirect dependencies under the SDK's constraints rather than
 overriding them to force upgrades.

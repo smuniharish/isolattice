@@ -337,7 +337,16 @@ class _FakeEngine:
         result = podman.CommandResult
         self.calls.append(args)
         kind, verb, *rest = (str(item) for item in args)
-        name = rest[-1]
+        name = rest[0] if verb == "inspect" else rest[-1]
+        if kind == "pod" and verb in {"start", "stop", "rm", "exists", "inspect"}:
+            name = next(
+                (
+                    object_name
+                    for (object_kind, object_name), data in self.objects.items()
+                    if object_kind == kind and data.get("Id") == name
+                ),
+                name,
+            )
         owner = {podman._OWNER_LABEL: _SANDBOX}
         if verb == "create" and kind == "volume":
             options = dict(item.split("=", 1) for item in rest[3:-1:2])
@@ -353,6 +362,7 @@ class _FakeEngine:
             name = rest[rest.index("--name") + 1]
             self.objects[kind, name] = {
                 "Name": name,
+                "Id": "c" * 64,
                 "Labels": owner,
                 "CreateInfra": True,
                 "State": "Created",
@@ -368,7 +378,7 @@ class _FakeEngine:
         elif verb == "exists":
             return result(b"", b"", 0 if (kind, name) in self.objects else 1)
         elif verb == "inspect":
-            return result(json.dumps(self.objects[kind, rest[0]]).encode(), b"", 0)
+            return result(json.dumps(self.objects[kind, name]).encode(), b"", 0)
         return result(b"", b"", 0)
 
 
