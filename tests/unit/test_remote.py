@@ -99,6 +99,8 @@ if TYPE_CHECKING:
     from isolattice.remote._journal import OperationState, SessionState
 
 ALICE = "a" * 40
+# Bounds only a hang; events are expected far sooner, even on loaded CI runners.
+_HANG_GUARD = 60
 BOB = "b" * 40
 QUICK = TerminationPolicy(graceful_timeout=0.5, cleanup_deadline=10.0)
 
@@ -557,7 +559,7 @@ async def _process_command(process: asyncio.subprocess.Process, command: bytes) 
 
 async def _process_line(process: asyncio.subprocess.Process) -> bytes:
     assert process.stdout is not None
-    return (await asyncio.wait_for(process.stdout.readline(), 10)).rstrip(b"\r\n")
+    return (await asyncio.wait_for(process.stdout.readline(), _HANG_GUARD)).rstrip(b"\r\n")
 
 
 async def _reap_journal_process(process: asyncio.subprocess.Process) -> None:
@@ -567,7 +569,24 @@ async def _reap_journal_process(process: asyncio.subprocess.Process) -> None:
         process.stdin.close()
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             await process.stdin.wait_closed()
-    await asyncio.wait_for(process.communicate(), 10)
+    await asyncio.wait_for(process.communicate(), _HANG_GUARD)
+
+
+async def _open_after_killed_owner(journal: Journal) -> None:
+    # Windows unlocks a killed process's byte-range locks asynchronously after it exits.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _HANG_GUARD
+    while True:
+        try:
+            await journal.open()
+        except SandboxBackendError as error:
+            if sys.platform != "win32" or "already be owned" not in str(error):
+                raise
+            if loop.time() >= deadline:
+                raise
+            await asyncio.sleep(0.05)
+        else:
+            return
 
 
 async def _assert_journal_owned_by_another_process(path: Path) -> None:
@@ -575,7 +594,7 @@ async def _assert_journal_owned_by_another_process(path: Path) -> None:
     try:
         await _process_command(contender, b"start")
         assert await _process_line(contender) == b"failed:SandboxBackendError"
-        assert await asyncio.wait_for(contender.wait(), 10) == 0
+        assert await asyncio.wait_for(contender.wait(), _HANG_GUARD) == 0
     finally:
         await _reap_journal_process(contender)
 
@@ -598,9 +617,9 @@ def test_journal_exclusive_ownership_survives_until_process_exit(
                 owner.kill()
             else:
                 await _process_command(owner, b"close")
-            returncode = await asyncio.wait_for(owner.wait(), 10)
+            returncode = await asyncio.wait_for(owner.wait(), _HANG_GUARD)
             assert (returncode != 0) if crash else (returncode == 0)
-            await contender.open()
+            await (_open_after_killed_owner(contender) if crash else contender.open())
             record = await contender.session(sandbox_id)
             assert record is not None
             assert record.state == "preparing"
@@ -622,8 +641,8 @@ def test_simultaneous_journal_processes_have_exactly_one_owner(tmp_path: Path) -
             assert sorted(results) == [b"acquired", b"failed:SandboxBackendError"]
             winner = results.index(b"acquired")
             await _process_command(processes[winner], b"close")
-            assert await asyncio.wait_for(processes[winner].wait(), 10) == 0
-            assert await asyncio.wait_for(processes[1 - winner].wait(), 10) == 0
+            assert await asyncio.wait_for(processes[winner].wait(), _HANG_GUARD) == 0
+            assert await asyncio.wait_for(processes[1 - winner].wait(), _HANG_GUARD) == 0
             journal = Journal(path)
             await journal.open()
             try:
@@ -651,8 +670,8 @@ def test_journal_crash_rolls_back_uncommitted_session_transition(
             await _process_command(owner, b"start")
             assert await _process_line(owner) == b"transaction-open"
             owner.kill()
-            assert await asyncio.wait_for(owner.wait(), 10) != 0
-            await journal.open()
+            assert await asyncio.wait_for(owner.wait(), _HANG_GUARD) != 0
+            await _open_after_killed_owner(journal)
             record = await journal.session(sandbox_id)
             assert record is not None
             assert record.state == "open"
@@ -676,8 +695,8 @@ def test_journal_crash_does_not_commit_partial_allocation_evidence(
             await _process_command(owner, b"start")
             assert await _process_line(owner) == b"transaction-open"
             owner.kill()
-            assert await asyncio.wait_for(owner.wait(), 10) != 0
-            await journal.open()
+            assert await asyncio.wait_for(owner.wait(), _HANG_GUARD) != 0
+            await _open_after_killed_owner(journal)
             recovery = await journal.recovery(sandbox_id)
             assert recovery is not None
             assert not recovery.resources
@@ -1562,7 +1581,7 @@ def test_reconciling_pending_admission_has_a_bounded_wait(tmp_path: Path) -> Non
                     headers={"Idempotency-Key": operation},
                 )
             )
-            await asyncio.wait_for(backend.started.wait(), 2)
+            await asyncio.wait_for(backend.started.wait(), _HANG_GUARD)
             pending = server._pending["alice", operation]
             [sandbox_id] = server._preparing
             path = f"/v1/operations/{operation}/reconcile"
@@ -1688,7 +1707,7 @@ def test_remote_session_close_timeout_retains_one_owned_task(tmp_path: Path) -> 
         first = asyncio.create_task(server._close_session(owned))
         second: asyncio.Task[None] | None = None
         try:
-            await asyncio.wait_for(session.started.wait(), 2)
+            await asyncio.wait_for(session.started.wait(), _HANG_GUARD)
             cleanup = owned.closing
             assert cleanup is not None
             second = asyncio.create_task(server._close_session(owned))
@@ -1706,7 +1725,7 @@ def test_remote_session_close_timeout_retains_one_owned_task(tmp_path: Path) -> 
             assert record is not None
             assert (record.owner, record.state) == ("alice", "cleanup_pending")
             session.release.set()
-            await asyncio.wait_for(asyncio.shield(cleanup), 5)
+            await asyncio.wait_for(asyncio.shield(cleanup), _HANG_GUARD)
             assert session.closed == 1
             assert server.open_sessions == 0
             assert sandbox_id not in server.unreconciled
@@ -1760,7 +1779,7 @@ def test_cancelled_close_waiter_retains_pending_session_cleanup(tmp_path: Path) 
         owned = server._sessions[sandbox_id]
         waiter = asyncio.create_task(server._close_session(owned))
         try:
-            await asyncio.wait_for(session.started.wait(), 2)
+            await asyncio.wait_for(session.started.wait(), _HANG_GUARD)
             cleanup = owned.closing
             assert cleanup is not None
             waiter.cancel()
@@ -1906,12 +1925,12 @@ def test_expired_leases_close_independently_when_one_backend_stalls(
         second_owned = server._sessions[second_id]
         first_owned.lease_deadline = second_owned.lease_deadline = 0
         try:
-            await asyncio.wait_for(stalled.started.wait(), 2)
+            await asyncio.wait_for(stalled.started.wait(), _HANG_GUARD)
             cleanup = first_owned.closing
             assert cleanup is not None
-            await asyncio.wait_for(independent.finished.wait(), 2)
+            await asyncio.wait_for(independent.finished.wait(), _HANG_GUARD)
             assert second_owned.closing is not None
-            await asyncio.wait_for(asyncio.shield(second_owned.closing), 5)
+            await asyncio.wait_for(asyncio.shield(second_owned.closing), _HANG_GUARD)
             assert first_owned.closing is cleanup
             assert not cleanup.done()
             assert stalled.closed == independent.closed == 1
@@ -1923,7 +1942,7 @@ def test_expired_leases_close_independently_when_one_backend_stalls(
             assert record is not None
             assert record.state == "closed"
             stalled.release.set()
-            await asyncio.wait_for(asyncio.shield(cleanup), 5)
+            await asyncio.wait_for(asyncio.shield(cleanup), _HANG_GUARD)
             assert server.open_sessions == 0
         finally:
             stalled.release.set()
@@ -1975,8 +1994,8 @@ def test_shutdown_starts_other_session_cleanup_before_a_stalled_session_finishes
         assert isinstance(independent, ShutdownSession)
         shutdown = asyncio.create_task(server.close())
         try:
-            await asyncio.wait_for(stalled.started.wait(), 2)
-            await asyncio.wait_for(independent.started.wait(), 2)
+            await asyncio.wait_for(stalled.started.wait(), _HANG_GUARD)
+            await asyncio.wait_for(independent.started.wait(), _HANG_GUARD)
             with pytest.raises(TerminationVerificationError, match="still running"):
                 await asyncio.wait_for(asyncio.shield(shutdown), 3)
             assert stalled.closed == 1
@@ -2301,7 +2320,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
         first = asyncio.create_task(server.close())
         second: asyncio.Task[None] | None = None
         try:
-            await asyncio.wait_for(session.started.wait(), 2)
+            await asyncio.wait_for(session.started.wait(), _HANG_GUARD)
             second = asyncio.create_task(server.close())
             results = await asyncio.wait_for(
                 asyncio.gather(
@@ -2321,7 +2340,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             assert record is not None
             assert record.state == "cleanup_pending"
             session.release.set()
-            await asyncio.wait_for(journal_started.wait(), 2)
+            await asyncio.wait_for(journal_started.wait(), _HANG_GUARD)
             with pytest.raises(TerminationVerificationError, match="cleanup is still running"):
                 await server.close()
             assert server._sessions[created["session"]].closing is session_close
@@ -2332,7 +2351,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             assert record is not None
             assert record.state == "released"
             journal_release.set()
-            await asyncio.wait_for(asyncio.shield(session_close), 5)
+            await asyncio.wait_for(asyncio.shield(session_close), _HANG_GUARD)
         finally:
             session.release.set()
             journal_release.set()
@@ -2341,7 +2360,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             )
             remaining = server._sessions.get(created["session"])
             if remaining is not None and remaining.closing is not None:
-                await asyncio.wait_for(asyncio.shield(remaining.closing), 5)
+                await asyncio.wait_for(asyncio.shield(remaining.closing), _HANG_GUARD)
             server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
         assert session.closed == 1
@@ -2385,7 +2404,7 @@ def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path
         assert isinstance(session, GatedSession)
         closing = asyncio.create_task(server.close())
         try:
-            await asyncio.wait_for(session.started.wait(), 2)
+            await asyncio.wait_for(session.started.wait(), _HANG_GUARD)
             closing.cancel()
             await _assert_journal_owned_by_another_process(path)
             (outcome,) = await asyncio.gather(closing, return_exceptions=True)
@@ -2396,7 +2415,7 @@ def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path
             session.release.set()
             cleanup = server._sessions[created["session"]].closing
             assert cleanup is not None
-            await asyncio.wait_for(asyncio.shield(cleanup), 5)
+            await asyncio.wait_for(asyncio.shield(cleanup), _HANG_GUARD)
             server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
             contender = await _journal_process(path, uuid.uuid4().hex)
@@ -2404,7 +2423,7 @@ def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path
                 await _process_command(contender, b"start")
                 assert await _process_line(contender) == b"acquired"
                 await _process_command(contender, b"close")
-                assert await asyncio.wait_for(contender.wait(), 10) == 0
+                assert await asyncio.wait_for(contender.wait(), _HANG_GUARD) == 0
             finally:
                 await _reap_journal_process(contender)
         finally:
@@ -2446,7 +2465,7 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
         creating = asyncio.create_task(
             call(server, "POST", "/v1/sessions", policy_body(), headers=key())
         )
-        await asyncio.wait_for(backend.started.wait(), 2)
+        await asyncio.wait_for(backend.started.wait(), _HANG_GUARD)
         closing = asyncio.create_task(server.close())
         try:
             with pytest.raises(TerminationVerificationError, match="preparation"):
@@ -2517,7 +2536,7 @@ def test_failed_server_start_releases_journal_ownership(
             await _process_command(contender, b"start")
             assert await _process_line(contender) == b"acquired"
             await _process_command(contender, b"close")
-            assert await asyncio.wait_for(contender.wait(), 10) == 0
+            assert await asyncio.wait_for(contender.wait(), _HANG_GUARD) == 0
         finally:
             await _reap_journal_process(contender)
             await server.close()
@@ -2702,7 +2721,7 @@ def test_server_startup_shutdown_timeout_retains_ownership(
             )
             release.set()
             if hold_journal_close:
-                await asyncio.wait_for(journal_started.wait(), 5)
+                await asyncio.wait_for(journal_started.wait(), _HANG_GUARD)
             with pytest.raises((SandboxStateError, BaseExceptionGroup)) as caught:
                 await starting
             errors = exceptions(caught.value)
@@ -2717,7 +2736,7 @@ def test_server_startup_shutdown_timeout_retains_ownership(
                 assert not server._journal_cleanup.done()
             journal_release.set()
             if server._journal_cleanup is not None:
-                await asyncio.wait_for(asyncio.shield(server._journal_cleanup), 5)
+                await asyncio.wait_for(asyncio.shield(server._journal_cleanup), _HANG_GUARD)
             server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
             assert not server._journal_owned
@@ -2727,7 +2746,7 @@ def test_server_startup_shutdown_timeout_retains_ownership(
             journal_release.set()
             await asyncio.gather(starting, return_exceptions=True)
             if server._journal_cleanup is not None:
-                await asyncio.wait_for(asyncio.shield(server._journal_cleanup), 5)
+                await asyncio.wait_for(asyncio.shield(server._journal_cleanup), _HANG_GUARD)
             server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
             await server._journal.close()
@@ -3319,7 +3338,7 @@ def test_expired_lease_releases_the_session(
 
             monkeypatch.setattr(server._journal, "set_session", hold_journal)
             try:
-                await asyncio.wait_for(journal_started.wait(), 10)
+                await asyncio.wait_for(journal_started.wait(), _HANG_GUARD)
                 assert session.closed == 1
                 assert server.open_sessions == 1
                 status, _ = await call(
@@ -3330,7 +3349,7 @@ def test_expired_lease_releases_the_session(
                 assert closing is not None
             finally:
                 journal_release.set()
-            await asyncio.wait_for(asyncio.shield(closing), 5)
+            await asyncio.wait_for(asyncio.shield(closing), _HANG_GUARD)
             assert session.closed == 1
             assert server.open_sessions == 0
             status, _ = await call(server, "POST", f"/v1/sessions/{created['session']}/heartbeat")
@@ -3455,7 +3474,7 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
             await asyncio.wait_for(backend.entered.wait(), 5)
             await asyncio.wait_for(backend.independent.wait(), 5)
             await asyncio.wait_for(independent_closed.wait(), 5)
-            await asyncio.wait_for(asyncio.shield(starting), 5)
+            await asyncio.wait_for(asyncio.shield(starting), _HANG_GUARD)
             stalled_task = server._reconciliations[stalled]
             assert not stalled_task.done()
             assert backend.reconciled.count(stalled) == 1
@@ -3490,7 +3509,7 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
             assert record is not None
             assert record.state == "cleanup_pending"
             backend.release.set()
-            await asyncio.wait_for(asyncio.shield(stalled_task), 5)
+            await asyncio.wait_for(asyncio.shield(stalled_task), _HANG_GUARD)
             server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
             assert backend.reconciled.count(stalled) == 1
@@ -3560,7 +3579,7 @@ def test_restart_reconciliation_respects_the_configured_concurrency_limit(tmp_pa
             assert backend.reconciled.count(identifiers[0]) == 1
             backend.release[2].set()
             backend.release[0].set()
-            await asyncio.wait_for(asyncio.shield(starting), 5)
+            await asyncio.wait_for(asyncio.shield(starting), _HANG_GUARD)
             assert server.open_sessions == 0
             assert not server.unreconciled
             assert backend.peak == 2

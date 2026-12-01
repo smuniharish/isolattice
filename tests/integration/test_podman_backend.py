@@ -25,6 +25,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
+    TerminationVerificationError,
 )
 from isolattice._async import raise_combined, settle
 from isolattice.backends import podman
@@ -828,7 +829,18 @@ def test_runnable_examples(
         assert text in stdout.decode()
 
 
-def test_cancel_after_real_allocation_reconciles_and_removes_container(
+def _exception_tree(error: BaseException) -> list[BaseException]:
+    found = [error]
+    if isinstance(error, BaseExceptionGroup):
+        for nested in error.exceptions:
+            found.extend(_exception_tree(nested))
+    for linked in (error.__cause__, error.__context__):
+        if linked is not None and linked not in found:
+            found.extend(_exception_tree(linked))
+    return found
+
+
+def test_cancel_after_real_allocation_leaves_an_unproven_container_untouched(
     podman_config: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connection, image = podman_config
@@ -849,37 +861,54 @@ def test_cancel_after_real_allocation_reconciles_and_removes_container(
                 await gate.wait()
             return result
 
-        monkeypatch.setattr(podman, "_invoke", invoke)
-        async with (
-            Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
-            await sandbox.create(
-                policy=SandboxPolicy(
-                    execution_timeout=60,
-                    termination=fast_termination(),
-                )
-            ) as instance,
-        ):
-            handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", "exit 97")))
-            async with asyncio.timeout(45):
-                await allocated.wait()
-            cancelling = asyncio.create_task(handle.cancel(force=True))
-            try:
-                done, _ = await asyncio.wait((cancelling,), timeout=30)
-                assert done, "cancellation waited for an unnecessary allocation shield"
-                report = await cancelling
-            finally:
-                gate.set()
-            assert report is not None
-            assert report.resources_released
-            assert identifiers == [report.boundary_id]
-            code, _, _ = await command(
-                "podman",
-                f"--connection={connection}",
-                "container",
-                "exists",
-                report.boundary_id,
+        async def exists(identifier: str) -> bool:
+            code, _, stderr = await command(
+                "podman", f"--connection={connection}", "container", "exists", identifier
             )
-            assert code == 1
+            assert code in (0, 1), stderr
+            return code == 0
+
+        monkeypatch.setattr(podman, "_invoke", invoke)
+        cancellation: BaseException | None = None
+        closing: BaseException | None = None
+        try:
+            async with (
+                Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
+                await sandbox.create(
+                    policy=SandboxPolicy(execution_timeout=60, termination=fast_termination())
+                ) as instance,
+            ):
+                handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", "exit 97")))
+                async with asyncio.timeout(45):
+                    await allocated.wait()
+                cancelling = asyncio.create_task(handle.cancel(force=True))
+                try:
+                    done, _ = await asyncio.wait((cancelling,), timeout=30)
+                    assert done, "cancellation waited for an unnecessary allocation shield"
+                finally:
+                    gate.set()
+                outcome = await settle(cancelling)
+                cancellation = outcome.error
+        except BaseException as error:
+            closing = error
+        try:
+            # The runtime retains the uncertain allocation, so closing must also refuse.
+            if closing is not None and not any(
+                "original identity" in str(error) for error in _exception_tree(closing)
+            ):
+                raise closing
+            assert cancellation is not None, "an unproven allocation was reported as released"
+            assert any(
+                isinstance(error, TerminationVerificationError)
+                and "original identity" in str(error)
+                for error in _exception_tree(cancellation)
+            ), cancellation
+            [identifier] = identifiers
+            assert await exists(identifier), "the backend removed a container it could not prove"
+        finally:
+            for identifier in identifiers:
+                await command("podman", f"--connection={connection}", "rm", "--force", identifier)
+                assert not await exists(identifier)
 
     asyncio.run(check())
 
