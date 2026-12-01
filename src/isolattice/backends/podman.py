@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,16 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+    _cleanup_failed_preparation,
+    _recovery_backend,
+)
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
@@ -52,6 +62,7 @@ from ._cli import (
     CommandResult,
     json_object,
     mapping,
+    raise_unknown_allocation,
     reap_client,
     reconcilable_id,
     run_command,
@@ -66,6 +77,7 @@ _ID = re.compile(r"[0-9a-f]{64}\Z")
 _PRODUCT = "Podman"
 _OWNER_LABEL = "io.isolattice.sandbox"
 _EXECUTION_LABEL = "io.isolattice.execution"
+_ALLOCATION_LABEL = "io.isolattice.allocation"
 _WORKSPACE = "/workspace"
 _LOG_MAX_SIZE = "16mb"
 _LOG_FILTER = Path(__file__).with_name("_podman_log_filter.py")
@@ -603,6 +615,17 @@ class PodmanBackend(Backend):
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, None)
+
+    @override
+    async def prepare_recoverable(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+    ) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, recovery)
+
+    async def _prepare(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext | None
+    ) -> BackendSession:
         if policy.network is NetworkAccess.ALLOWLIST:
             raise SandboxCapabilityError("Podman cannot enforce an egress allowlist")
         if policy.scratch_inodes is not None:
@@ -692,7 +715,12 @@ class PodmanBackend(Backend):
             read_only_root=policy.read_only_root,
             network=network,
             mounts=mounts,
+            recovery=recovery,
         )
+        if recovery is not None:
+            await recovery.record_resource(
+                RecoveryResource("podman-connection", self._connection_fingerprint())
+            )
         try:
             await session._allocate_instance(
                 budget, workspace=policy.workspace, workspace_bytes=policy.workspace_bytes
@@ -703,22 +731,124 @@ class PodmanBackend(Backend):
             )
         return session
 
+    def _connection_fingerprint(self) -> str:
+        return hashlib.sha256(self._connection.encode()).hexdigest()
+
     @override
-    async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
+    async def reconcile_recoverable(
+        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
     ) -> tuple[TerminationReport, ...]:
         sandbox_id = reconcilable_id(sandbox_id)
+        if recovery is None or not recovery.ready or recovery.backend != _recovery_backend(self):
+            raise TerminationVerificationError("Podman recovery evidence is incomplete")
+        connections = [item for item in recovery.resources if item.kind == "podman-connection"]
+        if (
+            len(connections) != 1
+            or connections[0].name != self._connection_fingerprint()
+            or connections[0].identifier is not None
+            or connections[0].owner_id is not None
+        ):
+            raise TerminationVerificationError("Podman connection identity does not match")
         engine = await self._probe()
         session = _PodmanSession(engine, sandbox_id=sandbox_id)
-        session._pod_name = f"isolattice-{sandbox_id}"
-        session._holder_name = f"isolattice-{sandbox_id}-workspace"
-        session._volume = f"isolattice-{sandbox_id}-workspace"
-        session._import_attempted = True
+        pod_name = f"isolattice-{sandbox_id}"
+        holder_name = f"isolattice-{sandbox_id}-workspace"
+        volume_name = holder_name
+        pods: dict[str, str] = {}
+        has_volume = False
+        for item in recovery.resources:
+            if item.kind == "podman-connection":
+                continue
+            if item.kind in ("pod", "holder-pod"):
+                name = pod_name if item.kind == "pod" else holder_name
+                if (
+                    item.name != name
+                    or not isinstance(item.identifier, str)
+                    or _ID.fullmatch(item.identifier) is None
+                    or item.owner_id is not None
+                    or name in pods
+                ):
+                    raise TerminationVerificationError("Podman pod identity is incomplete")
+                pods[name] = item.identifier
+            elif item.kind == "volume":
+                if (
+                    has_volume
+                    or item.name != volume_name
+                    or item.identifier is not None
+                    or item.owner_id is not None
+                ):
+                    raise TerminationVerificationError("Podman volume identity is invalid")
+                has_volume = True
+            else:
+                raise TerminationVerificationError("Podman instance resource identity is ambiguous")
+        session._pod_name = pod_name if pod_name in pods else None
+        session._holder_name = holder_name if holder_name in pods else None
+        session._pod_ids.update(pods)
+        anchored = False
+        for name in (pod_name, holder_name):
+            data = await session._owned("pod", name)
+            known = pods.get(name)
+            if data is None:
+                if known is not None and await session._pod_exists(known):
+                    raise TerminationVerificationError("an owned Podman pod changed name")
+                continue
+            observed = _identifier(data.get("Id"), "pod recovery inspection")
+            if known is None or observed != known:
+                raise TerminationVerificationError("Podman found an unrecorded or replaced pod")
+            anchored = True
+        listing = await _invoke(
+            engine,
+            "owned pod recovery listing",
+            "pod",
+            "ps",
+            "--no-trunc",
+            "--quiet",
+            "--filter",
+            f"label={_OWNER_LABEL}={sandbox_id}",
+        )
+        found_pods = {
+            _identifier(line, "owned pod recovery listing")
+            for line in listing.stdout.decode("ascii", "replace").split()
+        }
+        if not found_pods.issubset(pods.values()):
+            raise TerminationVerificationError("Podman found an unrecorded owned pod")
+        if await session._owned("volume", volume_name) is not None:
+            raise TerminationVerificationError(
+                "Podman cannot verify the original identity of the workspace volume"
+            )
+        listing = await _invoke(
+            engine,
+            "owned volume recovery listing",
+            "volume",
+            "ls",
+            "--quiet",
+            "--filter",
+            f"label={_OWNER_LABEL}={sandbox_id}",
+        )
+        if listing.stdout.strip():
+            raise TerminationVerificationError("Podman found an unrecorded owned volume")
+        if await session._owned_images():
+            raise TerminationVerificationError("Podman found an unrecorded owned image")
+
+        boundaries: dict[str, Boundary] = {}
+        for item in recovery.boundaries:
+            if (
+                item.kind != "container"
+                or item.name != f"isolattice-{sandbox_id}-{item.execution_id}"
+                or not isinstance(item.identifier, str)
+                or _ID.fullmatch(item.identifier) is None
+                or item.identifier in boundaries
+            ):
+                raise TerminationVerificationError("Podman boundary identity is incomplete")
+            reconcilable_id(item.execution_id)
+            boundaries[item.identifier] = Boundary(
+                item.identifier, item.name, sandbox_id, item.execution_id, start_requested=True
+            )
         found: set[str] = set()
         for selector in (f"label={_OWNER_LABEL}={sandbox_id}", f"name=^isolattice-{sandbox_id}-"):
             listing = await _invoke(
                 engine,
-                "owned container listing",
+                "owned container recovery listing",
                 "ps",
                 "--all",
                 "--no-trunc",
@@ -727,59 +857,29 @@ class PodmanBackend(Backend):
                 selector,
             )
             found.update(
-                _identifier(line, "owned container listing")
+                _identifier(line, "owned container recovery listing")
                 for line in listing.stdout.decode("ascii", "replace").split()
             )
-        reports: list[TerminationReport] = []
-        failures: list[BaseException] = []
-        for identifier in sorted(found):
-            try:
-                boundary = await self._reconciled_boundary(engine, identifier, sandbox_id)
-                if boundary is not None:
-                    report = await session.terminate(boundary, policy, asyncio.Event())
-                    reports.append(_require_terminated(report, boundary.boundary_id))
-            except BaseException as error:
-                failures.append(error)
-        if not failures:
-            try:
-                await session.close()
-            except BaseException as error:
-                failures.append(error)
-        raise_combined("Podman reconciliation failed", *failures)
-        return tuple(reports)
-
-    @staticmethod
-    async def _reconciled_boundary(
-        engine: _Engine, identifier: str, sandbox_id: str
-    ) -> Boundary | None:
-        """Rebuild an owned boundary; a container that vanished needs no reconciliation."""
-        exists = await _invoke(
-            engine, "container existence check", "container", "exists", identifier, accepted=(0, 1)
-        )
-        if exists.returncode == 1:
-            return None
-        inspect = await _invoke(
-            engine, "container reconciliation", "container", "inspect", identifier,
-            "--format", "{{json .}}",
-        )  # fmt: skip
-        data = _object(inspect.stdout, "container reconciliation")
-        labels = _mapping(_mapping(data.get("Config"), "container config").get("Labels"), "labels")
-        execution = labels.get(_EXECUTION_LABEL)
-        name = data.get("Name")
-        if not isinstance(name, str) or not name.startswith(f"isolattice-{sandbox_id}-"):
-            # A restored container of another sandbox keeps the checkpointed labels.
-            return None
-        if (
-            labels.get(_OWNER_LABEL) != sandbox_id
-            or not isinstance(execution, str)
-            or name != f"isolattice-{sandbox_id}-{execution}"
-        ):
-            raise SandboxBackendError(
-                f"cannot prove ownership of container {identifier[:12]} by identity; "
-                "reconcile it manually"
+        if not found.issubset(boundaries):
+            raise TerminationVerificationError("Podman found an unrecorded container")
+        for identifier in found:
+            boundary = boundaries[identifier]
+            data = await session._inspect(boundary)
+            if data.get("Name") != boundary.name:
+                raise TerminationVerificationError("Podman container name changed")
+            anchored = True
+        if (boundaries or pods or has_volume) and not anchored:
+            raise TerminationVerificationError(
+                "Podman cannot verify that the connection still addresses the original engine"
             )
-        # Starting is treated as requested so termination also prevents a delayed start.
-        return Boundary(identifier, name, sandbox_id, execution, start_requested=True)
+        reports: list[TerminationReport] = []
+        for boundary in boundaries.values():
+            report = await session.terminate(boundary, policy, asyncio.Event())
+            reports.append(_require_terminated(report, boundary.boundary_id))
+        await session.close()
+        if await session._owned("volume", volume_name) is not None:
+            raise TerminationVerificationError("Podman workspace identity became ambiguous")
+        return tuple(reports)
 
 
 async def _probe_checkpoint(engine: _Engine, sandbox_id: str) -> None:
@@ -787,38 +887,42 @@ async def _probe_checkpoint(engine: _Engine, sandbox_id: str) -> None:
     name = f"isolattice-{sandbox_id}-criu-probe"
     failure: BaseException | None = None
     archive: Path | None = None
+    identifier: str | None = None
     try:
-        created = await _invoke(
-            engine,
-            "checkpoint probe creation",
-            "create",
-            "--name",
-            name,
-            "--label",
-            f"{_OWNER_LABEL}={sandbox_id}",
-            "--label",
-            f"{_EXECUTION_LABEL}=criu-probe",
-            "--network",
-            "none",
-            "--read-only",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--user",
-            "65534:65534",
-            "--log-driver",
-            "k8s-file",
-            "--log-opt",
-            f"max-size={_LOG_MAX_SIZE}",
-            "--pull",
-            "never",
-            "--entrypoint",
-            "/bin/sleep",
-            engine.image_id,
-            "60",
-        )
-        identifier = _identifier(created.stdout.decode("ascii").strip(), "probe creation")
+        try:
+            created = await _invoke(
+                engine,
+                "checkpoint probe creation",
+                "create",
+                "--name",
+                name,
+                "--label",
+                f"{_OWNER_LABEL}={sandbox_id}",
+                "--label",
+                f"{_EXECUTION_LABEL}=criu-probe",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--user",
+                "65534:65534",
+                "--log-driver",
+                "k8s-file",
+                "--log-opt",
+                f"max-size={_LOG_MAX_SIZE}",
+                "--pull",
+                "never",
+                "--entrypoint",
+                "/bin/sleep",
+                engine.image_id,
+                "60",
+            )
+            identifier = _identifier(created.stdout.decode("ascii").strip(), "probe creation")
+        except BaseException as error:
+            raise_unknown_allocation(_PRODUCT, f"checkpoint probe {name}", error)
         await _invoke(engine, "checkpoint probe start", "start", identifier)
         descriptor, raw = tempfile.mkstemp(prefix="isolattice-criu-probe-", suffix=".tar.gz")
         os.close(descriptor)
@@ -840,19 +944,66 @@ async def _probe_checkpoint(engine: _Engine, sandbox_id: str) -> None:
     except BaseException as error:
         failure = error
     cleanup: list[BaseException] = []
-    try:
-        await _invoke(
-            engine,
-            "checkpoint probe removal",
-            "rm",
-            "--force",
-            "--ignore",
-            "--time",
-            "0",
-            name,
-        )
-    except BaseException as error:
-        cleanup.append(error)
+    if identifier is not None:
+
+        async def remove_probe() -> None:
+            assert identifier is not None
+            exists = await _invoke(
+                engine,
+                "checkpoint probe existence",
+                "container",
+                "exists",
+                identifier,
+                accepted=(0, 1),
+            )
+            if exists.returncode == 1:
+                return
+            inspect = await _invoke(
+                engine,
+                "checkpoint probe inspection",
+                "container",
+                "inspect",
+                identifier,
+                "--format",
+                "{{json .}}",
+            )
+            data = _object(inspect.stdout, "checkpoint probe inspection")
+            labels = _mapping(
+                _mapping(data.get("Config"), "container config").get("Labels"), "labels"
+            )
+            if (
+                _identifier(data.get("Id"), "checkpoint probe inspection") != identifier
+                or data.get("Name") != name
+                or labels.get(_OWNER_LABEL) != sandbox_id
+                or labels.get(_EXECUTION_LABEL) != "criu-probe"
+            ):
+                raise TerminationVerificationError("Podman checkpoint probe identity is ambiguous")
+            await _invoke(
+                engine,
+                "checkpoint probe removal",
+                "rm",
+                "--force",
+                "--ignore",
+                "--time",
+                "0",
+                identifier,
+            )
+            exists = await _invoke(
+                engine,
+                "checkpoint probe existence",
+                "container",
+                "exists",
+                identifier,
+                accepted=(0, 1),
+            )
+            if exists.returncode != 1:
+                raise TerminationVerificationError("Podman checkpoint probe still exists")
+
+        removal = await settle(asyncio.create_task(remove_probe()))
+        if removal.error is not None:
+            cleanup.append(removal.error)
+        if removal.interrupted is not None:
+            cleanup.append(removal.interrupted)
     if archive is not None:
         try:
             archive.unlink(missing_ok=True)
@@ -1115,6 +1266,7 @@ class _PodmanSession(BackendSession):
         read_only_root: bool = True,
         network: str = "none",
         mounts: tuple[ResolvedMount, ...] = (),
+        recovery: RecoveryContext | None = None,
     ) -> None:
         self._engine = engine
         self._network = network
@@ -1124,18 +1276,27 @@ class _PodmanSession(BackendSession):
         self._scratch_bytes = scratch_bytes
         self._checkpoints = checkpoints
         self._read_only_root = read_only_root
+        self._recovery = recovery
         self._image_id = engine.image_id
         self._environment: dict[str, str] | None = None
         self._import_attempted = False
+        self._import_pending = False
+        self._imported_image_id: str | None = None
         self._pod_name: str | None = None
         self._pod: tuple[str, str] | None = None
         self._holder_name: str | None = None
         self._pod_ids: dict[str, str] = {}
+        self._pending_pods: set[str] = set()
         self._volume: str | None = None
+        self._volume_pending = False
         self._volume_ready = False
         self._marks: dict[str, int | None] = {}
         self._paused: set[str] = set()
         self._closed = False
+
+    @override
+    def recovery_boundary_kind(self) -> str:
+        return "container"
 
     @property
     @override
@@ -1158,6 +1319,12 @@ class _PodmanSession(BackendSession):
             self._sandbox_id is None
             or data.get("Name") != name
             or labels.get(_OWNER_LABEL) != self._sandbox_id
+            or (kind == "volume" and data.get("Driver") != "local")
+            or (
+                kind == "volume"
+                and self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL) != self._recovery.resource_token("volume", name)
+            )
         ):
             raise SandboxBackendError(f"refusing to operate on a {kind} without ownership labels")
         return data
@@ -1171,19 +1338,31 @@ class _PodmanSession(BackendSession):
         if budget is not None:
             pod = f"isolattice-{self._sandbox_id}"
             self._pod_name = pod
-            await _invoke(
-                self._engine,
-                "pod creation",
-                "pod",
-                "create",
-                "--name",
-                pod,
-                "--label",
-                owner,
-                "--infra=false",
-                "--share=",
-                *budget.arguments(),
-            )
+            self._pending_pods.add(pod)
+            try:
+                created = await _invoke(
+                    self._engine,
+                    "pod creation",
+                    "pod",
+                    "create",
+                    "--name",
+                    pod,
+                    "--label",
+                    owner,
+                    "--infra=false",
+                    "--share=",
+                    *budget.arguments(),
+                )
+                pod_id = _identifier(
+                    created.stdout.decode("ascii", "replace").strip(), "pod creation"
+                )
+            except BaseException as error:
+                if isinstance(error, CommandError) and not error.possibly_accepted:
+                    self._pod_name = None
+                    self._pending_pods.discard(pod)
+                raise_unknown_allocation(_PRODUCT, f"pod {pod}", error)
+            self._pod_ids[pod] = pod_id
+            self._pending_pods.remove(pod)
             data = await self._owned("pod", pod)
             if data is None:
                 raise SandboxBackendError("Podman did not create the instance pod")
@@ -1195,12 +1374,15 @@ class _PodmanSession(BackendSession):
                 or not budget.matches(data)
             ):
                 raise SandboxCapabilityError("Podman did not apply the instance budget to the pod")
-            pod_id = _identifier(data.get("Id"), "pod inspection")
+            if _identifier(data.get("Id"), "pod inspection") != pod_id:
+                raise SandboxBackendError("Podman returned a different instance pod identity")
             self._pod = (pod_id, cgroup)
-            self._pod_ids[pod] = pod_id
+            if self._recovery is not None:
+                await self._recovery.record_resource(RecoveryResource("pod", pod, pod_id))
         if workspace:
             volume = f"isolattice-{self._sandbox_id}-workspace"
             self._volume = volume
+            self._volume_pending = True
             options: tuple[str, ...] = ()
             if workspace_bytes is not None:
                 options = (
@@ -1211,16 +1393,30 @@ class _PodmanSession(BackendSession):
                     "--opt",
                     f"o={_workspace_tmpfs(workspace_bytes)}",
                 )
-            await _invoke(
-                self._engine,
-                "volume creation",
-                "volume",
-                "create",
-                "--label",
-                owner,
-                *options,
-                volume,
-            )
+            labels = ["--label", owner]
+            if self._recovery is not None:
+                labels.extend(
+                    (
+                        "--label",
+                        f"{_ALLOCATION_LABEL}={self._recovery.resource_token('volume', volume)}",
+                    )
+                )
+            try:
+                await _invoke(
+                    self._engine,
+                    "volume creation",
+                    "volume",
+                    "create",
+                    *labels,
+                    *options,
+                    volume,
+                )
+            except BaseException as error:
+                if isinstance(error, CommandError) and not error.possibly_accepted:
+                    self._volume = None
+                    self._volume_pending = False
+                raise_unknown_allocation(_PRODUCT, f"workspace volume {volume}", error)
+            self._volume_pending = False
             data = await self._owned("volume", volume)
             if data is None:
                 raise SandboxBackendError("Podman did not create the workspace volume")
@@ -1230,6 +1426,8 @@ class _PodmanSession(BackendSession):
                 raise SandboxCapabilityError(
                     "Podman created the workspace volume with unexpected driver options"
                 )
+            if self._recovery is not None:
+                await self._recovery.record_resource(RecoveryResource("volume", volume))
             if workspace_bytes is not None:
                 await self._hold_workspace(owner, volume)
             self._volume_ready = True
@@ -1243,25 +1441,40 @@ class _PodmanSession(BackendSession):
         """
         holder = f"isolattice-{self._sandbox_id}-workspace"
         self._holder_name = holder
-        await _invoke(
-            self._engine,
-            "workspace holder creation",
-            "pod",
-            "create",
-            "--name",
-            holder,
-            "--label",
-            owner,
-            "--network",
-            "none",
-            "--volume",
-            f"{volume}:{_WORKSPACE}",
-        )
-        await _invoke(self._engine, "workspace holder start", "pod", "start", holder)
+        self._pending_pods.add(holder)
+        try:
+            created = await _invoke(
+                self._engine,
+                "workspace holder creation",
+                "pod",
+                "create",
+                "--name",
+                holder,
+                "--label",
+                owner,
+                "--network",
+                "none",
+                "--volume",
+                f"{volume}:{_WORKSPACE}",
+            )
+            holder_id = _identifier(
+                created.stdout.decode("ascii", "replace").strip(), "workspace holder creation"
+            )
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
+                self._holder_name = None
+                self._pending_pods.discard(holder)
+            raise_unknown_allocation(_PRODUCT, f"workspace holder {holder}", error)
+        self._pod_ids[holder] = holder_id
+        self._pending_pods.remove(holder)
+        await _invoke(self._engine, "workspace holder start", "pod", "start", holder_id)
         pod = await self._owned("pod", holder)
         held = await self._owned("volume", volume)
-        if pod is not None:
-            self._pod_ids[holder] = _identifier(pod.get("Id"), "workspace holder inspection")
+        if (
+            pod is not None
+            and _identifier(pod.get("Id"), "workspace holder inspection") != holder_id
+        ):
+            raise SandboxBackendError("Podman returned a different workspace holder identity")
         count = held.get("MountCount") if held is not None else None
         if (
             pod is None
@@ -1271,12 +1484,18 @@ class _PodmanSession(BackendSession):
             or count < 1
         ):
             raise SandboxBackendError("the Podman workspace holder pod does not hold the volume")
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("holder-pod", holder, holder_id))
 
     @override
     async def close(self) -> None:
         if self._closed:
             return
         self._volume_ready = False
+        if self._pending_pods or self._volume_pending or self._import_pending:
+            raise TerminationVerificationError(
+                "Podman instance allocation remains uncertain without original identity evidence"
+            )
         failures: list[BaseException] = []
         for kind, name in (
             ("pod", self._pod_name),
@@ -1284,6 +1503,8 @@ class _PodmanSession(BackendSession):
             ("volume", self._volume),
         ):
             if name is None:
+                continue
+            if kind == "volume" and failures:
                 continue
             try:
                 data = await self._owned(kind, name)
@@ -1295,10 +1516,10 @@ class _PodmanSession(BackendSession):
                 target = name
                 if kind == "pod":
                     target = _identifier(data.get("Id"), "pod inspection")
-                    if known is not None and target != known:
-                        if await self._pod_exists(known):
-                            raise TerminationVerificationError("an owned Podman pod changed name")
-                        continue
+                    if known is None:
+                        raise TerminationVerificationError("the original Podman pod ID is missing")
+                    if target != known:
+                        raise TerminationVerificationError("the Podman pod identity changed")
                     self._pod_ids[name] = target
                 if kind == "pod" and data.get("CreateInfra") is True:
                     # Only the workspace holder has an infra container; it must stop first.
@@ -1431,42 +1652,7 @@ class _PodmanSession(BackendSession):
                         "Podman returned an invalid container ID", possibly_accepted=True
                     ) from error
             except BaseException as error:
-                # Once the client may have sent create, every failure leaves ownership uncertain.
-                if isinstance(error, CommandError) and not error.possibly_accepted:
-                    raise
-                try:
-                    candidate = await self._reconcile(name, sandbox_id, execution_id)
-                except BaseException as reconciliation:
-                    unknown = TerminationVerificationError(
-                        f"Podman creation outcome is unknown for owned name {name}; "
-                        "the configured engine could not be reconciled"
-                    )
-                    causes = BaseExceptionGroup(
-                        "Podman creation and reconciliation failures", [error, reconciliation]
-                    )
-                    if isinstance(causes, Exception):
-                        raise unknown from causes
-                    raise BaseExceptionGroup(
-                        "Podman creation was interrupted and ownership is unknown",
-                        [error, reconciliation, unknown],
-                    ) from None
-                if candidate is not None:
-                    register(candidate)
-                    if not isinstance(error, Exception):
-                        error.add_note("Podman allocated an owned container; cleanup is required")
-                        raise
-                    raise SandboxBackendError(
-                        "Podman creation failed after allocation; cleanup is required"
-                    ) from error
-                unknown = TerminationVerificationError(
-                    f"Podman creation outcome is unknown for owned name {name}; "
-                    "reconcile this name with the configured engine"
-                )
-                if not isinstance(error, Exception):
-                    raise BaseExceptionGroup(
-                        "Podman creation was interrupted and ownership is unknown", [error, unknown]
-                    ) from None
-                raise unknown from error
+                raise_unknown_allocation(_PRODUCT, f"container {name}", error)
             boundary = Boundary(identifier, name, sandbox_id, execution_id)
             register(boundary)
             await self._validate(boundary, request)
@@ -1485,27 +1671,6 @@ class _PodmanSession(BackendSession):
         raise_combined("container creation and environment cleanup failed", failure, cleanup_error)
         assert boundary is not None
         return boundary
-
-    async def _reconcile(self, name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-        result = await _invoke(
-            self._engine, "container reconciliation", "container", "exists", name, accepted=(0, 1)
-        )
-        if result.returncode == 1:
-            return None
-        inspect = await _invoke(
-            self._engine,
-            "container reconciliation",
-            "container",
-            "inspect",
-            name,
-            "--format",
-            "{{json .}}",
-        )
-        data = _object(inspect.stdout, "container reconciliation")
-        identifier = _identifier(data.get("Id"), "container reconciliation")
-        candidate = Boundary(identifier, name, sandbox_id, execution_id)
-        self._check_owner(data, candidate)
-        return candidate
 
     @staticmethod
     def _check_owner(data: dict[str, object], boundary: Boundary) -> None:
@@ -1923,28 +2088,7 @@ class _PodmanSession(BackendSession):
                     "Podman returned an invalid restored container ID", possibly_accepted=True
                 ) from error
         except BaseException as error:
-            if isinstance(error, CommandError) and not error.possibly_accepted:
-                raise
-            candidate: Boundary | None = None
-            reconciliation: BaseException | None = None
-            try:
-                candidate = await self._reconcile_restored(
-                    restored_as, sandbox_id, execution_id, source
-                )
-            except BaseException as failure:
-                reconciliation = failure
-            if candidate is not None:
-                register(candidate)
-                error.add_note("Podman restored an owned container; cleanup is required")
-            unknown = (
-                TerminationVerificationError(
-                    f"Podman restore outcome is unknown for owned name {restored_as}; "
-                    "reconcile this name with the configured engine"
-                )
-                if candidate is None
-                else None
-            )
-            raise_with_cleanup("Podman restore failed", error, reconciliation, unknown)
+            raise_unknown_allocation(_PRODUCT, f"restored container {restored_as}", error)
         boundary = Boundary(
             identifier,
             restored_as,
@@ -2011,39 +2155,6 @@ class _PodmanSession(BackendSession):
                 boundary.name = actual
             raise
         boundary.name = name
-
-    async def _reconcile_restored(
-        self, name: str, sandbox_id: str, execution_id: str, source: Path
-    ) -> Boundary | None:
-        result = await _invoke(
-            self._engine, "restore reconciliation", "container", "exists", name, accepted=(0, 1)
-        )
-        if result.returncode == 1:
-            return None
-        inspect = await _invoke(
-            self._engine,
-            "restore reconciliation",
-            "container",
-            "inspect",
-            name,
-            "--format",
-            "{{json .}}",
-        )
-        data = _object(inspect.stdout, "restore reconciliation")
-        if _mapping(data.get("State"), "container state").get("Restored") is not True:
-            raise SandboxBackendError(
-                f"container {name} was not restored from a checkpoint; refusing to adopt it"
-            )
-        candidate = Boundary(
-            _identifier(data.get("Id"), "restore reconciliation"),
-            name,
-            sandbox_id,
-            execution_id,
-            start_requested=True,
-            restore_source=source,
-        )
-        self._check_owner(data, candidate)
-        return candidate
 
     async def _workspace_volume(self) -> str:
         if not self._volume_ready or self._volume is None:
@@ -2221,21 +2332,35 @@ class _PodmanSession(BackendSession):
     async def import_root(self, source: Path) -> None:
         if self._sandbox_id is None or self._import_attempted:
             raise SandboxBackendError("this Podman session cannot import another root snapshot")
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("image-intent", "snapshot"))
         self._import_attempted = True
-        result = await _invoke(
-            self._engine,
-            "root snapshot import",
-            "import",
-            "--quiet",
-            "--change",
-            f"LABEL={_OWNER_LABEL}={self._sandbox_id}",
-            str(source),
-            timeout=self._engine.transfer_timeout,
-        )
-        lines = result.stdout.decode("ascii", "replace").split()
-        identifier = _identifier(
-            lines[-1].removeprefix("sha256:") if lines else "", "root snapshot import"
-        )
+        self._import_pending = True
+        labels = ["--change", f"LABEL={_OWNER_LABEL}={self._sandbox_id}"]
+        if self._recovery is not None:
+            token = self._recovery.resource_token("image", "snapshot")
+            labels.extend(("--change", f"LABEL={_ALLOCATION_LABEL}={token}"))
+        try:
+            result = await _invoke(
+                self._engine,
+                "root snapshot import",
+                "import",
+                "--quiet",
+                *labels,
+                str(source),
+                timeout=self._engine.transfer_timeout,
+            )
+            lines = result.stdout.decode("ascii", "replace").split()
+            identifier = _identifier(
+                lines[-1].removeprefix("sha256:") if lines else "", "root snapshot import"
+            )
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
+                self._import_attempted = False
+                self._import_pending = False
+            raise_unknown_allocation(_PRODUCT, "snapshot image", error)
+        self._imported_image_id = identifier
+        self._import_pending = False
         inspect = await _invoke(
             self._engine,
             "imported image inspection",
@@ -2247,7 +2372,15 @@ class _PodmanSession(BackendSession):
         )
         data = _object(inspect.stdout, "imported image inspection")
         labels = _mapping(data.get("Labels"), "imported image labels")
-        if data.get("Id") != identifier or labels.get(_OWNER_LABEL) != self._sandbox_id:
+        if (
+            data.get("Id") != identifier
+            or labels.get(_OWNER_LABEL) != self._sandbox_id
+            or (
+                self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL)
+                != self._recovery.resource_token("image", "snapshot")
+            )
+        ):
             raise SandboxBackendError("Podman did not create an owned image from the snapshot")
         self._image_id = identifier
 
@@ -2269,11 +2402,48 @@ class _PodmanSession(BackendSession):
         ]
 
     async def _remove_imported_images(self) -> None:
-        # Listing by owner label also finds an image from an import that failed late.
-        for identifier in await self._owned_images():
-            # Without --force, removal fails rather than deleting an image still in use.
-            await _invoke(self._engine, "owned image removal", "image", "rm", identifier)
-        if await self._owned_images():
+        identifier = self._imported_image_id
+        if identifier is None:
+            raise TerminationVerificationError("the original Podman snapshot image ID is missing")
+        if set(await self._owned_images()) - {identifier}:
+            raise TerminationVerificationError("Podman found an unrecorded owned snapshot image")
+
+        async def exists() -> bool:
+            result = await _invoke(
+                self._engine,
+                "imported image existence check",
+                "image",
+                "exists",
+                identifier,
+                accepted=(0, 1),
+            )
+            return result.returncode == 0
+
+        if not await exists():
+            return
+        inspect = await _invoke(
+            self._engine,
+            "imported image inspection",
+            "image",
+            "inspect",
+            identifier,
+            "--format",
+            "{{json .}}",
+        )
+        data = _object(inspect.stdout, "imported image inspection")
+        labels = _mapping(data.get("Labels"), "imported image labels")
+        if (
+            data.get("Id") != identifier
+            or labels.get(_OWNER_LABEL) != self._sandbox_id
+            or (
+                self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL)
+                != self._recovery.resource_token("image", "snapshot")
+            )
+        ):
+            raise TerminationVerificationError("Podman snapshot image identity is ambiguous")
+        await _invoke(self._engine, "owned image removal", "image", "rm", identifier)
+        if await exists():
             raise TerminationVerificationError("an owned Podman snapshot image still exists")
 
     @override

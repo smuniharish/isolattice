@@ -19,8 +19,9 @@ python -m pip install ".[remote]"
 
 The server serves exactly one backend. Bind beyond loopback only with TLS; the
 constructor refuses otherwise. Keep the journal on durable storage, because a
-restarted server reconciles the sessions it lists. Run only one server per journal;
-the journal does not fence another server from reconciling its live sessions.
+restarted server reconciles the sessions it lists. Provision a private directory
+for it before starting the service; the storage and ownership requirements are in
+[journal operations](#journal-operations).
 
 ```python
 import asyncio
@@ -75,6 +76,81 @@ Leaving the context attempts to terminate and close every session. An incomplete
 shutdown raises; retain the server and retry `close()` rather than assuming release.
 `server.unreconciled` lists sessions whose resources could not be verified released,
 with the reason; the `/v1/health` endpoint reports their count.
+
+## Journal operations
+
+**Implemented, with platform limitations.** One server owns each journal. A
+nonblocking OS lock on the persistent `<journal>.lock` file is acquired before
+SQLite is opened or reconciliation begins. Another server opening that same path
+fails with `SandboxBackendError`; the file's presence alone does not mean it is
+locked. Do not remove, replace or rename the lock file or journal while a server
+can access them. A successful shutdown closes the database before releasing the
+lock. An incomplete shutdown keeps ownership until cleanup is retried successfully.
+Process termination releases the lock once all processes holding its descriptor
+have exited; lock descriptors are not inherited across `exec`.
+
+Use persistent local storage that provides reliable SQLite WAL, file locking,
+atomic writes and durability. NFS, network filesystems, object storage and shared
+folders with unreliable locking are not supported; the server does not reliably
+detect them. On POSIX, the existing journal directory must belong to the service
+user and have no group or other permissions, and existing journal and sidecar files
+must be private and owned by that user. New database and lock files are created
+with mode `0600`. On Windows, files inherit the directory ACL: **the server does
+not validate or restrict that ACL**. An administrator must create a private
+directory, restrict its inherited ACL to the service identity and trusted
+administrators, and protect existing database, sidecar and lock files. Do not let
+other principals replace these files or their directory.
+
+SQLite uses WAL and `synchronous=FULL`. Its worker operations remain owned and
+serialized after caller cancellation. `cleanup_deadline` bounds a wait; it cannot
+stop a blocked SQLite or filesystem call. A blocked worker or incomplete cleanup
+can therefore retain journal ownership beyond the deadline.
+
+### Backup and restore
+
+Use SQLite's [online backup API](https://www.sqlite.org/backup.html), not a copy of
+the main database while WAL is active. The following creates a new backup in an
+already private directory; on Windows, provision the destination ACL first.
+The source can remain open, but the backup is a point-in-time snapshot.
+
+```python
+import contextlib
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).resolve()
+backup = Path(sys.argv[2])
+descriptor = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+os.close(descriptor)
+with (
+    contextlib.closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src,
+    contextlib.closing(sqlite3.connect(backup)) as dst,
+):
+    src.backup(dst)
+    if dst.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+        raise RuntimeError("journal backup failed integrity_check")
+```
+
+Save and run this with the source and new backup paths as its arguments. Treat a
+failed or interrupted backup as invalid, protect backups like the journal, and
+verify that the backup connection has closed before copying the backup.
+
+To restore, stop the old server and verify shutdown and ownership release. Check
+the backup with `PRAGMA integrity_check`, then copy it into a **new private
+directory** under the configured journal name; do not combine it with old WAL,
+shared-memory or lock files. Ensure no other server can use the original journal.
+Before starting recovery, inventory the backend resources and changes since the
+snapshot: a backup can omit later allocations, and the current backend recovery
+model cannot distinguish all same-labelled replacements. Resolve ambiguous
+resources with the operator; never assume that an absent backup record proves
+release. Restart against the same trusted backend and inspect
+`server.unreconciled`, health and logs for unfinished sessions.
+
+Monitor ownership-conflict startup errors, `unreconciled` counts, repeated
+reconciliation warnings, cleanup still running and incomplete shutdown. Logs
+include exception types rather than arbitrary workload or authentication data.
 
 ## Connect a client
 

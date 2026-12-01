@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
+import stat
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
 from .._async import raise_combined, raise_with_cleanup, run_owned, settle
+from ..backend import RecoveryBoundary, RecoveryResource, RecoveryState
 from ..errors import SandboxBackendError
 
 if TYPE_CHECKING:
@@ -23,6 +27,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ._wire import JSON
+
+if sys.platform == "win32":
+    import msvcrt
+
+    from ._windows_journal_security import validate_directory, validate_file
+else:
+    import fcntl
 
 type OperationState = Literal["accepted", "completed", "failed"]
 type SessionState = Literal[
@@ -47,7 +58,135 @@ CREATE TABLE IF NOT EXISTS sessions (
     detail TEXT,
     updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recovery_sessions (
+    session TEXT PRIMARY KEY,
+    backend TEXT NOT NULL,
+    allocation_token TEXT NOT NULL,
+    ready INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recovery_resources (
+    session TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    identifier TEXT,
+    owner_id TEXT,
+    PRIMARY KEY (session, kind, name)
+);
+CREATE TABLE IF NOT EXISTS recovery_boundaries (
+    session TEXT NOT NULL,
+    execution TEXT NOT NULL,
+    kind TEXT,
+    name TEXT,
+    identifier TEXT,
+    PRIMARY KEY (session, execution)
+);
 """
+
+
+def _posix_owner_is_private(info: os.stat_result) -> bool:
+    if os.name != "posix":
+        return True
+    effective_uid = cast("Callable[[], int]", getattr(os, "geteuid", None))
+    if effective_uid is None:
+        raise SandboxBackendError("cannot verify the remote journal's effective user")
+    return info.st_uid == effective_uid() and not info.st_mode & 0o077
+
+
+def _validate_posix_ancestors(parent: Path) -> None:
+    if os.name != "posix":
+        return
+    effective_uid = cast("Callable[[], int]", getattr(os, "geteuid", None))
+    if effective_uid is None:
+        raise SandboxBackendError("cannot verify the remote journal's effective user")
+    trusted_owners = {0, effective_uid()}
+    for ancestor in reversed(parent.parents):
+        info = ancestor.stat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in trusted_owners
+            or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
+        ):
+            raise SandboxBackendError("remote journal ancestors must prevent replacement")
+
+
+def _validate_file(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or getattr(info, "st_file_attributes", 0) & 0x400
+    ):
+        raise SandboxBackendError("remote journal storage must not use links or special files")
+    if not _posix_owner_is_private(info):
+        raise SandboxBackendError("remote journal files must be owned and private to the server")
+    if sys.platform == "win32":
+        validate_file(path)
+
+
+def _private_parent(path: Path) -> Path:
+    parent = path.parent.resolve(strict=True)
+    info = parent.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise SandboxBackendError("the remote journal parent must be a directory")
+    if not _posix_owner_is_private(info):
+        raise SandboxBackendError("the remote journal directory must be owned and private")
+    _validate_posix_ancestors(parent)
+    if sys.platform == "win32":
+        validate_directory(parent)
+    if path.name == ":memory:":
+        raise SandboxBackendError("the remote journal must use persistent storage")
+    return parent / path.name
+
+
+def _acquire_ownership(path: Path) -> int:
+    lock_path = path.with_name(path.name + ".lock")
+    _validate_file(lock_path)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        _validate_file(lock_path)
+        opened = os.fstat(descriptor)
+        current = lock_path.lstat()
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or opened.st_nlink != 1
+            or (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
+        ):
+            raise SandboxBackendError("the remote journal ownership lock changed during opening")
+        try:
+            if sys.platform == "win32":
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise SandboxBackendError(
+                "remote journal ownership could not be acquired; it may already be owned"
+            ) from error
+    except BaseException as error:
+        try:
+            os.close(descriptor)
+        except BaseException as cleanup:
+            raise_with_cleanup("journal ownership acquisition and cleanup failed", error, cleanup)
+        raise
+    return descriptor
+
+
+def _prepare_storage(path: Path) -> None:
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(descriptor)
+    for candidate in (
+        path,
+        *(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal")),
+    ):
+        _validate_file(candidate)
 
 
 @contextmanager
@@ -86,52 +225,73 @@ class Journal:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._connection: sqlite3.Connection | None = None
+        self._ownership: int | None = None
         self._lock = asyncio.Lock()
 
     async def open(self) -> None:
-        def connect() -> sqlite3.Connection:
-            connection = sqlite3.connect(
-                self._path,
-                check_same_thread=False,
-                autocommit=True,
-            )
+        def connect() -> None:
+            path = _private_parent(self._path)
+            self._ownership = _acquire_ownership(path)
             try:
-                connection.execute("PRAGMA journal_mode=WAL")
+                _prepare_storage(path)
+                connection = sqlite3.connect(
+                    path,
+                    check_same_thread=False,
+                    autocommit=True,
+                )
+                self._connection = connection
+                if connection.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+                    raise SandboxBackendError("the remote journal requires SQLite WAL mode")
                 connection.execute("PRAGMA synchronous=FULL")
                 connection.executescript(_SCHEMA)
-            except BaseException:
-                connection.close()
+            except BaseException as error:
+                try:
+                    self._close_sync()
+                except BaseException as cleanup:
+                    raise_with_cleanup("journal opening and cleanup failed", error, cleanup)
                 raise
-            return connection
 
         async with self._lock:
-            if self._connection is not None:
+            if self._connection is not None or self._ownership is not None:
                 raise RuntimeError("the remote journal is already open")
             opening = asyncio.create_task(asyncio.to_thread(connect))
             opened = await settle(opening)
             if opened.error is not None:
                 raise_combined("journal open failed", opened.error, opened.interrupted)
-            connection = opening.result()
-            self._connection = connection
             if opened.interrupted is not None:
-                closed = await settle(asyncio.create_task(asyncio.to_thread(connection.close)))
-                if closed.error is None:
-                    self._connection = None
-                raise_with_cleanup(
-                    "journal open was cancelled and cleanup failed",
-                    opened.interrupted,
-                    closed.error,
-                    closed.interrupted,
-                )
+                try:
+                    await self._close_locked()
+                except BaseException as cleanup:
+                    raise_with_cleanup(
+                        "journal open was cancelled and cleanup failed", opened.interrupted, cleanup
+                    )
+                raise opened.interrupted
+
+    def _close_sync(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+        if self._ownership is not None:
+            os.close(self._ownership)
+            self._ownership = None
+
+    async def _close_locked(self) -> None:
+        connection = self._connection
+        if connection is not None:
+            closed = await settle(asyncio.create_task(asyncio.to_thread(connection.close)))
+            if closed.error is None:
+                self._connection = None
+            raise_combined("journal close failed", closed.error, closed.interrupted)
+        ownership = self._ownership
+        if ownership is not None:
+            released = await settle(asyncio.create_task(asyncio.to_thread(os.close, ownership)))
+            if released.error is None:
+                self._ownership = None
+            raise_combined("journal ownership release failed", released.error, released.interrupted)
 
     async def close(self) -> None:
         async with self._lock:
-            connection = self._connection
-            if connection is not None:
-                closed = await settle(asyncio.create_task(asyncio.to_thread(connection.close)))
-                if closed.error is None:
-                    self._connection = None
-                raise_combined("journal close failed", closed.error, closed.interrupted)
+            await self._close_locked()
 
     async def _run[T](self, action: Callable[[sqlite3.Connection], T]) -> T:
         async with self._lock:
@@ -208,6 +368,154 @@ class Journal:
 
         await self._run(update)
 
+    async def begin_recovery(self, sandbox_id: str, backend: str, token: str) -> None:
+        """Persist allocation intent before the backend can create resources."""
+
+        def begin(connection: sqlite3.Connection) -> None:
+            with _transaction(connection):
+                cursor = connection.execute(
+                    "INSERT INTO recovery_sessions SELECT id, ?, ?, 0 FROM sessions WHERE id = ?",
+                    (backend, token, sandbox_id),
+                )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote session journal record is missing")
+
+        await self._run(begin)
+
+    async def record_resource(self, sandbox_id: str, resource: RecoveryResource) -> None:
+        """Persist the original backend identity of an instance-wide resource."""
+        if (
+            not resource.kind
+            or not resource.name
+            or (resource.identifier is not None and not resource.identifier)
+            or (resource.owner_id is not None and not resource.owner_id)
+        ):
+            raise SandboxBackendError("the backend supplied incomplete recovery evidence")
+
+        def record(connection: sqlite3.Connection) -> None:
+            with _transaction(connection):
+                cursor = connection.execute(
+                    "INSERT INTO recovery_resources "
+                    "SELECT recovery_sessions.session, ?, ?, ?, ? FROM recovery_sessions "
+                    "JOIN sessions ON sessions.id = recovery_sessions.session "
+                    "WHERE sessions.id = ? AND sessions.state NOT IN ('released', 'closed')",
+                    (
+                        resource.kind,
+                        resource.name,
+                        resource.identifier,
+                        resource.owner_id,
+                        sandbox_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote allocation intent is missing or released")
+
+        await self._run(record)
+
+    async def recovery_ready(self, sandbox_id: str) -> None:
+        """Commit preparation after all instance-resource evidence is recorded."""
+
+        def ready(connection: sqlite3.Connection) -> None:
+            with _transaction(connection):
+                cursor = connection.execute(
+                    "UPDATE recovery_sessions SET ready = 1 WHERE session = ? AND ready = 0",
+                    (sandbox_id,),
+                )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote allocation intent is missing or closed")
+
+        await self._run(ready)
+
+    async def begin_boundary(self, sandbox_id: str, execution_id: str) -> None:
+        """Persist an execution allocation intent before contacting the backend."""
+
+        def begin(connection: sqlite3.Connection) -> None:
+            with _transaction(connection):
+                cursor = connection.execute(
+                    "INSERT INTO recovery_boundaries "
+                    "SELECT session, ?, NULL, NULL, NULL FROM recovery_sessions "
+                    "WHERE session = ? AND ready = 1",
+                    (execution_id, sandbox_id),
+                )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote session recovery evidence is incomplete")
+
+        await self._run(begin)
+
+    async def record_boundary(
+        self, sandbox_id: str, execution_id: str, kind: str, name: str, identifier: str
+    ) -> None:
+        """Persist an execution's original immutable backend identity."""
+        if not kind or not name or not identifier:
+            raise SandboxBackendError("the backend supplied incomplete boundary identity")
+
+        def record(connection: sqlite3.Connection) -> None:
+            with _transaction(connection):
+                cursor = connection.execute(
+                    "UPDATE recovery_boundaries SET kind = ?, name = ?, identifier = ? "
+                    "WHERE session = ? AND execution = ? AND identifier IS NULL",
+                    (kind, name, identifier, sandbox_id, execution_id),
+                )
+                if cursor.rowcount != 1:
+                    raise SandboxBackendError("the remote boundary allocation intent is missing")
+
+        await self._run(record)
+
+    async def recovery(self, sandbox_id: str) -> RecoveryState | None:
+        """Read the recorded allocation evidence without inferring missing identities."""
+
+        def find(connection: sqlite3.Connection) -> RecoveryState | None:
+            row = connection.execute(
+                "SELECT backend, allocation_token, ready FROM recovery_sessions WHERE session = ?",
+                (sandbox_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            backend, token, ready = row
+            if (
+                not isinstance(backend, str)
+                or not isinstance(token, str)
+                or type(ready) is not int
+                or ready not in (0, 1)
+            ):
+                raise SandboxBackendError("the remote recovery evidence is invalid")
+            resources = connection.execute(
+                "SELECT kind, name, identifier, owner_id FROM recovery_resources WHERE session = ?",
+                (sandbox_id,),
+            ).fetchall()
+            boundaries = connection.execute(
+                "SELECT execution, kind, name, identifier FROM recovery_boundaries "
+                "WHERE session = ?",
+                (sandbox_id,),
+            ).fetchall()
+            if any(
+                not isinstance(kind, str)
+                or not isinstance(name, str)
+                or (identifier is not None and not isinstance(identifier, str))
+                or (owner_id is not None and not isinstance(owner_id, str))
+                for kind, name, identifier, owner_id in resources
+            ) or any(
+                not isinstance(execution, str)
+                or any(item is not None and not isinstance(item, str) for item in (kind, name, uid))
+                for execution, kind, name, uid in boundaries
+            ):
+                raise SandboxBackendError("the remote recovery evidence is invalid")
+            return RecoveryState(
+                backend,
+                token,
+                bool(ready),
+                tuple(
+                    RecoveryResource(kind, name, uid, owner_id)
+                    for kind, name, uid, owner_id in resources
+                ),
+                tuple(
+                    RecoveryBoundary(execution, kind, name, uid)
+                    for execution, kind, name, uid in boundaries
+                ),
+            )
+
+        return await self._run(find)
+
     async def session(self, sandbox_id: str) -> SessionRecord | None:
         """Return the durable state and owner of one session, when present."""
 
@@ -262,6 +570,21 @@ class Journal:
 
         def prune(connection: sqlite3.Connection) -> None:
             with _transaction(connection):
+                connection.execute(
+                    "DELETE FROM recovery_resources WHERE session IN ("
+                    "SELECT id FROM sessions WHERE state = 'closed' AND updated < ?)",
+                    (older_than,),
+                )
+                connection.execute(
+                    "DELETE FROM recovery_boundaries WHERE session IN ("
+                    "SELECT id FROM sessions WHERE state = 'closed' AND updated < ?)",
+                    (older_than,),
+                )
+                connection.execute(
+                    "DELETE FROM recovery_sessions WHERE session IN ("
+                    "SELECT id FROM sessions WHERE state = 'closed' AND updated < ?)",
+                    (older_than,),
+                )
                 connection.execute(
                     "DELETE FROM operations WHERE state != 'accepted' AND created < ? "
                     "AND (session IS NULL OR EXISTS ("

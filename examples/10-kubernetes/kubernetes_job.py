@@ -1,4 +1,4 @@
-"""Run each execution as a single-attempt Kubernetes Job and reconcile an orphaned one."""
+"""Run each execution as a single-attempt Kubernetes Job and verify its release."""
 
 import argparse
 import asyncio
@@ -12,7 +12,6 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxPolicy,
-    TerminationPolicy,
 )
 
 
@@ -81,9 +80,6 @@ async def main(
             if await owned(base, instance.sandbox_id):
                 raise RuntimeError("an owned Job or Pod remains after the execution")
             print("Owned Jobs and Pods remaining: 0")
-            # After a crash, reconcile releases any Job still labelled for the sandbox.
-            reports = await backend.reconcile(instance.sandbox_id, TerminationPolicy())
-            print("Orphans reconciled after a clean run:", len(reports))
 
 
 if __name__ == "__main__":

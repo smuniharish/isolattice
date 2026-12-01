@@ -24,7 +24,7 @@ from collections.abc import Collection
 from typing import ClassVar
 
 CONTRACT_VERSION = 2
-"""The contract version every built-in extension point currently implements."""
+"""The default contract version; ``Backend`` and ``BackendSession`` publish version 3."""
 
 _REFERENCE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"

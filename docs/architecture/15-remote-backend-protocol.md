@@ -158,9 +158,11 @@ environment before restoring. Transfers are bounded at 16 GiB.
   `SandboxCapabilityError`.
 - `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
   other server backends are reported as unreconciled after a crash.
-- A journal has no cross-process server fencing. Operators must ensure that exactly
-  one server owns a journal and that the previous server has stopped before another
-  opens it; concurrent servers can reconcile each other's active sessions.
+- A persistent adjacent lock file carries a nonblocking OS lock for the journal's
+  lifetime. The lock is acquired before recovery and retained until owned work and
+  journal closure finish. It is not a distributed lease or fencing token: all
+  servers must use the same protected local path and filesystem locking must work.
+  Windows directory ACLs are inherited, not validated by the server.
 - SQLite operations run in owned, serialized worker tasks. The cleanup deadline does
   not cancel a blocked filesystem or SQLite operation, which can delay subsequent
   journal access even after a cleanup waiter times out.

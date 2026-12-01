@@ -3,7 +3,14 @@
 ## Unreleased
 
 - Advance the source version to `0.2.0.dev0`, distinct from the immutable
-  published `0.1.1` distributions, and retain the Beta classifier.
+  published `0.1.1` distributions, and adopt the Production/Stable classifier.
+- Enforce exclusive remote journal ownership with an OS file lock acquired
+  before reconciliation and held until shutdown completes every owned cleanup.
+- Require private local journal storage, reject links and special files, and
+  validate SQLite sidecars and Windows ACLs before opening.
+- Advance backend contracts to version 3: journal original resource and boundary
+  identities before preparation completes, and reconcile restarted sessions only
+  from that durable evidence; ambiguous or replaced resources remain untouched.
 - Track in-flight instance admissions through shutdown, retain uncertain
   resources and claims, and permit explicit cleanup retries.
 - Advance extension contracts to version 2 for retry-safe backend and resource

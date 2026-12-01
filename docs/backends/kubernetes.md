@@ -145,16 +145,18 @@ creates one PersistentVolumeClaim named `isolattice-<sandbox_id>-workspace`, lab
 with the sandbox owner, requesting `ReadWriteOnce`, `volumeMode: Filesystem`, that
 size and `workspace_storage_class` (or the namespace default). The admitted claim
 must keep those settings and carry no data source, selector or pre-bound volume;
-otherwise creation fails closed and the claim is deleted.
+otherwise creation fails closed and cleanup is attempted only with a verified
+original UID and owner label.
 
 Every Pod (or Job Pod) of the instance mounts exactly that claim at `/workspace`
 and runs with `fsGroup: 65534` and `fsGroupChangePolicy: OnRootMismatch`, so drivers
 that honour `fsGroup` make it writable by the workload. Admission that changes the
 volume, its mount or the group fails closed. Closing the instance deletes the claim
 with a UID precondition after every Pod is gone and waits, within
-`startup_timeout`, until the API server no longer reports it. An uncertain create is
-reconciled by name and owner label, and a same-named claim is never deleted after
-a rejected create.
+`startup_timeout`, until the API server no longer reports it. If creation was
+possibly accepted but its original UID was not returned, cleanup leaves any
+same-named claim untouched and reports an unresolved result. A UID mismatch also
+fails verification rather than treating a replacement as released.
 
 ```python
 backend = KubernetesBackend(
@@ -239,6 +241,10 @@ Job rule is only needed with `workload="job"`, and the PersistentVolumeClaim rul
 only with `workspace_bytes`. It grants no
 Secret access and nothing in other namespaces. CI runs the live suite with this
 identity and asserts that both restrictions hold.
+Use a dedicated namespace and restrict other principals from creating, relabelling,
+replacing or deleting Isolattice Pods, Jobs, NetworkPolicies and claims. The
+operator role is namespace-scoped, not cluster-admin. This restriction is essential
+because restart recovery does not retain every original resource UID.
 
 ### Orphan recovery
 

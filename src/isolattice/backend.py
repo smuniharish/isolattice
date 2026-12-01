@@ -8,6 +8,8 @@ a backend; the runtime owns ordering, deadlines, output streaming and cleanup.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NoReturn
@@ -18,7 +20,7 @@ from .errors import BackendPreparationError, SandboxCapabilityError
 from .termination import TerminationProgress
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
 
     from .models import (
@@ -30,7 +32,70 @@ if TYPE_CHECKING:
         TerminationReport,
     )
 
-__all__ = ["Backend", "BackendSession", "Boundary"]
+__all__ = [
+    "Backend",
+    "BackendSession",
+    "Boundary",
+    "RecoveryBoundary",
+    "RecoveryContext",
+    "RecoveryResource",
+    "RecoveryState",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryResource:
+    """Durable evidence for one instance-wide backend resource.
+
+    ``identifier`` is an original immutable backend ID, or ``None`` when the
+    backend does not provide one. ``owner_id`` identifies the original parent
+    boundary when a resource belongs to an execution. A resource name or mutable
+    label is never an ID.
+    """
+
+    kind: str
+    name: str
+    identifier: str | None = None
+    owner_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryBoundary:
+    """An execution allocation, including an incomplete allocation intent."""
+
+    execution_id: str
+    kind: str | None = None
+    name: str | None = None
+    identifier: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryState:
+    """Persisted evidence belonging to one backend session."""
+
+    backend: str
+    allocation_token: str = field(repr=False)
+    ready: bool
+    resources: tuple[RecoveryResource, ...]
+    boundaries: tuple[RecoveryBoundary, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryContext:
+    """Journal-owned allocation token and async resource evidence recorder.
+
+    The server persists ``allocation_token`` before passing this context to a
+    backend. Per-resource tokens distinguish allocations but remain mutable
+    metadata, not immutable backend identifiers.
+    """
+
+    allocation_token: str = field(repr=False)
+    record_resource: Callable[[RecoveryResource], Awaitable[None]] = field(repr=False)
+
+    def resource_token(self, kind: str, name: str) -> str:
+        """Derive a distinct token for a named resource in this allocation."""
+        message = f"{kind}\0{name}".encode()
+        return hmac.new(bytes.fromhex(self.allocation_token), message, hashlib.sha256).hexdigest()
 
 
 @dataclass(slots=True)
@@ -77,6 +142,11 @@ class BackendSession(ExtensionPoint):
     """
 
     backend_name: str
+    contract_version = 3
+
+    def recovery_boundary_kind(self) -> str:
+        """Return the backend resource type used for a recorded execution boundary."""
+        return "boundary"
 
     @property
     def workspace_path(self) -> str | None:
@@ -268,6 +338,8 @@ class BackendSession(ExtensionPoint):
 class Backend(ExtensionPoint):
     """Discovers its capabilities and prepares policy-enforcing sessions."""
 
+    contract_version = 3
+
     @abstractmethod
     async def discover(self) -> BackendReport:
         """Return verified capability evidence for this backend's current host."""
@@ -287,15 +359,41 @@ class Backend(ExtensionPoint):
             BackendPreparationError: A partially allocated session still needs cleanup.
         """
 
+    async def prepare_recoverable(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+    ) -> BackendSession:
+        """Prepare a remotely journaled session.
+
+        Backends that support durable recovery override this method to record
+        instance resources before reporting successful preparation. The default
+        permits normal execution but does not enable automatic crash recovery.
+        """
+        return await self.prepare(policy, sandbox_id)
+
+    async def reconcile_recoverable(
+        self,
+        sandbox_id: str,
+        policy: TerminationPolicy,
+        recovery: RecoveryState | None,
+    ) -> tuple[TerminationReport, ...]:
+        """Reconcile a lost session using its original durable evidence.
+
+        A backend must reject missing, incomplete or ambiguous identity evidence
+        unless it can independently prove that no owned resources remain.
+        """
+        raise SandboxCapabilityError(
+            f"{type(self).__name__} cannot reconcile with durable identity evidence"
+        )
+
     async def reconcile(
         self, sandbox_id: str, policy: TerminationPolicy
     ) -> tuple[TerminationReport, ...]:
         """Terminate and release every resource still owned by a lost session.
 
-        Services that outlive one process, such as the remote server after a restart,
-        call this for sessions whose :class:`BackendSession` object was lost. Resources
-        are found by ownership identity, never by a name alone; a sandbox that owns
-        nothing returns an empty tuple, so reconciliation is repeatable.
+        A backend may implement this only when it can independently prove original
+        resource identity without a saved session. Names and mutable labels are not
+        sufficient evidence. Backends unable to prove identity must refuse.
+        Remote servers use :meth:`reconcile_recoverable` with durable evidence.
 
         Args:
             sandbox_id: The 32-character lowercase hexadecimal ID passed to
@@ -310,6 +408,11 @@ class Backend(ExtensionPoint):
             TerminationVerificationError: A resource could not be verified released.
         """
         raise SandboxCapabilityError(f"{type(self).__name__} cannot reconcile lost sessions")
+
+
+def _recovery_backend(backend: Backend) -> str:
+    cls = type(backend)
+    return f"{cls.__module__}:{cls.__qualname__}"
 
 
 async def _cleanup_failed_preparation(

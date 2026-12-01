@@ -2,7 +2,15 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from .backend import Backend, BackendSession, Boundary
+from .backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    RecoveryBoundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+)
 from .backends import (
     DockerBackend,
     KubernetesBackend,
@@ -159,6 +167,10 @@ __all__ = [
     "PolicyValidator",
     "QuotaResourceController",
     "RecordingEventSink",
+    "RecoveryBoundary",
+    "RecoveryContext",
+    "RecoveryResource",
+    "RecoveryState",
     "RedactingEventSink",
     "Redactor",
     "RegexRedactor",

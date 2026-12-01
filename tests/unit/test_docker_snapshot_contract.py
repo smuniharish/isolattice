@@ -159,7 +159,7 @@ class FakeDocker:
         if stdin is not None:
             self.stdin.append(stdin)
         if verb == "volume create":
-            labels = self.volume_labels or {_OWNER: _SANDBOX}
+            labels = self.volume_labels if self.volume_labels is not None else {_OWNER: _SANDBOX}
             self.volumes[args[-1]] = {
                 "Name": args[-1],
                 "Driver": "local",
@@ -169,13 +169,8 @@ class FakeDocker:
             }
             return b"", 0
         if verb == "volume ls":
-            selector = args[args.index("--filter") + 1].removeprefix("label=")
-            key, value = selector.split("=", 1)
-            names = [
-                name
-                for name, data in self.volumes.items()
-                if isinstance(data["Labels"], dict) and data["Labels"].get(key) == value
-            ]
+            selector = args[args.index("--filter") + 1].removeprefix("name=")
+            names = [name for name in self.volumes if selector in name]
             return "\n".join(names).encode(), 0
         if verb == "volume inspect":
             return json.dumps(self.volumes[args[-1]]).encode(), 0
@@ -218,7 +213,7 @@ class FakeDocker:
             owned = [
                 f"sha256:{identifier}"
                 for identifier, labels in self.images.items()
-                if labels.get(_OWNER) == _SANDBOX
+                if "--filter" not in args or labels.get(_OWNER) == _SANDBOX
             ]
             return "\n".join(owned).encode(), 0
         if verb == "image rm":
@@ -285,15 +280,42 @@ def test_unverified_workspace_ownership_fails_closed_and_removes_the_helper(
     assert not fake.volumes
 
 
+def test_unrecorded_helper_preserves_the_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDocker()
+    session = _session(monkeypatch, fake)
+    asyncio.run(session._allocate_workspace())
+    fake.helpers.add(_HELPER)
+    with pytest.raises(TerminationVerificationError, match="unrecorded workspace helper"):
+        asyncio.run(session.close())
+    assert _HELPER in fake.helpers
+    assert _VOLUME in fake.volumes
+    assert ("volume", "rm", _VOLUME) not in fake.calls
+
+
+def test_uncertain_helper_creation_retains_the_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDocker()
+    fake.failing.add("create")
+    session = _session(monkeypatch, fake)
+    with pytest.raises(BaseExceptionGroup) as raised:
+        asyncio.run(session._allocate_workspace())
+    assert raised.group_contains(TerminationVerificationError)
+    with pytest.raises(TerminationVerificationError, match="remains uncertain"):
+        asyncio.run(session.close())
+    assert _VOLUME in fake.volumes
+    assert ("volume", "rm", _VOLUME) not in fake.calls
+
+
+@pytest.mark.parametrize("labels", [{}, {_OWNER: "0" * 32}])
 def test_a_volume_without_the_owner_label_is_refused_and_never_removed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, labels: dict[str, str]
 ) -> None:
     fake = FakeDocker()
-    fake.volume_labels = {_OWNER: "0" * 32}
+    fake.volume_labels = labels
     session = _session(monkeypatch, fake)
-    with pytest.raises(SandboxBackendError, match="did not create the owned workspace"):
+    with pytest.raises(SandboxBackendError, match="without ownership labels"):
         asyncio.run(session._allocate_workspace())
-    asyncio.run(session.close())
+    with pytest.raises(SandboxBackendError, match="without ownership labels"):
+        asyncio.run(session.close())
     assert _VOLUME in fake.volumes
     assert ("volume", "rm", _VOLUME) not in fake.calls
 
@@ -636,6 +658,10 @@ def test_an_unowned_imported_image_is_refused(
     with pytest.raises(SandboxBackendError, match="owned image"):
         asyncio.run(session.import_root(tmp_path / "root"))
     assert session._image_id == "a" * 64
+    with pytest.raises(TerminationVerificationError, match="identity is ambiguous"):
+        asyncio.run(session.close())
+    assert _IMPORTED in fake.images
+    assert not any(call[:2] == ("image", "rm") for call in fake.calls)
 
 
 def test_unverified_image_removal_is_reported(
@@ -647,6 +673,21 @@ def test_unverified_image_removal_is_reported(
     fake.keep.add("image")
     with pytest.raises(TerminationVerificationError, match="snapshot image still exists"):
         asyncio.run(session.close())
+
+
+def test_same_label_replacement_image_is_not_removed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeDocker()
+    session = _session(monkeypatch, fake)
+    asyncio.run(session.import_root(tmp_path / "root"))
+    fake.images.pop(_IMPORTED)
+    replacement = "1" * 64
+    fake.images[replacement] = {_OWNER: _SANDBOX}
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(session.close())
+    assert replacement in fake.images
+    assert not any(call[:2] == ("image", "rm") for call in fake.calls)
 
 
 def test_sessions_without_instance_resources_close_without_engine_calls(
@@ -737,7 +778,7 @@ def test_disk_limit_cannot_be_required_with_unquoted_storage(
         asyncio.run(DockerBackend(host="h", image="i").prepare(policy, _SANDBOX))
 
 
-def test_reconcile_also_removes_the_volume_helper_and_imported_images(
+def test_reconcile_without_original_evidence_does_not_remove_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeDocker()
@@ -749,9 +790,11 @@ def test_reconcile_also_removes_the_volume_helper_and_imported_images(
         return _engine()
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
-    asyncio.run(DockerBackend(host="h", image="i").reconcile(_SANDBOX, _policy()))
-    assert not fake.volumes
-    assert not fake.images
+    with pytest.raises(SandboxCapabilityError, match="cannot reconcile"):
+        asyncio.run(DockerBackend(host="h", image="i").reconcile(_SANDBOX, _policy()))
+    assert _VOLUME in fake.volumes
+    assert _IMPORTED in fake.images
+    assert not fake.calls
 
 
 def _policy():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -13,10 +14,19 @@ import time
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, NoReturn, override
+from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+    _cleanup_failed_preparation,
+    _recovery_backend,
+)
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
@@ -50,6 +60,7 @@ from ._cli import (
     CommandError,
     json_object,
     mapping,
+    raise_unknown_allocation,
     reap_client,
     reconcilable_id,
     run_command,
@@ -64,6 +75,7 @@ _PRODUCT = "Docker"
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _OWNER_LABEL = "io.isolattice.sandbox"
 _EXECUTION_LABEL = "io.isolattice.execution"
+_ALLOCATION_LABEL = "io.isolattice.allocation"
 _USER = 65534
 _NO_NEW_PRIVILEGES = frozenset({"no-new-privileges", "no-new-privileges:true"})
 # Podman's Docker-compatible API injects this marker into every container environment.
@@ -91,6 +103,7 @@ class _Engine:
     server: str
     runner: CommandRunner = _DEFAULT_RUNNER
     transfer_timeout: float = 300.0
+    daemon_id: str | None = None
 
     def command(self, *args: str) -> tuple[str, ...]:
         return (self.executable, f"--host={self.host}", *args)
@@ -520,6 +533,9 @@ class DockerBackend(Backend):
             provisional, "security discovery", "info", "--format", "{{json .}}"
         )
         info = json_object(stdout, _PRODUCT, "security discovery")
+        daemon_id = info.get("ID")
+        if not isinstance(daemon_id, str) or not daemon_id or identity.startswith("Podman Engine"):
+            daemon_id = None
         options = string_list(info.get("SecurityOptions"))
         if options is None:
             raise SandboxBackendError("Docker did not report valid security options")
@@ -559,6 +575,7 @@ class DockerBackend(Backend):
             identity,
             self._runner,
             self._transfer_timeout,
+            daemon_id,
         )
 
     @override
@@ -571,6 +588,17 @@ class DockerBackend(Backend):
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, None)
+
+    @override
+    async def prepare_recoverable(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+    ) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, recovery)
+
+    async def _prepare(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext | None
+    ) -> BackendSession:
         if policy.network is not NetworkAccess.NONE:
             raise SandboxCapabilityError("only disabled networking is implemented")
         if policy.workspace_bytes is not None:
@@ -617,32 +645,96 @@ class DockerBackend(Backend):
             policy.scratch_inodes,
             sandbox_id=reconcilable_id(sandbox_id),
             read_only_root=policy.read_only_root,
+            recovery=recovery,
         )
+        if recovery is not None:
+            await recovery.record_resource(
+                RecoveryResource("docker-engine", self._endpoint_fingerprint(), engine.daemon_id)
+            )
         if (policy.workspace or not policy.read_only_root) and engine.podman:
             raise SandboxCapabilityError(_workspace_evidence(True, engine, snapshots=False).detail)
         if policy.workspace:
             try:
                 await session._allocate_workspace()
+                if recovery is not None:
+                    assert session._volume is not None
+                    await recovery.record_resource(RecoveryResource("volume", session._volume))
             except BaseException as error:
                 await _cleanup_failed_preparation(
                     session, error, "Docker workspace allocation and cleanup failed"
                 )
         return session
 
+    def _endpoint_fingerprint(self) -> str:
+        return hashlib.sha256(self._host.encode()).hexdigest()
+
     @override
-    async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
+    async def reconcile_recoverable(
+        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
     ) -> tuple[TerminationReport, ...]:
         sandbox_id = reconcilable_id(sandbox_id)
+        if recovery is None or not recovery.ready or recovery.backend != _recovery_backend(self):
+            raise TerminationVerificationError("Docker recovery evidence is incomplete")
+        identities = [item for item in recovery.resources if item.kind == "docker-engine"]
+        if (
+            len(identities) != 1
+            or identities[0].name != self._endpoint_fingerprint()
+            or not identities[0].identifier
+            or identities[0].owner_id is not None
+        ):
+            raise TerminationVerificationError("Docker engine identity is incomplete")
         engine = await self._probe()
+        if engine.daemon_id != identities[0].identifier:
+            raise TerminationVerificationError("Docker engine identity does not match")
         session = _DockerSession(engine, _Limits(), None, sandbox_id=sandbox_id)
-        session._volume = f"isolattice-{sandbox_id}-workspace"
-        session._import_attempted = True
+        volume_name = f"isolattice-{sandbox_id}-workspace"
+        for item in recovery.resources:
+            if item.kind == "docker-engine":
+                continue
+            if item.kind == "volume" and (
+                item.name == volume_name and item.identifier is None and item.owner_id is None
+            ):
+                continue
+            raise TerminationVerificationError("Docker instance resource identity is ambiguous")
+        session._volume = volume_name
+        if await session._owned_volume():
+            raise TerminationVerificationError(
+                "Docker cannot verify the original identity of the workspace volume"
+            )
+        stdout, _ = await _invoke(
+            engine,
+            "owned volume recovery listing",
+            "volume",
+            "ls",
+            "--filter",
+            f"label={_OWNER_LABEL}={sandbox_id}",
+            "--format",
+            "{{.Name}}",
+        )
+        if stdout.strip():
+            raise TerminationVerificationError("Docker found an unrecorded owned volume")
+        if await session._owned_images():
+            raise TerminationVerificationError("Docker found an unrecorded owned image")
+
+        boundaries: dict[str, Boundary] = {}
+        for item in recovery.boundaries:
+            if (
+                item.kind != "container"
+                or item.name != f"isolattice-{sandbox_id}-{item.execution_id}"
+                or not isinstance(item.identifier, str)
+                or _ID.fullmatch(item.identifier) is None
+                or item.identifier in boundaries
+            ):
+                raise TerminationVerificationError("Docker boundary identity is incomplete")
+            reconcilable_id(item.execution_id)
+            boundaries[item.identifier] = Boundary(
+                item.identifier, item.name, sandbox_id, item.execution_id, start_requested=True
+            )
         found: set[str] = set()
         for selector in (f"label={_OWNER_LABEL}={sandbox_id}", f"name=^/?isolattice-{sandbox_id}-"):
             stdout, _ = await _invoke(
                 engine,
-                "owned container listing",
+                "owned container recovery listing",
                 "ps",
                 "--all",
                 "--no-trunc",
@@ -652,41 +744,20 @@ class DockerBackend(Backend):
                 "{{.ID}}",
             )
             found.update(
-                _identifier(line, "owned container listing")
+                _identifier(line, "owned container recovery listing")
                 for line in stdout.decode("ascii", "replace").split()
             )
+        if not found.issubset(boundaries):
+            raise TerminationVerificationError("Docker found an unrecorded container")
+        for identifier in found:
+            boundary = boundaries[identifier]
+            data = await session._inspect(boundary)
+            if data.get("Name") not in (boundary.name, f"/{boundary.name}"):
+                raise TerminationVerificationError("Docker container name changed")
         reports: list[TerminationReport] = []
-        failures: list[BaseException] = []
-        for identifier in sorted(found):
-            try:
-                stdout, _ = await _invoke(
-                    engine, "container reconciliation", "container", "inspect",
-                    "--format", "{{json .}}", identifier,
-                )  # fmt: skip
-                data = json_object(stdout, _PRODUCT, "container reconciliation")
-                config = mapping(data.get("Config"), _PRODUCT, "container config")
-                labels = mapping(config.get("Labels"), _PRODUCT, "container labels")
-                execution = labels.get(_EXECUTION_LABEL)
-                name = str(data.get("Name", "")).removeprefix("/")
-                if (
-                    labels.get(_OWNER_LABEL) != sandbox_id
-                    or not isinstance(execution, str)
-                    or name != f"isolattice-{sandbox_id}-{execution}"
-                ):
-                    raise SandboxBackendError(
-                        f"cannot prove ownership of container {identifier[:12]} by identity"
-                    )
-                boundary = Boundary(identifier, name, sandbox_id, execution, start_requested=True)
-                report = await session.terminate(boundary, policy, asyncio.Event())
-                reports.append(_require_terminated(report, boundary.boundary_id))
-            except BaseException as error:
-                failures.append(error)
-        if not failures:
-            try:
-                await session.close()
-            except BaseException as error:
-                failures.append(error)
-        raise_combined("Docker reconciliation failed", *failures)
+        for boundary in boundaries.values():
+            report = await session.terminate(boundary, policy, asyncio.Event())
+            reports.append(_require_terminated(report, boundary.boundary_id))
         return tuple(reports)
 
 
@@ -702,6 +773,7 @@ class _DockerSession(BackendSession):
         *,
         sandbox_id: str | None = None,
         read_only_root: bool = True,
+        recovery: RecoveryContext | None = None,
     ) -> None:
         self._engine = engine
         self._limits = limits
@@ -709,13 +781,24 @@ class _DockerSession(BackendSession):
         self._scratch_inodes = scratch_inodes
         self._sandbox_id = sandbox_id
         self._read_only_root = read_only_root
+        self._recovery = recovery
         self._image_id = engine.image_id
         self._image_environment = engine.image_environment
         self._volume: str | None = None
+        self._volume_pending = False
         self._volume_ready = False
+        self._helper_pending = False
+        self._helper_ids: set[str] = set()
+        self._helper_intent_recorded = False
         self._import_attempted = False
+        self._import_pending = False
+        self._imported_image_id: str | None = None
         self._closed = False
         self._paused: set[str] = set()
+
+    @override
+    def recovery_boundary_kind(self) -> str:
+        return "container"
 
     @property
     @override
@@ -796,9 +879,7 @@ class _DockerSession(BackendSession):
                         "Docker returned an invalid container ID", possibly_accepted=True
                     ) from error
             except BaseException as error:
-                if isinstance(error, CommandError) and not error.possibly_accepted:
-                    raise
-                await self._reconcile_after(error, name, sandbox_id, execution_id, register)
+                raise_unknown_allocation(_PRODUCT, f"container {name}", error)
             boundary = Boundary(identifier, name, sandbox_id, execution_id)
             register(boundary)
             await self._validate(boundary, request)
@@ -817,73 +898,6 @@ class _DockerSession(BackendSession):
         raise_combined("container creation and environment cleanup failed", failure, cleanup_error)
         assert boundary is not None
         return boundary
-
-    async def _reconcile_after(
-        self,
-        error: BaseException,
-        name: str,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> NoReturn:
-        """Register any container the uncertain create allocated, then re-raise."""
-        try:
-            candidate = await self._reconcile(name, sandbox_id, execution_id)
-        except BaseException as reconciliation:
-            unknown = TerminationVerificationError(
-                f"Docker creation outcome is unknown for owned name {name}; "
-                "the configured engine could not be reconciled"
-            )
-            causes = BaseExceptionGroup(
-                "Docker creation and reconciliation failures", [error, reconciliation]
-            )
-            if isinstance(causes, Exception):
-                raise unknown from causes
-            raise BaseExceptionGroup(
-                "Docker creation was interrupted and ownership is unknown",
-                [error, reconciliation, unknown],
-            ) from None
-        if candidate is not None:
-            register(candidate)
-            if not isinstance(error, Exception):
-                error.add_note("Docker allocated an owned container; cleanup is required")
-                raise error
-            raise SandboxBackendError(
-                "Docker creation failed after allocation; cleanup is required"
-            ) from error
-        unknown = TerminationVerificationError(
-            f"Docker creation outcome is unknown for owned name {name}; "
-            "reconcile this name with the configured engine"
-        )
-        if not isinstance(error, Exception):
-            raise BaseExceptionGroup(
-                "Docker creation was interrupted and ownership is unknown", [error, unknown]
-            ) from None
-        raise unknown from error
-
-    async def _reconcile(self, name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-        stdout, _ = await _invoke(
-            self._engine,
-            "container reconciliation",
-            "ps",
-            "--all",
-            "--no-trunc",
-            "--filter",
-            f"label={_EXECUTION_LABEL}={execution_id}",
-            "--format",
-            "{{.ID}}",
-        )
-        candidates: list[Boundary] = []
-        for line in stdout.decode("ascii", "replace").split():
-            candidate = Boundary(
-                _identifier(line, "container reconciliation"), name, sandbox_id, execution_id
-            )
-            data = await self._inspect(candidate)
-            if data.get("Name") in (name, f"/{name}"):
-                candidates.append(candidate)
-        if len(candidates) > 1:
-            raise SandboxBackendError("Docker reported several containers for one owned name")
-        return candidates[0] if candidates else None
 
     async def _inspect(self, boundary: Boundary) -> dict[str, object]:
         stdout, _ = await _invoke(
@@ -1214,7 +1228,7 @@ class _DockerSession(BackendSession):
             "volume",
             "ls",
             "--filter",
-            f"label={_OWNER_LABEL}={sandbox_id}",
+            f"name={name}",
             "--format",
             "{{.Name}}",
         )
@@ -1225,7 +1239,16 @@ class _DockerSession(BackendSession):
         )
         data = json_object(stdout, _PRODUCT, "volume inspection")
         labels = mapping(data.get("Labels"), _PRODUCT, "volume labels")
-        if data.get("Name") != name or labels.get(_OWNER_LABEL) != sandbox_id:
+        if (
+            data.get("Name") != name
+            or data.get("Driver") != "local"
+            or data.get("Scope") != "local"
+            or labels.get(_OWNER_LABEL) != sandbox_id
+            or (
+                self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL) != self._recovery.resource_token("volume", name)
+            )
+        ):
             raise SandboxBackendError("refusing to operate on a volume without ownership labels")
         return True
 
@@ -1233,17 +1256,32 @@ class _DockerSession(BackendSession):
         sandbox_id = self._owner()
         volume = f"isolattice-{sandbox_id}-workspace"
         self._volume = volume
-        await _invoke(
-            self._engine,
-            "volume creation",
-            "volume",
-            "create",
-            "--driver",
-            "local",
-            "--label",
-            f"{_OWNER_LABEL}={sandbox_id}",
-            volume,
-        )
+        self._volume_pending = True
+        labels = ["--label", f"{_OWNER_LABEL}={sandbox_id}"]
+        if self._recovery is not None:
+            labels.extend(
+                (
+                    "--label",
+                    f"{_ALLOCATION_LABEL}={self._recovery.resource_token('volume', volume)}",
+                )
+            )
+        try:
+            await _invoke(
+                self._engine,
+                "volume creation",
+                "volume",
+                "create",
+                "--driver",
+                "local",
+                *labels,
+                volume,
+            )
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
+                self._volume = None
+                self._volume_pending = False
+            raise_unknown_allocation(_PRODUCT, f"workspace volume {volume}", error)
+        self._volume_pending = False
         if not await self._owned_volume():
             raise SandboxBackendError("Docker did not create the owned workspace volume")
         stdout, _ = await _invoke(
@@ -1284,39 +1322,52 @@ class _DockerSession(BackendSession):
         """Run ``action`` with a never-started owned container that mounts the workspace."""
         sandbox_id = self._owner()
         name = f"isolattice-{sandbox_id}-{_TRANSFER}"
+        if self._helper_pending or self._helper_ids:
+            raise SandboxBackendError("a Docker workspace transfer helper is still owned")
+        if self._recovery is not None and not self._helper_intent_recorded:
+            await self._recovery.record_resource(RecoveryResource("helper-intent", _TRANSFER))
+            self._helper_intent_recorded = True
         failure: BaseException | None = None
         try:
-            stdout, _ = await _invoke(
-                self._engine,
-                "transfer helper creation",
-                "create",
-                "--name",
-                name,
-                "--label",
-                f"{_OWNER_LABEL}={sandbox_id}",
-                "--label",
-                f"{_EXECUTION_LABEL}={_TRANSFER}",
-                "--network",
-                "none",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--user",
-                f"{_USER}:{_USER}",
-                "--log-driver",
-                "none",
-                "--restart",
-                "no",
-                "--pull",
-                "never",
-                "--entrypoint",
-                "/bin/sh",
-                "--mount",
-                self._workspace_mount(),
-                f"sha256:{self._image_id}",
-            )
-            helper = _identifier(stdout.decode("ascii", "replace").strip(), "helper creation")
+            self._helper_pending = True
+            try:
+                stdout, _ = await _invoke(
+                    self._engine,
+                    "transfer helper creation",
+                    "create",
+                    "--name",
+                    name,
+                    "--label",
+                    f"{_OWNER_LABEL}={sandbox_id}",
+                    "--label",
+                    f"{_EXECUTION_LABEL}={_TRANSFER}",
+                    "--network",
+                    "none",
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--user",
+                    f"{_USER}:{_USER}",
+                    "--log-driver",
+                    "none",
+                    "--restart",
+                    "no",
+                    "--pull",
+                    "never",
+                    "--entrypoint",
+                    "/bin/sh",
+                    "--mount",
+                    self._workspace_mount(),
+                    f"sha256:{self._image_id}",
+                )
+                helper = _identifier(stdout.decode("ascii", "replace").strip(), "helper creation")
+            except BaseException as error:
+                if isinstance(error, CommandError) and not error.possibly_accepted:
+                    self._helper_pending = False
+                raise_unknown_allocation(_PRODUCT, f"transfer helper {name}", error)
+            self._helper_ids.add(helper)
+            self._helper_pending = False
             data = await self._inspect(Boundary(helper, name, sandbox_id, _TRANSFER))
             host = mapping(data.get("HostConfig"), _PRODUCT, "helper host config")
             if data.get("Name") not in (name, f"/{name}") or self._status(data) != "created":
@@ -1357,12 +1408,42 @@ class _DockerSession(BackendSession):
     async def _remove_helpers(self) -> None:
         sandbox_id = self._owner()
         name = f"isolattice-{sandbox_id}-{_TRANSFER}"
-        for helper in await self._helpers():
-            await self._inspect(Boundary(helper, name, sandbox_id, _TRANSFER))
+        if self._helper_pending:
+            raise TerminationVerificationError(
+                "Docker transfer helper allocation remains uncertain"
+            )
+        if not set(await self._helpers()).issubset(self._helper_ids):
+            raise TerminationVerificationError("Docker found an unrecorded workspace helper")
+
+        async def exists(identifier: str) -> bool:
+            stdout, _ = await _invoke(
+                self._engine,
+                "transfer helper identity listing",
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--format",
+                "{{.ID}}",
+            )
+            return identifier in {
+                _identifier(line, "transfer helper identity listing")
+                for line in stdout.decode("ascii", "replace").split()
+            }
+
+        for helper in tuple(self._helper_ids):
+            if not await exists(helper):
+                self._helper_ids.remove(helper)
+                continue
+            data = await self._inspect(Boundary(helper, name, sandbox_id, _TRANSFER))
+            if data.get("Name") not in (name, f"/{name}"):
+                raise TerminationVerificationError("Docker workspace helper identity changed")
             # Without --force, removal fails rather than deleting a running container.
             await _invoke(self._engine, "transfer helper removal", "rm", helper)
-        if await self._helpers():
-            raise TerminationVerificationError("a Docker workspace transfer helper still exists")
+            if await exists(helper):
+                raise TerminationVerificationError(
+                    "a Docker workspace transfer helper still exists"
+                )
+            self._helper_ids.remove(helper)
 
     async def _workspace_volume(self) -> None:
         if not self._volume_ready or self._volume is None:
@@ -1468,18 +1549,32 @@ class _DockerSession(BackendSession):
     async def import_root(self, source: Path) -> None:
         if self._sandbox_id is None or self._import_attempted or self._engine.podman:
             raise SandboxBackendError("this Docker session cannot import another root snapshot")
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("image-intent", "snapshot"))
         self._import_attempted = True
-        stdout, _ = await _invoke(
-            self._engine,
-            "root snapshot import",
-            "import",
-            "--change",
-            f"LABEL {_OWNER_LABEL}={self._sandbox_id}",
-            str(source),
-            timeout=self._engine.transfer_timeout,
-        )
-        lines = stdout.decode("ascii", "replace").split()
-        identifier = _identifier(lines[-1] if lines else "", "root snapshot import")
+        self._import_pending = True
+        labels = ["--change", f"LABEL {_OWNER_LABEL}={self._sandbox_id}"]
+        if self._recovery is not None:
+            token = self._recovery.resource_token("image", "snapshot")
+            labels.extend(("--change", f"LABEL {_ALLOCATION_LABEL}={token}"))
+        try:
+            stdout, _ = await _invoke(
+                self._engine,
+                "root snapshot import",
+                "import",
+                *labels,
+                str(source),
+                timeout=self._engine.transfer_timeout,
+            )
+            lines = stdout.decode("ascii", "replace").split()
+            identifier = _identifier(lines[-1] if lines else "", "root snapshot import")
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
+                self._import_attempted = False
+                self._import_pending = False
+            raise_unknown_allocation(_PRODUCT, "snapshot image", error)
+        self._imported_image_id = identifier
+        self._import_pending = False
         stdout, _ = await _invoke(
             self._engine,
             "imported image inspection",
@@ -1497,6 +1592,11 @@ class _DockerSession(BackendSession):
             _identifier(data.get("Id"), "imported image inspection") != identifier
             or labels.get(_OWNER_LABEL) != self._sandbox_id
             or environment is None
+            or (
+                self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL)
+                != self._recovery.resource_token("image", "snapshot")
+            )
         ):
             raise SandboxBackendError("Docker did not create an owned image from the snapshot")
         self._image_id = identifier
@@ -1522,13 +1622,56 @@ class _DockerSession(BackendSession):
         )
 
     async def _remove_imported_images(self) -> None:
-        # Listing by owner label also finds an image from an import that failed late.
-        for identifier in await self._owned_images():
-            # Without --force, removal fails rather than deleting an image still in use.
-            await _invoke(
-                self._engine, "owned image removal", "image", "rm", f"sha256:{identifier}"
+        identifier = self._imported_image_id
+        if identifier is None:
+            raise TerminationVerificationError("the original Docker snapshot image ID is missing")
+        if set(await self._owned_images()) - {identifier}:
+            raise TerminationVerificationError("Docker found an unrecorded owned snapshot image")
+
+        async def exists() -> bool:
+            stdout, _ = await _invoke(
+                self._engine,
+                "imported image listing",
+                "image",
+                "ls",
+                "--all",
+                "--no-trunc",
+                "--quiet",
             )
-        if await self._owned_images():
+            return identifier in {
+                _identifier(line, "imported image listing")
+                for line in stdout.decode("ascii", "replace").split()
+            }
+
+        if not await exists():
+            return
+        stdout, _ = await _invoke(
+            self._engine,
+            "imported image inspection",
+            "image",
+            "inspect",
+            "--format",
+            "{{json .}}",
+            f"sha256:{identifier}",
+        )
+        data = json_object(stdout, _PRODUCT, "imported image inspection")
+        labels = mapping(
+            mapping(data.get("Config"), _PRODUCT, "image config").get("Labels"),
+            _PRODUCT,
+            "image labels",
+        )
+        if (
+            _identifier(data.get("Id"), "imported image inspection") != identifier
+            or labels.get(_OWNER_LABEL) != self._owner()
+            or (
+                self._recovery is not None
+                and labels.get(_ALLOCATION_LABEL)
+                != self._recovery.resource_token("image", "snapshot")
+            )
+        ):
+            raise TerminationVerificationError("Docker snapshot image identity is ambiguous")
+        await _invoke(self._engine, "owned image removal", "image", "rm", f"sha256:{identifier}")
+        if await exists():
             raise TerminationVerificationError("an owned Docker snapshot image still exists")
 
     async def _remove_volume(self) -> None:
@@ -1545,18 +1688,27 @@ class _DockerSession(BackendSession):
         if self._closed:
             return
         self._volume_ready = False
+        if self._volume_pending or self._helper_pending or self._import_pending:
+            raise TerminationVerificationError(
+                "Docker instance allocation remains uncertain without original identity evidence"
+            )
         if self._sandbox_id is None:
             self._closed = True
             return
         failures: list[BaseException] = []
-        steps: list[Callable[[], Awaitable[None]]] = []
         if self._volume is not None:
-            steps.extend((self._remove_helpers, self._remove_volume))
-        if self._import_attempted:
-            steps.append(self._remove_imported_images)
-        for step in steps:
             try:
-                await step()
+                await self._remove_helpers()
+            except BaseException as error:
+                failures.append(error)
+            else:
+                try:
+                    await self._remove_volume()
+                except BaseException as error:
+                    failures.append(error)
+        if self._import_attempted:
+            try:
+                await self._remove_imported_images()
             except BaseException as error:
                 failures.append(error)
         raise_combined("Docker instance resource cleanup failed", *failures)

@@ -367,6 +367,7 @@ class _FakeEngine:
                 "CreateInfra": True,
                 "State": "Created",
             }
+            return result(b"c" * 64, b"", 0)
         elif verb == "start":
             self.objects[kind, name]["State"] = "Running"
             if self.held:

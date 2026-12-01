@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import shutil
-import uuid
 
 from isolattice import (
     Capability,
@@ -13,7 +12,6 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxPolicy,
-    TerminationPolicy,
 )
 
 WORKSPACE_BYTES = 64 * 2**20
@@ -102,17 +100,6 @@ async def main(
         print("Owned claim released on close:", not remaining)
         if remaining:
             raise RuntimeError("the owned workspace claim remains after close")
-
-    # A crashed owner leaves its claim behind; reconcile releases it by owner and UID.
-    orphan = uuid.uuid4().hex
-    await backend.prepare(policy, orphan)
-    if await claims(base, orphan) != [f"isolattice-{orphan}-workspace"]:
-        raise RuntimeError("the simulated orphan claim was not created")
-    await backend.reconcile(orphan, TerminationPolicy())
-    remaining = await claims(base, orphan)
-    print("Orphaned claim reconciled:", not remaining)
-    if remaining:
-        raise RuntimeError("reconcile left the orphaned workspace claim")
 
 
 if __name__ == "__main__":

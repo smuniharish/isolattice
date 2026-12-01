@@ -15,12 +15,21 @@ import math
 import re
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Literal, NoReturn, override
+from typing import TYPE_CHECKING, Literal, override
 
 from .._async import raise_combined, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+    _cleanup_failed_preparation,
+    _recovery_backend,
+)
 from ..commands import CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxBackendError,
@@ -53,6 +62,7 @@ from ._cli import (
     CommandError,
     json_object,
     mapping,
+    raise_unknown_allocation,
     reap_client,
     reconcilable_id,
     run_command,
@@ -138,6 +148,7 @@ class _Cluster:
     service_account: str | None = None
     node_selector: tuple[tuple[str, str], ...] = ()
     jobs: bool = False
+    namespace_uid: str | None = None
 
     def command(self, *args: str) -> tuple[str, ...]:
         return (
@@ -530,6 +541,9 @@ class KubernetesBackend(Backend):
         status = mapping(namespace.get("status"), _PRODUCT, "namespace status")
         if metadata.get("name") != self._namespace or status.get("phase") != "Active":
             raise SandboxBackendError("the configured Kubernetes namespace is not active")
+        namespace_uid = metadata.get("uid")
+        if not isinstance(namespace_uid, str) or _UID.fullmatch(namespace_uid) is None:
+            namespace_uid = None
         if self._service_account is not None:
             stdout, _, _ = await _invoke(
                 cluster,
@@ -559,6 +573,7 @@ class KubernetesBackend(Backend):
             self._service_account,
             self._node_selector,
             self._jobs,
+            namespace_uid,
         )
 
     @override
@@ -577,6 +592,17 @@ class KubernetesBackend(Backend):
 
     @override
     async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, None)
+
+    @override
+    async def prepare_recoverable(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+    ) -> BackendSession:
+        return await self._prepare(policy, sandbox_id, recovery)
+
+    async def _prepare(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext | None
+    ) -> BackendSession:
         network: _network.NetworkPlan | None = None
         if policy.network is not NetworkAccess.ENABLED:
             if self._network_probe_image is None:
@@ -642,7 +668,13 @@ class KubernetesBackend(Backend):
                     f"{evidence.detail}"
                 )
         grace = max(1, math.ceil(policy.termination.graceful_timeout))
-        session = _KubernetesSession(cluster, limits, grace, network)
+        if recovery is not None:
+            if cluster.namespace_uid is None:
+                raise SandboxBackendError("Kubernetes did not return the original namespace UID")
+            await recovery.record_resource(
+                RecoveryResource("namespace", cluster.namespace, cluster.namespace_uid)
+            )
+        session = _KubernetesSession(cluster, limits, grace, network, recovery)
         if policy.workspace:
             assert self._workspace_bytes is not None
             owner = reconcilable_id(sandbox_id)
@@ -657,108 +689,174 @@ class KubernetesBackend(Backend):
         return session
 
     @override
-    async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
+    async def reconcile_recoverable(
+        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
     ) -> tuple[TerminationReport, ...]:
         sandbox_id = reconcilable_id(sandbox_id)
+        if recovery is None or not recovery.ready or recovery.backend != _recovery_backend(self):
+            raise TerminationVerificationError("Kubernetes recovery evidence is incomplete")
         cluster = await self._probe()
+        namespaces = [resource for resource in recovery.resources if resource.kind == "namespace"]
+        if (
+            len(namespaces) != 1
+            or namespaces[0].name != cluster.namespace
+            or namespaces[0].identifier is None
+            or namespaces[0].identifier != cluster.namespace_uid
+            or namespaces[0].owner_id is not None
+        ):
+            raise TerminationVerificationError("Kubernetes namespace identity does not match")
         grace = max(1, math.ceil(policy.graceful_timeout))
-        # Standalone Pods are always released as Pods, never through Job semantics.
-        sessions = {
-            "Job": _KubernetesSession(cluster, _Limits(), grace),
-            "Pod": _KubernetesSession(replace(cluster, jobs=False), _Limits(), grace),
-        }
-        reports: list[TerminationReport] = []
-        failures: list[BaseException] = []
-        jobs: set[str] = set()
-        # Jobs first, so their controller cannot replace a Pod while it is removed.
+        session = _KubernetesSession(cluster, _Limits(), grace)
+        session._strict_recovery = True
+        boundaries: dict[str, Boundary] = {}
+        expected_kind = "job" if cluster.jobs else "pod"
+        for item in recovery.boundaries:
+            if (
+                item.kind != expected_kind
+                or item.name != f"isolattice-{item.execution_id}"
+                or not isinstance(item.identifier, str)
+                or _UID.fullmatch(item.identifier) is None
+                or item.identifier in boundaries
+            ):
+                raise TerminationVerificationError("Kubernetes boundary identity is incomplete")
+            reconcilable_id(item.execution_id)
+            boundaries[item.identifier] = Boundary(
+                item.identifier, item.name, sandbox_id, item.execution_id, start_requested=True
+            )
+        claim: RecoveryResource | None = None
+        network_intents: dict[str, str] = {}
+        for resource in recovery.resources:
+            if resource.kind == "namespace":
+                continue
+            if resource.kind == "networkpolicy-intent":
+                boundary = boundaries.get(resource.owner_id or "")
+                if (
+                    resource.identifier is not None
+                    or boundary is None
+                    or resource.name != boundary.name
+                    or boundary.boundary_id in network_intents
+                ):
+                    raise TerminationVerificationError("Kubernetes network intent is invalid")
+                network_intents[boundary.boundary_id] = resource.name
+                continue
+            uid = resource.identifier
+            if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
+                raise TerminationVerificationError("Kubernetes resource identity is incomplete")
+            if resource.kind == "pvc":
+                if (
+                    claim is not None
+                    or resource.name != _claim_name(sandbox_id)
+                    or resource.owner_id is not None
+                ):
+                    raise TerminationVerificationError("Kubernetes workspace identity is invalid")
+                claim = resource
+            elif resource.kind == "networkpolicy":
+                boundary = boundaries.get(resource.owner_id or "")
+                if (
+                    boundary is None
+                    or resource.name != boundary.name
+                    or boundary.boundary_id in session._network_uids
+                ):
+                    raise TerminationVerificationError("Kubernetes network identity is invalid")
+                session._network_uids[boundary.boundary_id] = uid
+            elif resource.kind == "job-pod":
+                boundary = boundaries.get(resource.owner_id or "")
+                if (
+                    not cluster.jobs
+                    or boundary is None
+                    or _DNS_LABEL.fullmatch(resource.name) is None
+                    or boundary.boundary_id in session._pods
+                ):
+                    raise TerminationVerificationError("Kubernetes Job Pod identity is invalid")
+                session._pods[boundary.boundary_id] = (resource.name, uid)
+            else:
+                raise TerminationVerificationError("Kubernetes resource type is not recognized")
+        if cluster.jobs and set(session._pods) != set(boundaries):
+            raise TerminationVerificationError("Kubernetes Job Pod identity is incomplete")
+        if set(network_intents) != set(session._network_uids):
+            raise TerminationVerificationError("Kubernetes NetworkPolicy identity is incomplete")
+
+        # Inspect every recorded object before deleting anything. Name-only or
+        # owner-labelled objects without an original UID never become evidence.
         for kind in ("Job", "Pod") if cluster.jobs else ("Pod",):
             stdout, _, _ = await _invoke(
                 cluster,
-                f"owned {kind} listing",
+                f"owned {kind} recovery listing",
                 "get",
                 "jobs" if kind == "Job" else "pods",
                 f"--selector={_OWNER_LABEL}={sandbox_id}",
                 "--output=json",
             )
-            items = json_object(stdout, _PRODUCT, f"owned {kind} listing").get("items")
+            items = json_object(stdout, _PRODUCT, f"owned {kind} recovery listing").get("items")
+            if not isinstance(items, list):
+                raise SandboxBackendError(f"Kubernetes returned an invalid {kind} list")
+            expected = (
+                set(boundaries)
+                if kind == "Job" or not cluster.jobs
+                else {uid for _, uid in session._pods.values()}
+            )
+            for item in items:
+                metadata = mapping(
+                    mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, f"{kind} metadata"
+                )
+                uid = metadata.get("uid")
+                if not isinstance(uid, str) or uid not in expected:
+                    raise TerminationVerificationError(
+                        f"Kubernetes found an unrecorded owned {kind}"
+                    )
+
+        for kind, plural, expected in (
+            (
+                "PersistentVolumeClaim",
+                "persistentvolumeclaims",
+                {claim.identifier} if claim else set(),
+            ),
+            ("NetworkPolicy", "networkpolicies", set(session._network_uids.values())),
+        ):
+            stdout, _, _ = await _invoke(
+                cluster,
+                f"owned {kind} recovery listing",
+                "get",
+                plural,
+                f"--selector={_OWNER_LABEL}={sandbox_id}",
+                "--output=json",
+            )
+            items = json_object(stdout, _PRODUCT, f"owned {kind} recovery listing").get("items")
             if not isinstance(items, list):
                 raise SandboxBackendError(f"Kubernetes returned an invalid {kind} list")
             for item in items:
-                try:
-                    metadata = mapping(
-                        mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, "metadata"
-                    )
-                    labels = mapping(metadata.get("labels"), _PRODUCT, f"{kind} labels")
-                    if kind == "Pod" and labels.get(_JOB_UID_LABEL) in jobs:
-                        continue  # Released, or reported failed, with its Job.
-                    uid, name = metadata.get("uid"), metadata.get("name")
-                    execution = labels.get(_EXECUTION_LABEL)
-                    if (
-                        not isinstance(uid, str)
-                        or _UID.fullmatch(uid) is None
-                        or not isinstance(execution, str)
-                        or name != f"isolattice-{execution}"
-                    ):
-                        raise SandboxBackendError(
-                            f"cannot prove ownership of an owner-labelled {kind}"
-                        )
-                    if kind == "Job":
-                        jobs.add(uid)
-                    boundary = Boundary(
-                        uid, f"isolattice-{execution}", sandbox_id, execution, start_requested=True
-                    )
-                    # Owned NetworkPolicies are released after the boundary, by UID and owner.
-                    sessions[kind]._network_requested.add(uid)
-                    report = await sessions[kind].terminate(boundary, policy, asyncio.Event())
-                    reports.append(_require_terminated(report, boundary.boundary_id))
-                except BaseException as error:
-                    failures.append(error)
-        if not failures and self._workspace_bytes is not None:
-            # Claims are released last, after every Pod that could mount them.
-            try:
-                await self._reconcile_claims(sessions["Pod"], sandbox_id)
-            except BaseException as error:
-                failures.append(error)
-        raise_combined("Kubernetes reconciliation failed", *failures)
-        return tuple(reports)
-
-    async def _reconcile_claims(self, session: _KubernetesSession, sandbox_id: str) -> None:
-        stdout, _, _ = await _invoke(
-            session._cluster,
-            "owned PersistentVolumeClaim listing",
-            "get",
-            "persistentvolumeclaims",
-            f"--selector={_OWNER_LABEL}={sandbox_id}",
-            "--output=json",
-        )
-        items = json_object(stdout, _PRODUCT, "owned PersistentVolumeClaim listing").get("items")
-        if not isinstance(items, list):
-            raise SandboxBackendError("Kubernetes returned an invalid PersistentVolumeClaim list")
-        expected = _claim_name(sandbox_id)
-        if len(items) > 1:
-            raise SandboxBackendError("Kubernetes returned multiple owned workspace claims")
-        for item in items:
-            metadata = mapping(
-                mapping(item, _PRODUCT, "PersistentVolumeClaim").get("metadata"),
-                _PRODUCT,
-                "PersistentVolumeClaim metadata",
-            )
-            uid = metadata.get("uid")
-            labels = mapping(metadata.get("labels"), _PRODUCT, "claim labels")
-            if (
-                metadata.get("name") != expected
-                or not isinstance(uid, str)
-                or _UID.fullmatch(uid) is None
-                or labels.get(_OWNER_LABEL) != sandbox_id
-            ):
-                raise SandboxBackendError(
-                    "cannot prove ownership and identity of a PersistentVolumeClaim"
+                metadata = mapping(
+                    mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, f"{kind} metadata"
                 )
-            session._claim = expected
-            session._claim_owner = sandbox_id
-            session._claim_uid = uid
+                uid = metadata.get("uid")
+                if not isinstance(uid, str) or uid not in expected:
+                    raise TerminationVerificationError(
+                        f"Kubernetes found an unrecorded owned {kind}"
+                    )
+
+        for boundary in boundaries.values():
+            if cluster.jobs:
+                await session._inspect_job(boundary)
+                child = await session._inspect(boundary)
+                children = await session._job_pods(boundary)
+                if child is not None and not children:
+                    raise TerminationVerificationError("Kubernetes Job Pod ownership changed")
+            else:
+                await session._inspect(boundary)
+            session._network_requested.add(boundary.boundary_id)
+            await session._inspect_network(boundary)
+        session._claim = _claim_name(sandbox_id)
+        session._claim_owner = sandbox_id
+        session._claim_uid = claim.identifier if claim is not None else None
+        await session._inspect_claim(session._claim, sandbox_id)
+
+        reports: list[TerminationReport] = []
+        for boundary in boundaries.values():
+            report = await session.terminate(boundary, policy, asyncio.Event())
+            reports.append(_require_terminated(report, boundary.boundary_id))
+        if claim is not None:
             await session.close()
+        return tuple(reports)
 
 
 class _KubernetesSession(BackendSession):
@@ -770,13 +868,17 @@ class _KubernetesSession(BackendSession):
         limits: _Limits,
         grace_seconds: int,
         network: _network.NetworkPlan | None = None,
+        recovery: RecoveryContext | None = None,
     ) -> None:
         self._cluster = cluster
         self._limits = limits
         self._grace_seconds = grace_seconds
         self._network = network
+        self._recovery = recovery
         self._network_requested: set[str] = set()
         self._network_uids: dict[str, str] = {}
+        self._network_pending: set[str] = set()
+        self._strict_recovery = False
         # Job mode: the controller-created Pod (name, UID) and labels of each Job UID.
         self._pods: dict[str, tuple[str, str]] = {}
         self._labels: dict[str, dict[str, str]] = {}
@@ -784,8 +886,13 @@ class _KubernetesSession(BackendSession):
         self._claim: str | None = None
         self._claim_owner: str | None = None
         self._claim_uid: str | None = None
+        self._claim_pending = False
         self._claim_ready = False
         self._closed = False
+
+    @override
+    def recovery_boundary_kind(self) -> str:
+        return "job" if self._cluster.jobs else "pod"
 
     @property
     @override
@@ -815,6 +922,7 @@ class _KubernetesSession(BackendSession):
         }
         self._claim = name
         self._claim_owner = sandbox_id
+        self._claim_pending = True
         try:
             stdout, _, _ = await _invoke(
                 self._cluster,
@@ -824,18 +932,19 @@ class _KubernetesSession(BackendSession):
                 "--output=json",
                 stdin=json.dumps(manifest).encode(),
             )
-        except CommandError as error:
-            if not error.possibly_accepted:
-                # Nothing was created, so cleanup must not touch a same-named claim.
+            claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim creation")
+            metadata = mapping(claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata")
+            uid = metadata.get("uid")
+            if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
+                raise SandboxBackendError("Kubernetes did not return a PersistentVolumeClaim UID")
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
                 self._claim = self._claim_owner = None
-            raise
-        claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim creation")
-        metadata = mapping(claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata")
-        labels = mapping(metadata.get("labels"), _PRODUCT, "PersistentVolumeClaim labels")
-        uid = metadata.get("uid")
-        if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
-            raise SandboxBackendError("Kubernetes did not return a PersistentVolumeClaim UID")
+                self._claim_pending = False
+            raise_unknown_allocation(_PRODUCT, f"PersistentVolumeClaim {name}", error)
         self._claim_uid = uid
+        self._claim_pending = False
+        labels = mapping(metadata.get("labels"), _PRODUCT, "PersistentVolumeClaim labels")
         applied = mapping(claim.get("spec"), _PRODUCT, "PersistentVolumeClaim spec")
         resources = mapping(applied.get("resources"), _PRODUCT, "claim resources")
         requests = mapping(resources.get("requests"), _PRODUCT, "claim requests")
@@ -855,6 +964,8 @@ class _KubernetesSession(BackendSession):
             raise SandboxCapabilityError(
                 "Kubernetes did not admit the requested owned workspace claim"
             )
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("pvc", name, uid))
         self._claim_ready = True
 
     @override
@@ -862,6 +973,10 @@ class _KubernetesSession(BackendSession):
         if self._closed:
             return
         self._claim_ready = False
+        if self._claim_pending:
+            raise TerminationVerificationError(
+                "Kubernetes workspace allocation remains uncertain without its original UID"
+            )
         if self._claim is None or self._claim_owner is None:
             self._closed = True
             return
@@ -878,34 +993,9 @@ class _KubernetesSession(BackendSession):
         path = f"/api/v1/namespaces/{self._cluster.namespace}/persistentvolumeclaims/{name}"
         async with asyncio.timeout(self._cluster.startup_timeout):
             while True:
-                stdout, _, _ = await _invoke(
-                    self._cluster,
-                    "PersistentVolumeClaim reconciliation",
-                    "get",
-                    "persistentvolumeclaim",
-                    name,
-                    "--ignore-not-found",
-                    "--output=json",
-                )
-                if not stdout.strip():
+                uid = await self._inspect_claim(name, owner)
+                if uid is None:
                     return
-                claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim reconciliation")
-                metadata = mapping(
-                    claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata"
-                )
-                uid = metadata.get("uid")
-                if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
-                    raise SandboxBackendError(
-                        "Kubernetes returned a PersistentVolumeClaim without a UID"
-                    )
-                if self._claim_uid is not None and uid != self._claim_uid:
-                    return  # The owned claim is gone; never delete a replacement.
-                labels = mapping(metadata.get("labels"), _PRODUCT, "claim labels")
-                if labels.get(_OWNER_LABEL) != owner:
-                    raise SandboxBackendError(
-                        "refusing to delete a PersistentVolumeClaim without its owner label"
-                    )
-                self._claim_uid = uid
                 options = {
                     "apiVersion": "v1",
                     "kind": "DeleteOptions",
@@ -925,6 +1015,43 @@ class _KubernetesSession(BackendSession):
                         "Kubernetes rejected the UID-preconditioned claim deletion"
                     )
                 await asyncio.sleep(0.25)
+
+    async def _inspect_claim(self, name: str, owner: str) -> str | None:
+        stdout, _, _ = await _invoke(
+            self._cluster,
+            "PersistentVolumeClaim reconciliation",
+            "get",
+            "persistentvolumeclaim",
+            name,
+            "--ignore-not-found",
+            "--output=json",
+        )
+        if not stdout.strip():
+            return None
+        claim = json_object(stdout, _PRODUCT, "PersistentVolumeClaim reconciliation")
+        metadata = mapping(claim.get("metadata"), _PRODUCT, "PersistentVolumeClaim metadata")
+        uid = metadata.get("uid")
+        if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
+            raise SandboxBackendError("Kubernetes returned a PersistentVolumeClaim without a UID")
+        if self._claim_uid is None:
+            raise SandboxBackendError(
+                "refusing to delete a PersistentVolumeClaim without its original UID"
+            )
+        if uid != self._claim_uid:
+            raise SandboxBackendError(
+                "refusing to delete a PersistentVolumeClaim with a different UID"
+            )
+        labels = mapping(metadata.get("labels"), _PRODUCT, "claim labels")
+        if labels.get(_OWNER_LABEL) != owner or (
+            self._strict_recovery
+            and (
+                metadata.get("name") != name or metadata.get("namespace") != self._cluster.namespace
+            )
+        ):
+            raise SandboxBackendError(
+                "refusing to delete a PersistentVolumeClaim without its owner label"
+            )
+        return uid
 
     def _pod_ref(self, boundary: Boundary) -> tuple[str, str] | None:
         """Return the Pod name and UID of ``boundary``, once known."""
@@ -1065,9 +1192,7 @@ class _KubernetesSession(BackendSession):
                     f"Kubernetes returned an invalid {kind}", possibly_accepted=True
                 ) from error
         except BaseException as error:
-            if isinstance(error, CommandError) and not error.possibly_accepted:
-                raise
-            await self._reconcile_after(error, name, sandbox_id, execution_id, register)
+            raise_unknown_allocation(_PRODUCT, f"{kind} {name}", error)
         boundary = Boundary(uid, name, sandbox_id, execution_id)
         register(boundary)
         if self._cluster.jobs:
@@ -1146,6 +1271,7 @@ class _KubernetesSession(BackendSession):
                 or len(controllers) != 1
                 or controllers[0].get("kind") != "Job"
                 or controllers[0].get("uid") != boundary.boundary_id
+                or (self._strict_recovery and self._pods.get(boundary.boundary_id) != (name, uid))
             ):
                 raise SandboxBackendError("refusing to operate on a Job Pod without ownership")
             pods.append((name, uid, pod))
@@ -1162,6 +1288,10 @@ class _KubernetesSession(BackendSession):
                     if pods:
                         name, uid, pod = pods[0]
                         self._pods[boundary.boundary_id] = (name, uid)
+                        if self._recovery is not None:
+                            await self._recovery.record_resource(
+                                RecoveryResource("job-pod", name, uid, boundary.boundary_id)
+                            )
                         return pod
                     if await self._inspect_job(boundary) is None:
                         raise SandboxExecutionError(
@@ -1189,88 +1319,16 @@ class _KubernetesSession(BackendSession):
         job = json_object(stdout, _PRODUCT, "Job inspection")
         metadata = mapping(job.get("metadata"), _PRODUCT, "Job metadata")
         if metadata.get("uid") != boundary.boundary_id:
-            return None
+            raise SandboxBackendError("Kubernetes Job UID changed")
         labels = mapping(metadata.get("labels"), _PRODUCT, "Job labels")
         if (
             metadata.get("namespace") != self._cluster.namespace
+            or (self._strict_recovery and metadata.get("name") != boundary.name)
             or labels.get(_OWNER_LABEL) != boundary.sandbox_id
             or labels.get(_EXECUTION_LABEL) != boundary.execution_id
         ):
             raise SandboxBackendError("refusing to operate on a Job without ownership labels")
         return job
-
-    async def _reconcile_after(
-        self,
-        error: BaseException,
-        name: str,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> NoReturn:
-        """Register any Pod the uncertain create allocated, then re-raise."""
-        try:
-            candidate = await self._reconcile(name, sandbox_id, execution_id)
-        except BaseException as reconciliation:
-            unknown = TerminationVerificationError(
-                f"Kubernetes creation outcome is unknown for owned Pod {name}; "
-                "the configured namespace could not be reconciled"
-            )
-            causes = BaseExceptionGroup(
-                "Kubernetes creation and reconciliation failures", [error, reconciliation]
-            )
-            if isinstance(causes, Exception):
-                raise unknown from causes
-            raise BaseExceptionGroup(
-                "Kubernetes creation was interrupted and ownership is unknown",
-                [error, reconciliation, unknown],
-            ) from None
-        if candidate is not None:
-            register(candidate)
-            if not isinstance(error, Exception):
-                error.add_note("Kubernetes allocated an owned Pod; cleanup is required")
-                raise error
-            raise SandboxBackendError(
-                "Kubernetes creation failed after allocation; cleanup is required"
-            ) from error
-        unknown = TerminationVerificationError(
-            f"Kubernetes creation outcome is unknown for owned Pod {name}; "
-            "reconcile this name in the configured namespace"
-        )
-        if not isinstance(error, Exception):
-            raise BaseExceptionGroup(
-                "Kubernetes creation was interrupted and ownership is unknown", [error, unknown]
-            ) from None
-        raise unknown from error
-
-    async def _reconcile(self, name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-        kind = "Job" if self._cluster.jobs else "Pod"
-        stdout, _, _ = await _invoke(
-            self._cluster,
-            f"{kind} reconciliation",
-            "get",
-            "jobs" if self._cluster.jobs else "pods",
-            f"--selector={_EXECUTION_LABEL}={execution_id}",
-            "--output=json",
-        )
-        listing = json_object(stdout, _PRODUCT, f"{kind} reconciliation")
-        items = listing.get("items")
-        if not isinstance(items, list):
-            raise SandboxBackendError(f"Kubernetes returned an invalid {kind} list")
-        candidates: list[Boundary] = []
-        inspect = self._inspect_job if self._cluster.jobs else self._inspect
-        for item in items:
-            metadata = mapping(mapping(item, _PRODUCT, kind).get("metadata"), _PRODUCT, "meta")
-            uid = metadata.get("uid")
-            if metadata.get("name") != name:
-                continue
-            if not isinstance(uid, str) or _UID.fullmatch(uid) is None:
-                raise SandboxBackendError(f"Kubernetes returned a {kind} without a valid UID")
-            candidate = Boundary(uid, name, sandbox_id, execution_id)
-            if await inspect(candidate) is not None:
-                candidates.append(candidate)
-        if len(candidates) > 1:
-            raise SandboxBackendError(f"Kubernetes reported several {kind}s for one owned name")
-        return candidates[0] if candidates else None
 
     async def _inspect(self, boundary: Boundary) -> dict[str, object] | None:
         """Return the owned Pod, or ``None`` when no Pod with its UID exists."""
@@ -1292,10 +1350,11 @@ class _KubernetesSession(BackendSession):
         pod = json_object(stdout, _PRODUCT, "Pod inspection")
         metadata = mapping(pod.get("metadata"), _PRODUCT, "Pod metadata")
         if metadata.get("uid") != pod_uid:
-            return None
+            raise SandboxBackendError("Kubernetes Pod UID changed")
         labels = mapping(metadata.get("labels"), _PRODUCT, "Pod labels")
         if (
             metadata.get("namespace") != self._cluster.namespace
+            or (self._strict_recovery and metadata.get("name") != pod_name)
             or labels.get(_OWNER_LABEL) != boundary.sandbox_id
             or labels.get(_EXECUTION_LABEL) != boundary.execution_id
         ):
@@ -1518,24 +1577,38 @@ class _KubernetesSession(BackendSession):
             owner_kind=owner_kind,
             owner_api_version=owner_api_version,
         )
+        if self._recovery is not None:
+            await self._recovery.record_resource(
+                RecoveryResource(
+                    "networkpolicy-intent", boundary.name, owner_id=boundary.boundary_id
+                )
+            )
         self._network_requested.add(boundary.boundary_id)
-        stdout, _, _ = await _invoke(
-            self._cluster,
-            "NetworkPolicy creation",
-            "create",
-            "--filename=-",
-            "--output=json",
-            stdin=json.dumps(manifest).encode(),
-        )
-        created = json_object(stdout, _PRODUCT, "NetworkPolicy creation")
-        metadata = mapping(created.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
-        policy_uid = metadata.get("uid")
-        if isinstance(policy_uid, str) and policy_uid:
-            self._network_uids[boundary.boundary_id] = policy_uid
+        self._network_pending.add(boundary.boundary_id)
+        try:
+            stdout, _, _ = await _invoke(
+                self._cluster,
+                "NetworkPolicy creation",
+                "create",
+                "--filename=-",
+                "--output=json",
+                stdin=json.dumps(manifest).encode(),
+            )
+            created = json_object(stdout, _PRODUCT, "NetworkPolicy creation")
+            metadata = mapping(created.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
+            policy_uid = metadata.get("uid")
+            if not isinstance(policy_uid, str) or _UID.fullmatch(policy_uid) is None:
+                raise SandboxBackendError("Kubernetes did not return a valid NetworkPolicy UID")
+        except BaseException as error:
+            if isinstance(error, CommandError) and not error.possibly_accepted:
+                self._network_pending.discard(boundary.boundary_id)
+                self._network_requested.discard(boundary.boundary_id)
+            raise_unknown_allocation(_PRODUCT, f"NetworkPolicy {boundary.name}", error)
+        self._network_uids[boundary.boundary_id] = policy_uid
+        self._network_pending.remove(boundary.boundary_id)
         owners = metadata.get("ownerReferences")
         if (
-            not isinstance(policy_uid, str)
-            or metadata.get("name") != boundary.name
+            metadata.get("name") != boundary.name
             or metadata.get("namespace") != self._cluster.namespace
             or owners
             != [
@@ -1549,6 +1622,16 @@ class _KubernetesSession(BackendSession):
         ):
             raise SandboxCapabilityError(
                 f"Kubernetes did not bind the NetworkPolicy to the {owner_kind}"
+            )
+        if self._recovery is not None:
+            admitted_labels = mapping(metadata.get("labels"), _PRODUCT, "NetworkPolicy labels")
+            if (
+                admitted_labels.get(_OWNER_LABEL) != boundary.sandbox_id
+                or admitted_labels.get(_EXECUTION_LABEL) != boundary.execution_id
+            ):
+                raise SandboxCapabilityError("Kubernetes did not apply NetworkPolicy ownership")
+            await self._recovery.record_resource(
+                RecoveryResource("networkpolicy", boundary.name, policy_uid, boundary.boundary_id)
             )
         network.validate_policy(created, selector)
         labels = self._labels.get(boundary.boundary_id, labels)
@@ -1752,43 +1835,17 @@ class _KubernetesSession(BackendSession):
 
     async def _release_network(self, boundary: Boundary) -> None:
         """Release policies only after the Pod is confirmed gone, never over live work."""
+        if boundary.boundary_id in self._network_pending:
+            raise TerminationVerificationError(
+                "Kubernetes NetworkPolicy allocation remains uncertain without its original UID"
+            )
         if boundary.boundary_id not in self._network_requested:
             return
         async with asyncio.timeout(self._cluster.command_timeout):
             while True:
-                stdout, _, _ = await _invoke(
-                    self._cluster,
-                    "NetworkPolicy reconciliation",
-                    "get",
-                    "networkpolicy",
-                    boundary.name,
-                    "--ignore-not-found",
-                    "--output=json",
-                )
-                if not stdout.strip():
+                uid = await self._inspect_network(boundary)
+                if uid is None:
                     break
-                policy = json_object(stdout, _PRODUCT, "NetworkPolicy reconciliation")
-                metadata = mapping(policy.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
-                uid = metadata.get("uid")
-                if not isinstance(uid, str) or not uid:
-                    raise SandboxBackendError("Kubernetes returned a NetworkPolicy without a UID")
-                known = self._network_uids.get(boundary.boundary_id)
-                if known is not None and uid != known:
-                    break  # The original policy is gone; never delete its replacement.
-                if known is None:
-                    labels = mapping(metadata.get("labels"), _PRODUCT, "NetworkPolicy labels")
-                    owners = metadata.get("ownerReferences")
-                    if (
-                        labels.get(_OWNER_LABEL) != boundary.sandbox_id
-                        or labels.get(_EXECUTION_LABEL) != boundary.execution_id
-                        or not isinstance(owners, list)
-                        or len(owners) != 1
-                        or mapping(owners[0], _PRODUCT, "owner").get("uid") != boundary.boundary_id
-                    ):
-                        raise SandboxBackendError(
-                            "cannot reconcile ownership of an uncertain NetworkPolicy creation"
-                        )
-                    self._network_uids[boundary.boundary_id] = uid
                 options = {
                     "apiVersion": "v1",
                     "kind": "DeleteOptions",
@@ -1814,6 +1871,46 @@ class _KubernetesSession(BackendSession):
                 await asyncio.sleep(0.25)
         self._network_requested.discard(boundary.boundary_id)
         self._network_uids.pop(boundary.boundary_id, None)
+
+    async def _inspect_network(self, boundary: Boundary) -> str | None:
+        stdout, _, _ = await _invoke(
+            self._cluster,
+            "NetworkPolicy reconciliation",
+            "get",
+            "networkpolicy",
+            boundary.name,
+            "--ignore-not-found",
+            "--output=json",
+        )
+        if not stdout.strip():
+            return None
+        policy = json_object(stdout, _PRODUCT, "NetworkPolicy reconciliation")
+        metadata = mapping(policy.get("metadata"), _PRODUCT, "NetworkPolicy metadata")
+        uid = metadata.get("uid")
+        known = self._network_uids.get(boundary.boundary_id)
+        if not isinstance(uid, str) or not uid or known is None or uid != known:
+            raise SandboxBackendError(
+                "cannot verify the original UID of a Kubernetes NetworkPolicy"
+            )
+        labels = mapping(metadata.get("labels"), _PRODUCT, "NetworkPolicy labels")
+        owner_kind, owner_version = ("Job", "batch/v1") if self._cluster.jobs else ("Pod", "v1")
+        if (
+            metadata.get("name") != boundary.name
+            or metadata.get("namespace") != self._cluster.namespace
+            or labels.get(_OWNER_LABEL) != boundary.sandbox_id
+            or labels.get(_EXECUTION_LABEL) != boundary.execution_id
+            or metadata.get("ownerReferences")
+            != [
+                {
+                    "apiVersion": owner_version,
+                    "kind": owner_kind,
+                    "name": boundary.name,
+                    "uid": boundary.boundary_id,
+                }
+            ]
+        ):
+            raise SandboxBackendError("cannot verify Kubernetes NetworkPolicy ownership")
+        return uid
 
 
 class _KubernetesDriver(TerminationDriver):
