@@ -2,7 +2,7 @@
 
 The server runs Podman sandboxes; the client reaches it over loopback. The crash
 test kills a server process outright and checks that a restarted server finds and
-removes the orphaned container by its ownership label.
+removes the orphaned container using its journaled original identity.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import os
 import sqlite3
 import sys
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 import aiohttp
@@ -34,9 +35,7 @@ from isolattice import (
 from isolattice.remote import RemoteBackend, RemoteEndpoint, RemoteServer, TokenAuthenticator, _wire
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from isolattice.backend import BackendSession
+    from isolattice.backend import BackendSession, RecoveryContext
 
 pytestmark = pytest.mark.podman
 
@@ -73,9 +72,11 @@ class RecordingPodman(PodmanBackend):
         self.prepared: list[str] = []
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare_recoverable(
+        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+    ) -> BackendSession:
         self.prepared.append(sandbox_id)
-        return await super().prepare(policy, sandbox_id)
+        return await super().prepare_recoverable(policy, sandbox_id, recovery)
 
 
 async def owned_containers(connection: str, sandbox_id: str) -> list[str]:
@@ -201,9 +202,13 @@ def test_restarted_server_reconciles_containers_of_a_killed_server(
     journal = tmp_path / "journal.sqlite3"
 
     async def check() -> None:
+        executable = (
+            str(Path(sys.base_prefix) / "python.exe") if sys.platform == "win32" else sys.executable
+        )
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-c", SERVER, connection, image, str(journal), TOKEN,
-            stdout=asyncio.subprocess.PIPE, env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            executable, "-c", SERVER, connection, image, str(journal), TOKEN,
+            stdout=asyncio.subprocess.PIPE,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(sys.path)},
         )  # fmt: skip
         try:
             assert process.stdout is not None

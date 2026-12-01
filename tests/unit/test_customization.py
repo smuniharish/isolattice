@@ -123,7 +123,9 @@ def test_every_public_extension_point_is_versioned() -> None:
         TerminationDriver,
     ):
         assert ExtensionPoint in point.__bases__, point
-        assert point.contract_version == CONTRACT_VERSION
+        assert point.contract_version == (
+            3 if point in (Backend, BackendSession) else CONTRACT_VERSION
+        )
     assert extension_points(PodmanBackend) == (Backend,)
     assert extension_points(BaselinePolicyValidator()) == (PolicyValidator,)
 

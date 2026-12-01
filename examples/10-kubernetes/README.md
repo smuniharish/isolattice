@@ -13,8 +13,8 @@ kubeconfig, context and namespace. Each execution is a separate Pod, or with
 | --- | --- | --- |
 | [`kubernetes_isolated_run.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_isolated_run.py) | Cluster identity, rejected `NetworkAccess.NONE`, uid, capabilities, memory/CPU limits, read-only root, `/tmp` cap, no service-account token | Disposable local cluster (live-tested on kind) |
 | [`kubernetes_network_policy.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_network_policy.py) | `network_probe_image`, `NetworkAccess.NONE` denying every destination, and an `EgressRule` allowlist permitting only `1.1.1.1:443` | Disposable local cluster whose CNI enforces NetworkPolicy (live-tested on kind with kindnet) |
-| [`kubernetes_job.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_job.py) | `workload="job"`: a `batch/v1` Job with `backoffLimit: 0`, its controller-created Pod, Job release and `reconcile` | Disposable cluster with API server 1.27+ (live-tested on kind) |
-| [`kubernetes_workspace.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_workspace.py) | `workspace_bytes`: an owned PersistentVolumeClaim at `/workspace` written by one Pod and read by the next, deleted by UID on close, and an orphaned claim released by `reconcile` | Disposable cluster with a dynamic-provisioning StorageClass (live-tested on kind with local-path) |
+| [`kubernetes_job.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_job.py) | `workload="job"`: a `batch/v1` Job with `backoffLimit: 0`, its controller-created Pod and verified release | Disposable cluster with API server 1.27+ (live-tested on kind) |
+| [`kubernetes_workspace.py`](https://github.com/smuniharish/isolattice/blob/main/examples/10-kubernetes/kubernetes_workspace.py) | `workspace_bytes`: an owned PersistentVolumeClaim at `/workspace` written by one Pod and read by the next, deleted by UID on close | Disposable cluster with a dynamic-provisioning StorageClass (live-tested on kind with local-path) |
 
 ## Prerequisites
 
@@ -91,7 +91,6 @@ uid=65534
 Pod created by the Job controller: True
 Owned Job released: True
 Owned Jobs and Pods remaining: 0
-Orphans reconciled after a clean run: 0
 ```
 
 `kubernetes_workspace.py` prints:
@@ -103,7 +102,6 @@ Workspace path: /workspace
 uid=65534
 Second Pod read the first Pod's file: True
 Owned claim released on close: True
-Orphaned claim reconciled: True
 ```
 
 ## Acceptance
@@ -128,7 +126,8 @@ Orphaned claim reconciled: True
   Job controller's generated suffix, and no owned Job or Pod afterwards.
 - `kubernetes_workspace.py` must read, from a second Pod with a different hostname,
   the file the first Pod wrote under `/workspace`; no owned claim may remain after
-  close or after `reconcile`.
+  close. Restart recovery requires original journaled UIDs, as described in the
+  [remote execution guide](../../docs/guides/remote-execution.md).
 
 ## Cleanup
 

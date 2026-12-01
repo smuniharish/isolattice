@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import dataclasses
 import json
 from collections.abc import Callable
 from decimal import Decimal
@@ -23,7 +24,7 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, RecoveryBoundary, RecoveryResource, RecoveryState
 from isolattice.backends import _bootstrap, docker
 
 IMAGE_ID = "a" * 64
@@ -84,24 +85,139 @@ def test_instance_cleanup_retries_after_a_transient_engine_failure(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "none",
+        "gone",
+        "replacement",
+        "wrong-owner",
+        "missing",
+        "pending",
+        "engine",
+        "volume",
+        "renamed-volume",
+        "wrong-volume-type",
+        "image-intent",
+        "inspection-failure",
+    ],
+)
+def test_durable_recovery_refuses_ambiguous_docker_resources(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    target = DockerBackend(host="unix:///configured", image="image")
+    identifier = "d" * 64
+    replacement = "e" * 64
+    name = f"isolattice-{SANDBOX}-{EXECUTION}"
+    volume = f"isolattice-{SANDBOX}-workspace"
+    resources = [RecoveryResource("docker-engine", target._endpoint_fingerprint(), "engine-id")]
+    if problem == "image-intent":
+        resources.append(RecoveryResource("image-intent", "snapshot"))
+    evidence: RecoveryState | None = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        tuple(resources),
+        (
+            RecoveryBoundary(EXECUTION)
+            if problem == "pending"
+            else RecoveryBoundary(EXECUTION, "container", name, identifier),
+        ),
+    )
+    if problem == "missing":
+        evidence = None
+    terminated: list[str] = []
+
+    async def probe(self: DockerBackend) -> docker._Engine:
+        identity = "other-engine" if problem == "engine" else "engine-id"
+        return dataclasses.replace(engine(podman=False), daemon_id=identity)
+
+    async def invoke(
+        _: docker._Engine, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, int]:
+        if operation == "owned volume listing":
+            return (volume.encode() if problem in ("volume", "wrong-volume-type") else b""), 0
+        if operation == "volume inspection":
+            return json.dumps(
+                {
+                    "Name": volume,
+                    "Driver": "different" if problem == "wrong-volume-type" else "local",
+                    "Scope": "local",
+                    "Labels": {docker._OWNER_LABEL: SANDBOX},
+                }
+            ).encode(), 0
+        if operation == "owned volume recovery listing":
+            return (b"renamed-volume" if problem == "renamed-volume" else b""), 0
+        if operation == "owned image listing":
+            return b"", 0
+        if operation == "owned container recovery listing":
+            if problem == "inspection-failure":
+                raise SandboxBackendError("injected inspection failure")
+            value = (
+                b""
+                if problem == "gone"
+                else (replacement.encode() if problem == "replacement" else identifier.encode())
+            )
+            return value, 0
+        assert operation == "container inspection"
+        return json.dumps(
+            {
+                "Id": identifier,
+                "Name": f"/{name}",
+                "Config": {
+                    "Labels": {
+                        docker._OWNER_LABEL: "other" if problem == "wrong-owner" else SANDBOX,
+                        docker._EXECUTION_LABEL: EXECUTION,
+                    }
+                },
+            }
+        ).encode(), 0
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        terminated.append(boundary.boundary_id)
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    monkeypatch.setattr(DockerBackend, "_probe", probe)
+    monkeypatch.setattr(docker, "_invoke", invoke)
+    monkeypatch.setattr(docker._DockerSession, "terminate", terminate)
+    if problem in ("none", "gone"):
+        reports = asyncio.run(
+            target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+        )
+        assert len(reports) == 1
+        assert terminated == [identifier]
+    else:
+        with pytest.raises((SandboxBackendError, TerminationVerificationError)):
+            asyncio.run(
+                target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+            )
+        assert terminated == []
+
+
 @pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
 def test_reconcile_retains_instance_resources_until_container_release_is_verified(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     attempts = 0
-    closes = 0
     identifier = "a" * 64
 
     async def probe(self: DockerBackend) -> docker._Engine:
-        return engine(podman=False)
+        return dataclasses.replace(engine(podman=False), daemon_id="engine-id")
 
     async def invoke(
         _: docker._Engine, operation: str, *args: str, **kwargs: object
     ) -> tuple[bytes, bytes]:
-        if operation == "owned container listing":
+        if operation in (
+            "owned volume listing",
+            "owned volume recovery listing",
+            "owned image listing",
+        ):
+            return b"", b""
+        if operation == "owned container recovery listing":
             return identifier.encode(), b""
-        assert operation == "container reconciliation"
+        assert operation == "container inspection"
         inspection = {
+            "Id": identifier,
             "Name": f"/isolattice-{SANDBOX}-{EXECUTION}",
             "Config": {
                 "Labels": {docker._OWNER_LABEL: SANDBOX, docker._EXECUTION_LABEL: EXECUTION}
@@ -122,23 +238,29 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
             raise TerminationVerificationError("injected unknown container state")
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
-    async def close(self: object) -> None:
-        nonlocal closes
-        closes += 1
-
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     monkeypatch.setattr(docker, "_invoke", invoke)
     monkeypatch.setattr(docker._DockerSession, "terminate", terminate)
-    monkeypatch.setattr(docker._DockerSession, "close", close)
     target = DockerBackend(host="h", image="i")
+    evidence = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (RecoveryResource("docker-engine", target._endpoint_fingerprint(), "engine-id"),),
+        (
+            RecoveryBoundary(
+                EXECUTION, "container", f"isolattice-{SANDBOX}-{EXECUTION}", identifier
+            ),
+        ),
+    )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
-    assert closes == 0
-    reports = asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence))
+    reports = asyncio.run(
+        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+    )
     assert len(reports) == 1
     assert reports[0].resources_released
     assert attempts == 2
-    assert closes == 1
 
 
 def test_available_report_never_claims_isolation_or_unimplemented_features() -> None:

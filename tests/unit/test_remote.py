@@ -18,10 +18,16 @@ import datetime
 import hashlib
 import hmac
 import ipaddress
+import json
+import os
 import sqlite3
 import ssl
+import stat
+import subprocess
+import sys
 import threading
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 import aiohttp
@@ -54,7 +60,13 @@ from isolattice import (
     TerminationVerificationError,
 )
 from isolattice import _artifacts as artifact_module
-from isolattice.backend import Backend, Boundary
+from isolattice.backend import (
+    Backend,
+    Boundary,
+    RecoveryBoundary,
+    RecoveryResource,
+    RecoveryState,
+)
 from isolattice.remote import (
     Authenticator,
     EndpointStatus,
@@ -83,7 +95,6 @@ from tests.unit.test_runtime_artifacts import WorkspaceSession
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-    from pathlib import Path
 
     from isolattice.remote._journal import OperationState, SessionState
 
@@ -136,6 +147,12 @@ class ServedBackend(Backend):
         if self.reconcile_error is not None:
             raise self.reconcile_error
         return ()
+
+    @override
+    async def reconcile_recoverable(
+        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+    ) -> tuple[TerminationReport, ...]:
+        return await self.reconcile(sandbox_id, policy)
 
 
 class DenyNetwork(RemoteAdmission):
@@ -369,6 +386,47 @@ def test_journal_rejects_updates_without_an_ownership_record(tmp_path: Path) -> 
     asyncio.run(check())
 
 
+def test_journal_persists_recovery_evidence_across_reopening(tmp_path: Path) -> None:
+    async def check() -> None:
+        path = tmp_path / "recovery.sqlite3"
+        session_id = uuid.uuid4().hex
+        execution_id = uuid.uuid4().hex
+        journal = Journal(path)
+        await journal.open()
+        await journal.begin_operation("alice", "key", "digest", session_id)
+        await journal.begin_recovery(session_id, "backend:example", "ab" * 32)
+        await journal.record_resource(session_id, RecoveryResource("namespace", "ns", "ns-id"))
+        await journal.recovery_ready(session_id)
+        await journal.begin_boundary(session_id, execution_id)
+        await journal.record_resource(
+            session_id, RecoveryResource("policy", "policy-name", "policy-id", "boundary-id")
+        )
+        await journal.record_boundary(session_id, execution_id, "pod", "pod-name", "boundary-id")
+        await journal.close()
+
+        reopened = Journal(path)
+        await reopened.open()
+        try:
+            evidence = await reopened.recovery(session_id)
+            assert evidence is not None
+            assert evidence.backend == "backend:example"
+            assert evidence.ready
+            assert set(evidence.resources) == {
+                RecoveryResource("namespace", "ns", "ns-id"),
+                RecoveryResource("policy", "policy-name", "policy-id", "boundary-id"),
+            }
+            assert evidence.boundaries == (
+                RecoveryBoundary(execution_id, "pod", "pod-name", "boundary-id"),
+            )
+            await reopened.set_session(session_id, "closed")
+            with pytest.raises(SandboxBackendError, match="released"):
+                await reopened.record_resource(session_id, RecoveryResource("late", "late"))
+        finally:
+            await reopened.close()
+
+    asyncio.run(check())
+
+
 def test_journal_admission_is_atomic_when_session_insert_fails(tmp_path: Path) -> None:
     async def check() -> None:
         journal = Journal(tmp_path / "journal-atomic.sqlite3")
@@ -388,26 +446,444 @@ def test_journal_admission_is_atomic_when_session_insert_fails(tmp_path: Path) -
     asyncio.run(check())
 
 
-def test_journal_joins_duplicate_admission_across_connections(tmp_path: Path) -> None:
+def test_journal_refuses_a_second_server_before_reconciliation(tmp_path: Path) -> None:
     async def check() -> None:
         path = tmp_path / "journal-concurrent.sqlite3"
-        first, second = Journal(path), Journal(path)
+        first = Journal(path)
         await first.open()
-        await second.open()
+        sandbox_id = uuid.uuid4().hex
+        await first.begin_operation("alice", "key", "digest", sandbox_id)
+        backend = ServedBackend()
+        second = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
         try:
-            results = await asyncio.gather(
-                first.begin_operation("alice", "key", "digest", uuid.uuid4().hex),
-                second.begin_operation("alice", "key", "digest", uuid.uuid4().hex),
-            )
-            assert sum(result is None for result in results) == 1
-            [existing] = [result for result in results if result is not None]
-            assert existing.digest == "digest"
-            assert existing.session is not None
-            records = await first.unfinished_sessions()
-            assert [record.sandbox_id for record in records] == [existing.session]
+            with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
+                await second.start()
+            assert backend.reconciled == []
+            record = await first.session(sandbox_id)
+            assert record is not None
+            assert record.state == "preparing"
         finally:
             await second.close()
             await first.close()
+        await second.start()
+        try:
+            assert backend.reconciled == [sandbox_id]
+        finally:
+            await second.close()
+
+    asyncio.run(check())
+
+
+_JOURNAL_PROCESS = """
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path[:0] = json.loads(sys.argv[3])
+from isolattice.remote._journal import Journal
+
+async def main():
+    journal = Journal(Path(sys.argv[1]))
+    await asyncio.to_thread(sys.stdin.readline)
+    try:
+        await journal.open()
+    except Exception as error:
+        print(f"failed:{type(error).__name__}", flush=True)
+        return
+    await journal.begin_operation("alice", sys.argv[2], "digest", sys.argv[2])
+    if sys.argv[4] != "normal":
+        await journal.set_session(sys.argv[2], "open")
+        if sys.argv[4] in ("resource", "boundary"):
+            await journal.begin_recovery(sys.argv[2], "backend:example", "ab" * 32)
+        if sys.argv[4] == "boundary":
+            await journal.recovery_ready(sys.argv[2])
+            await journal.begin_boundary(sys.argv[2], "e" * 32)
+        def transition(connection):
+            connection.execute("BEGIN IMMEDIATE")
+            if sys.argv[4] == "resource":
+                connection.execute(
+                    "INSERT INTO recovery_resources VALUES (?, 'pvc', 'claim', 'uid', NULL)",
+                    (sys.argv[2],),
+                )
+            elif sys.argv[4] == "boundary":
+                connection.execute(
+                    "UPDATE recovery_boundaries SET kind = 'pod', name = 'pod', "
+                    "identifier = 'uid' WHERE session = ?", (sys.argv[2],),
+                )
+            else:
+                connection.execute(
+                    "UPDATE sessions SET state = ? WHERE id = ?", (sys.argv[4], sys.argv[2])
+                )
+            print("transaction-open", flush=True)
+            sys.stdin.readline()
+            connection.execute("COMMIT")
+        await journal._run(transition)
+        await journal.close()
+        return
+    print("acquired", flush=True)
+    await asyncio.to_thread(sys.stdin.readline)
+    await journal.close()
+
+asyncio.run(main())
+"""
+
+
+async def _journal_process(
+    path: Path, sandbox_id: str, mode: str = "normal"
+) -> asyncio.subprocess.Process:
+    executable = (
+        str(Path(sys.base_prefix) / "python.exe") if sys.platform == "win32" else sys.executable
+    )
+    return await asyncio.create_subprocess_exec(
+        executable,
+        "-c",
+        _JOURNAL_PROCESS,
+        str(path),
+        sandbox_id,
+        json.dumps(sys.path),
+        mode,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+
+async def _process_command(process: asyncio.subprocess.Process, command: bytes) -> None:
+    assert process.stdin is not None
+    process.stdin.write(command + b"\n")
+    await process.stdin.drain()
+
+
+async def _process_line(process: asyncio.subprocess.Process) -> bytes:
+    assert process.stdout is not None
+    return (await asyncio.wait_for(process.stdout.readline(), 10)).rstrip(b"\r\n")
+
+
+async def _reap_journal_process(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        process.kill()
+    if process.stdin is not None:
+        process.stdin.close()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            await process.stdin.wait_closed()
+    await asyncio.wait_for(process.communicate(), 10)
+
+
+async def _assert_journal_owned_by_another_process(path: Path) -> None:
+    contender = await _journal_process(path, uuid.uuid4().hex)
+    try:
+        await _process_command(contender, b"start")
+        assert await _process_line(contender) == b"failed:SandboxBackendError"
+        assert await asyncio.wait_for(contender.wait(), 10) == 0
+    finally:
+        await _reap_journal_process(contender)
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_journal_exclusive_ownership_survives_until_process_exit(
+    tmp_path: Path, crash: bool
+) -> None:
+    async def check() -> None:
+        path = tmp_path / "process-owned.sqlite3"
+        sandbox_id = uuid.uuid4().hex
+        owner = await _journal_process(path, sandbox_id)
+        contender = Journal(path)
+        try:
+            await _process_command(owner, b"start")
+            assert await _process_line(owner) == b"acquired"
+            with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
+                await contender.open()
+            if crash:
+                owner.kill()
+            else:
+                await _process_command(owner, b"close")
+            returncode = await asyncio.wait_for(owner.wait(), 10)
+            assert (returncode != 0) if crash else (returncode == 0)
+            await contender.open()
+            record = await contender.session(sandbox_id)
+            assert record is not None
+            assert record.state == "preparing"
+        finally:
+            await _reap_journal_process(owner)
+            await contender.close()
+
+    asyncio.run(check())
+
+
+def test_simultaneous_journal_processes_have_exactly_one_owner(tmp_path: Path) -> None:
+    async def check() -> None:
+        path = tmp_path / "process-race.sqlite3"
+        sandbox_ids = [uuid.uuid4().hex, uuid.uuid4().hex]
+        processes = [await _journal_process(path, sandbox_id) for sandbox_id in sandbox_ids]
+        try:
+            await asyncio.gather(*(_process_command(process, b"start") for process in processes))
+            results = await asyncio.gather(*(_process_line(process) for process in processes))
+            assert sorted(results) == [b"acquired", b"failed:SandboxBackendError"]
+            winner = results.index(b"acquired")
+            await _process_command(processes[winner], b"close")
+            assert await asyncio.wait_for(processes[winner].wait(), 10) == 0
+            assert await asyncio.wait_for(processes[1 - winner].wait(), 10) == 0
+            journal = Journal(path)
+            await journal.open()
+            try:
+                records = await journal.unfinished_sessions()
+                assert [record.sandbox_id for record in records] == [sandbox_ids[winner]]
+            finally:
+                await journal.close()
+        finally:
+            for process in processes:
+                await _reap_journal_process(process)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("uncommitted_state", ["closing", "cleanup_pending", "released", "closed"])
+def test_journal_crash_rolls_back_uncommitted_session_transition(
+    tmp_path: Path, uncommitted_state: str
+) -> None:
+    async def check() -> None:
+        path = tmp_path / "crashed-transition.sqlite3"
+        sandbox_id = uuid.uuid4().hex
+        owner = await _journal_process(path, sandbox_id, uncommitted_state)
+        journal = Journal(path)
+        try:
+            await _process_command(owner, b"start")
+            assert await _process_line(owner) == b"transaction-open"
+            owner.kill()
+            assert await asyncio.wait_for(owner.wait(), 10) != 0
+            await journal.open()
+            record = await journal.session(sandbox_id)
+            assert record is not None
+            assert record.state == "open"
+        finally:
+            await _reap_journal_process(owner)
+            await journal.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("stage", ["resource", "boundary"])
+def test_journal_crash_does_not_commit_partial_allocation_evidence(
+    tmp_path: Path, stage: str
+) -> None:
+    async def check() -> None:
+        path = tmp_path / "crashed-allocation.sqlite3"
+        sandbox_id = uuid.uuid4().hex
+        owner = await _journal_process(path, sandbox_id, stage)
+        journal = Journal(path)
+        try:
+            await _process_command(owner, b"start")
+            assert await _process_line(owner) == b"transaction-open"
+            owner.kill()
+            assert await asyncio.wait_for(owner.wait(), 10) != 0
+            await journal.open()
+            recovery = await journal.recovery(sandbox_id)
+            assert recovery is not None
+            assert not recovery.resources
+            if stage == "resource":
+                assert not recovery.ready
+                assert not recovery.boundaries
+            else:
+                assert recovery.ready
+                assert recovery.boundaries == (RecoveryBoundary("e" * 32),)
+        finally:
+            await _reap_journal_process(owner)
+            await journal.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes do not represent Windows ACLs")
+def test_journal_requires_private_storage_and_protects_sidecars(tmp_path: Path) -> None:
+    async def check() -> None:
+        path = tmp_path / "private.sqlite3"
+        journal = Journal(path)
+        await journal.open()
+        try:
+            for name in (path.name, path.name + ".lock", path.name + "-wal", path.name + "-shm"):
+                assert stat.S_IMODE((tmp_path / name).stat().st_mode) & 0o077 == 0
+        finally:
+            await journal.close()
+
+        unsafe = tmp_path / "unsafe"
+        unsafe.mkdir(mode=0o755)
+        unsafe.chmod(0o755)
+        refused = Journal(unsafe / "journal.sqlite3")
+        with pytest.raises(SandboxBackendError, match=r"directory.*private"):
+            await refused.open()
+        assert not (unsafe / "journal.sqlite3").exists()
+
+        existing = tmp_path / "existing.sqlite3"
+        existing.write_bytes(b"existing journal")
+        existing.chmod(0o644)
+        refused = Journal(existing)
+        with pytest.raises(SandboxBackendError, match=r"files.*private"):
+            await refused.open()
+        assert existing.read_bytes() == b"existing journal"
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes do not represent Windows ACLs")
+def test_journal_refuses_a_replaceable_ancestor(tmp_path: Path) -> None:
+    ancestor = tmp_path / "shared"
+    ancestor.mkdir(mode=0o777)
+    ancestor.chmod(0o777)
+    private = ancestor / "private"
+    private.mkdir(mode=0o700)
+
+    async def check() -> None:
+        journal = Journal(private / "journal.sqlite3")
+        with pytest.raises(SandboxBackendError, match=r"ancestors.*replacement"):
+            await journal.open()
+        assert not (private / "journal.sqlite3").exists()
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows file ACLs")
+@pytest.mark.parametrize("target", ["directory", "database", "wal", "lock"])
+def test_windows_journal_rejects_untrusted_access(tmp_path: Path, target: str) -> None:
+    private = tmp_path / "journal-storage"
+    private.mkdir()
+    journal_path = private / "journal.sqlite3"
+    candidate = {
+        "directory": private,
+        "database": journal_path,
+        "wal": private / "journal.sqlite3-wal",
+        "lock": private / "journal.sqlite3.lock",
+    }[target]
+    if target != "directory":
+        candidate.write_bytes(b"unchanged")
+    executable = str(Path(os.environ["SYSTEMROOT"]) / "System32" / "icacls.exe")
+    access = "*S-1-1-0:(OI)(CI)F" if target == "directory" else "*S-1-1-0:F"
+    try:
+        subprocess.run(
+            [executable, str(candidate), "/grant", access], capture_output=True, check=True
+        )
+
+        async def check() -> None:
+            journal = Journal(journal_path)
+            with pytest.raises(SandboxBackendError, match="DACL is not private"):
+                await journal.open()
+            if target != "directory":
+                assert candidate.read_bytes() == b"unchanged"
+            else:
+                assert not journal_path.exists()
+            await journal.close()
+
+        asyncio.run(check())
+    finally:
+        subprocess.run(
+            [executable, str(candidate), "/remove:g", "*S-1-1-0"],
+            capture_output=True,
+            check=True,
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows file ACLs")
+def test_windows_journal_refuses_an_ancestor_with_delete_child(tmp_path: Path) -> None:
+    ancestor = tmp_path / "ancestor"
+    ancestor.mkdir()
+    private = ancestor / "private"
+    private.mkdir()
+    executable = str(Path(os.environ["SYSTEMROOT"]) / "System32" / "icacls.exe")
+    try:
+        subprocess.run(
+            [executable, str(ancestor), "/grant", "*S-1-1-0:(DC)"],
+            capture_output=True,
+            check=True,
+        )
+
+        async def check() -> None:
+            journal = Journal(private / "journal.sqlite3")
+            with pytest.raises(SandboxBackendError, match="ancestor DACL allows replacement"):
+                await journal.open()
+            assert not (private / "journal.sqlite3").exists()
+            await journal.close()
+
+        asyncio.run(check())
+    finally:
+        subprocess.run(
+            [executable, str(ancestor), "/remove:g", "*S-1-1-0"],
+            capture_output=True,
+            check=True,
+        )
+
+
+def test_journal_refuses_a_symlink_without_modifying_its_target(tmp_path: Path) -> None:
+    target = tmp_path / "unrelated"
+    target.write_bytes(b"unchanged")
+    link = tmp_path / "journal.sqlite3"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("file symlinks require filesystem permission or Windows privilege")
+
+    async def check() -> None:
+        journal = Journal(link)
+        with pytest.raises(SandboxBackendError, match="links or special files"):
+            await journal.open()
+        assert target.read_bytes() == b"unchanged"
+        await journal.close()
+
+    asyncio.run(check())
+
+
+def test_journal_refuses_a_hard_link_without_modifying_its_target(tmp_path: Path) -> None:
+    target = tmp_path / "unrelated"
+    target.write_bytes(b"unchanged")
+    link = tmp_path / "journal.sqlite3"
+    try:
+        os.link(target, link)
+    except OSError:
+        pytest.skip("the filesystem does not permit hard links")
+
+    async def check() -> None:
+        journal = Journal(link)
+        with pytest.raises(SandboxBackendError, match="links or special files"):
+            await journal.open()
+        assert target.read_bytes() == b"unchanged"
+        await journal.close()
+
+    asyncio.run(check())
+
+
+def test_sqlite_backup_restores_a_consistent_journal(tmp_path: Path) -> None:
+    async def check() -> None:
+        path = tmp_path / "source.sqlite3"
+        backup = tmp_path / "backup.sqlite3"
+        journal = Journal(path)
+        await journal.open()
+        sandbox_id = uuid.uuid4().hex
+        try:
+            await journal.begin_operation("alice", "key", "digest", sandbox_id)
+            await journal.set_session(sandbox_id, "cleanup_pending")
+
+            def snapshot() -> None:
+                source = sqlite3.connect(path)
+                destination = sqlite3.connect(backup)
+                try:
+                    source.backup(destination)
+                    assert destination.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                finally:
+                    destination.close()
+                    source.close()
+
+            await asyncio.to_thread(snapshot)
+        finally:
+            await journal.close()
+        if os.name == "posix":
+            backup.chmod(0o600)
+        restored = Journal(backup)
+        await restored.open()
+        try:
+            record = await restored.session(sandbox_id)
+            assert record is not None
+            assert record.state == "cleanup_pending"
+        finally:
+            await restored.close()
 
     asyncio.run(check())
 
@@ -433,6 +909,9 @@ def test_journal_close_waits_for_cancelled_worker(tmp_path: Path) -> None:
             closing = asyncio.create_task(journal.close())
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(closing), 0.1)
+            contender = Journal(tmp_path / "journal-worker.sqlite3")
+            with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
+                await contender.open()
         finally:
             release.set()
             await asyncio.gather(
@@ -1696,6 +2175,82 @@ def test_preparation_preserves_failure_when_journal_update_fails(
     asyncio.run(check())
 
 
+def test_recovery_ready_failure_retains_the_prepared_session_and_capacity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend, max_sessions=1) as server:
+
+            async def fail_ready(sandbox_id: str) -> None:
+                raise OSError("injected recovery readiness failure")
+
+            monkeypatch.setattr(server._journal, "recovery_ready", fail_ready)
+            status, _ = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            assert status == 500
+            [sandbox_id] = backend.sessions
+            assert sandbox_id in server.unreconciled
+            assert server.open_sessions == 1
+            assert backend.sessions[sandbox_id].closed == 0
+            recovery = await server._journal.recovery(sandbox_id)
+            assert recovery is not None
+            assert not recovery.ready
+            record = await server._journal.session(sandbox_id)
+            assert record is not None
+            assert record.state == "unreconciled"
+            status, body = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            assert (status, body["error"]["type"]) == (503, "capacity")
+            assert (await call(server, "DELETE", f"/v1/sessions/{sandbox_id}"))[0] == 200
+            assert backend.sessions[sandbox_id].closed == 1
+            assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
+def test_boundary_evidence_failure_keeps_capacity_until_termination_is_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        backend = ServedBackend()
+        async with serving(tmp_path, backend, max_sessions=1) as server:
+            _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            sandbox_id = created["session"]
+            session = backend.sessions[sandbox_id]
+            session.fail_termination = True
+
+            async def fail_boundary(
+                sandbox_id: str, execution_id: str, kind: str, name: str, identifier: str
+            ) -> None:
+                raise OSError("injected boundary evidence failure")
+
+            monkeypatch.setattr(server._journal, "record_boundary", fail_boundary)
+            execution_id = uuid.uuid4().hex
+            status, _ = await call(
+                server,
+                "POST",
+                f"/v1/sessions/{sandbox_id}/executions",
+                {"execution": execution_id, "request": _wire.encode_request(request("pass"))},
+            )
+            assert status == 500
+            recovery = await server._journal.recovery(sandbox_id)
+            assert recovery is not None
+            assert recovery.boundaries == (RecoveryBoundary(execution_id),)
+            assert (await call(server, "DELETE", f"/v1/sessions/{sandbox_id}"))[0] == 500
+            assert sandbox_id in server.unreconciled
+            assert server.open_sessions == 1
+            assert session.terminations == 1
+            assert session.closed == 0
+            status, body = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            assert (status, body["error"]["type"]) == (503, "capacity")
+            session.fail_termination = False
+            assert (await call(server, "DELETE", f"/v1/sessions/{sandbox_id}"))[0] == 200
+            assert session.terminations == 2
+            assert session.closed == 1
+            assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
 def test_server_shutdown_is_bounded_shared_and_retryable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1758,6 +2313,7 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             assert session.closed == 1
             assert server.open_sessions == 1
             assert server._journal_owned
+            await _assert_journal_owned_by_another_process(tmp_path / "shutdown.sqlite3")
             session_close = server._sessions[created["session"]].closing
             assert session_close is not None
             assert not session_close.done()
@@ -1790,6 +2346,72 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
             await server.close()
         assert session.closed == 1
         assert server.open_sessions == 0
+
+    asyncio.run(check())
+
+
+def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path) -> None:
+    class GatedSession(ClosingSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        @override
+        async def close(self) -> None:
+            self.closed += 1
+            self.started.set()
+            await self.release.wait()
+
+    class GatedBackend(ServedBackend):
+        @override
+        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+            session = GatedSession()
+            self.sessions[sandbox_id] = session
+            return session
+
+    async def check() -> None:
+        path = tmp_path / "cancelled-shutdown.sqlite3"
+        backend = GatedBackend()
+        server = RemoteServer(
+            backend,
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=path,
+            termination=TerminationPolicy(cleanup_deadline=0.2),
+        )
+        await server.start()
+        _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+        session = backend.sessions[created["session"]]
+        assert isinstance(session, GatedSession)
+        closing = asyncio.create_task(server.close())
+        try:
+            await asyncio.wait_for(session.started.wait(), 2)
+            closing.cancel()
+            await _assert_journal_owned_by_another_process(path)
+            (outcome,) = await asyncio.gather(closing, return_exceptions=True)
+            assert isinstance(outcome, BaseException)
+            assert any(isinstance(error, asyncio.CancelledError) for error in exceptions(outcome))
+            assert server._journal_owned
+            assert server.open_sessions == 1
+            session.release.set()
+            cleanup = server._sessions[created["session"]].closing
+            assert cleanup is not None
+            await asyncio.wait_for(asyncio.shield(cleanup), 5)
+            server._termination = TerminationPolicy(cleanup_deadline=5)
+            await server.close()
+            contender = await _journal_process(path, uuid.uuid4().hex)
+            try:
+                await _process_command(contender, b"start")
+                assert await _process_line(contender) == b"acquired"
+                await _process_command(contender, b"close")
+                assert await asyncio.wait_for(contender.wait(), 10) == 0
+            finally:
+                await _reap_journal_process(contender)
+        finally:
+            session.release.set()
+            await asyncio.gather(closing, return_exceptions=True)
+            server._termination = TerminationPolicy(cleanup_deadline=5)
+            await server.close()
 
     asyncio.run(check())
 
@@ -1876,6 +2498,33 @@ def test_remote_server_can_restart_after_verified_shutdown(tmp_path: Path) -> No
     asyncio.run(check())
 
 
+def test_failed_server_start_releases_journal_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check() -> None:
+        path = tmp_path / "failed-start.sqlite3"
+        server = RemoteServer(ServedBackend(), TokenAuthenticator({ALICE: "alice"}), journal=path)
+
+        async def fail_start(_: _wire.JSON) -> None:
+            raise OSError("startup failure")
+
+        monkeypatch.setattr(server._journal, "fail_interrupted_operations", fail_start)
+        with pytest.raises(OSError, match="startup failure"):
+            await server.start()
+        assert not server._journal_owned
+        contender = await _journal_process(path, uuid.uuid4().hex)
+        try:
+            await _process_command(contender, b"start")
+            assert await _process_line(contender) == b"acquired"
+            await _process_command(contender, b"close")
+            assert await asyncio.wait_for(contender.wait(), 10) == 0
+        finally:
+            await _reap_journal_process(contender)
+            await server.close()
+
+    asyncio.run(check())
+
+
 def test_server_start_preserves_failure_and_retryable_journal_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1906,6 +2555,7 @@ def test_server_start_preserves_failure_and_retryable_journal_cleanup(
             assert any(str(error) == "journal cleanup failure" for error in errors)
             with pytest.raises(SandboxStateError):
                 await server.start()
+            await _assert_journal_owned_by_another_process(tmp_path / "startup-journal.sqlite3")
             cleanup_fails = False
             await server.close()
             await server._journal.open()

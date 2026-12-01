@@ -196,15 +196,35 @@ def test_import_uses_only_an_owned_verified_image(
 
 
 @pytest.mark.parametrize(
-    ("stdout", "inspected", "message"),
+    ("stdout", "inspected", "error", "message"),
     [
-        (b"not-an-id\n", _image(_IMPORTED, _SANDBOX), "full immutable ID"),
-        (f"sha256:{_IMPORTED}".encode(), _image(_IMAGE, _SANDBOX), "owned image"),
-        (f"sha256:{_IMPORTED}".encode(), _image(_IMPORTED, "other"), "owned image"),
+        (
+            b"not-an-id\n",
+            _image(_IMPORTED, _SANDBOX),
+            TerminationVerificationError,
+            "original identity",
+        ),
+        (
+            f"sha256:{_IMPORTED}".encode(),
+            _image(_IMAGE, _SANDBOX),
+            SandboxBackendError,
+            "owned image",
+        ),
+        (
+            f"sha256:{_IMPORTED}".encode(),
+            _image(_IMPORTED, "other"),
+            SandboxBackendError,
+            "owned image",
+        ),
     ],
 )
 def test_import_rejects_unverifiable_images(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: bytes, inspected: bytes, message: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stdout: bytes,
+    inspected: bytes,
+    error: type[Exception],
+    message: str,
 ) -> None:
     def script(args: tuple[str, ...]) -> _cli.CommandResult:
         if args[0] == "import":
@@ -212,44 +232,36 @@ def test_import_rejects_unverifiable_images(
         return _result(inspected)
 
     _, _, session = _session(monkeypatch, script)
-    with pytest.raises(SandboxBackendError, match=message):
+    with pytest.raises(error, match=message):
         asyncio.run(session.import_root(tmp_path / "root.tar"))
     assert session._image_id == _IMAGE
 
 
-def test_close_removes_owned_images_even_after_a_failed_import(
+def test_close_refuses_an_image_whose_import_identity_was_not_returned(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    listed = [f"sha256:{_IMPORTED}\n".encode(), b""]
-
     def script(args: tuple[str, ...]) -> _cli.CommandResult:
         if args[0] == "import":
             return _result(returncode=125)
-        if args[:2] == ("image", "ls"):
-            return _result(listed.pop(0))
         return _result()
 
     fake, _, session = _session(monkeypatch, script)
-    with pytest.raises(SandboxBackendError):
+    with pytest.raises(TerminationVerificationError):
         asyncio.run(session.import_root(tmp_path / "root.tar"))
-    asyncio.run(session.close())
-    removals = [call for call in fake.calls if call[:2] == ("image", "rm")]
-    assert removals == [("image", "rm", _IMPORTED)]
-    assert all(
-        f"label=io.isolattice.sandbox={_SANDBOX}" in call
-        for call in fake.calls[1:]
-        if call[:2] == ("image", "ls")
-    )
+    with pytest.raises(TerminationVerificationError, match="remains uncertain"):
+        asyncio.run(session.close())
+    assert not [call for call in fake.calls if call[:2] == ("image", "rm")]
 
 
 def test_close_reports_an_image_that_survives_removal(monkeypatch: pytest.MonkeyPatch) -> None:
     def script(args: tuple[str, ...]) -> _cli.CommandResult:
-        if args[:2] == ("image", "ls"):
-            return _result(f"{_IMPORTED}\n".encode())
+        if args[:2] == ("image", "inspect"):
+            return _result(_image(_IMPORTED, _SANDBOX))
         return _result()
 
     _, _, session = _session(monkeypatch, script)
     session._import_attempted = True
+    session._imported_image_id = _IMPORTED
     with pytest.raises((TerminationVerificationError, BaseExceptionGroup)) as raised:
         asyncio.run(session.close())
     assert (
@@ -257,6 +269,38 @@ def test_close_reports_an_image_that_survives_removal(monkeypatch: pytest.Monkey
         if isinstance(raised.value, BaseExceptionGroup)
         else isinstance(raised.value, TerminationVerificationError)
     )
+
+
+def test_close_refuses_an_imported_image_whose_owner_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def script(args: tuple[str, ...]) -> _cli.CommandResult:
+        if args[:2] == ("image", "inspect"):
+            return _result(_image(_IMPORTED, "other"))
+        return _result()
+
+    fake, _, session = _session(monkeypatch, script)
+    session._import_attempted = True
+    session._imported_image_id = _IMPORTED
+    with pytest.raises(TerminationVerificationError, match="identity is ambiguous"):
+        asyncio.run(session.close())
+    assert not [call for call in fake.calls if call[:2] == ("image", "rm")]
+
+
+def test_close_refuses_a_same_label_replacement_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    replacement = "d" * 64
+
+    def script(args: tuple[str, ...]) -> _cli.CommandResult:
+        if args[:2] == ("image", "ls"):
+            return _result(replacement.encode())
+        return _result()
+
+    fake, _, session = _session(monkeypatch, script)
+    session._import_attempted = True
+    session._imported_image_id = _IMPORTED
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(session.close())
+    assert not [call for call in fake.calls if call[:2] == ("image", "rm")]
 
 
 def test_sessions_without_imports_never_touch_images(monkeypatch: pytest.MonkeyPatch) -> None:

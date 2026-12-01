@@ -1,15 +1,18 @@
 """Opt-in real Kubernetes tests; a skipped test is not enforcement evidence."""
 
+from __future__ import annotations
+
 import asyncio
 import dataclasses
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -21,14 +24,18 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
-    SandboxBackendError,
     SandboxCapabilityError,
     SandboxError,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
+    TerminationVerificationError,
 )
+from isolattice.backend import BackendSession, Boundary, RecoveryContext, RecoveryResource
 from isolattice.backends import kubernetes
+
+if TYPE_CHECKING:
+    from isolattice.remote._journal import Journal
 
 pytestmark = pytest.mark.kubernetes
 
@@ -95,6 +102,50 @@ async def owned(config: KubernetesConfig, kind: str) -> set[str]:
 
 async def owned_pods(config: KubernetesConfig) -> set[str]:
     return await owned(config, "pods")
+
+
+def journal_for(path: Path) -> Journal:
+    pytest.importorskip("aiohttp", minversion="3.14.5")
+    from isolattice.remote._journal import Journal
+
+    return Journal(path)
+
+
+async def prepare_journaled(
+    backend: KubernetesBackend, journal: Journal, sandbox_id: str, requested: SandboxPolicy
+) -> BackendSession:
+    token = secrets.token_hex(32)
+    await journal.begin_operation("tester", uuid.uuid4().hex, "digest", sandbox_id)
+    backend_name = f"{type(backend).__module__}:{type(backend).__qualname__}"
+    await journal.begin_recovery(sandbox_id, backend_name, token)
+
+    async def record(resource: RecoveryResource) -> None:
+        await journal.record_resource(sandbox_id, resource)
+
+    session = await backend.prepare_recoverable(
+        requested, sandbox_id, RecoveryContext(token, record)
+    )
+    await journal.recovery_ready(sandbox_id)
+    return session
+
+
+async def create_journaled_boundary(
+    session: BackendSession, journal: Journal, sandbox_id: str, execution_id: str
+) -> Boundary:
+    await journal.begin_boundary(sandbox_id, execution_id)
+    registered: list[Boundary] = []
+    boundary = await session.create_boundary(
+        ExecutionRequest(("/bin/sleep", "600")), sandbox_id, execution_id, registered.append
+    )
+    assert registered == [boundary]
+    await journal.record_boundary(
+        sandbox_id,
+        execution_id,
+        session.recovery_boundary_kind(),
+        boundary.name,
+        boundary.boundary_id,
+    )
+    return boundary
 
 
 async def wait_policies_released(config: KubernetesConfig, before: set[str]) -> None:
@@ -459,7 +510,9 @@ def test_real_missing_service_account_is_rejected(kubernetes_config: KubernetesC
     asyncio.run(check())
 
 
-def test_real_reconcile_removes_orphaned_pods_only(kubernetes_config: KubernetesConfig) -> None:
+def test_real_reconcile_refuses_unrecorded_pods(
+    kubernetes_config: KubernetesConfig, tmp_path: Path
+) -> None:
     sandbox_id = uuid.uuid4().hex
     execution_id = uuid.uuid4().hex
     _, _, namespace, image, _ = kubernetes_config
@@ -505,18 +558,26 @@ def test_real_reconcile_removes_orphaned_pods_only(kubernetes_config: Kubernetes
     impostor = f"impostor-{uuid.uuid4().hex[:8]}"
 
     async def check() -> None:
-        await kubectl(
-            kubernetes_config,
-            "create",
-            "--filename=-",
-            stdin=orphan(f"isolattice-{execution_id}", execution_id),
-        )
-        await kubectl(
-            kubernetes_config, "create", "--filename=-", stdin=orphan(impostor, uuid.uuid4().hex)
-        )
+        backend = backend_for(kubernetes_config)
+        path = tmp_path / "pod-recovery.sqlite3"
+        journal = journal_for(path)
+        await journal.open()
         try:
-            with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
-                await backend_for(kubernetes_config).reconcile(sandbox_id, fast_termination())
+            session = await prepare_journaled(backend, journal, sandbox_id, policy())
+            await create_journaled_boundary(session, journal, sandbox_id, execution_id)
+            await journal.close()
+            journal = journal_for(path)
+            await journal.open()
+            recovery = await journal.recovery(sandbox_id)
+            assert recovery is not None
+            await kubectl(
+                kubernetes_config,
+                "create",
+                "--filename=-",
+                stdin=orphan(impostor, uuid.uuid4().hex),
+            )
+            with pytest.raises(TerminationVerificationError, match="unrecorded"):
+                await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
             remaining = json.loads(
                 await kubectl(
                     kubernetes_config,
@@ -527,8 +588,15 @@ def test_real_reconcile_removes_orphaned_pods_only(kubernetes_config: Kubernetes
                     "json",
                 )
             )["items"]
-            assert [pod["metadata"]["name"] for pod in remaining] == [impostor]
+            assert {pod["metadata"]["name"] for pod in remaining} == {
+                impostor,
+                f"isolattice-{execution_id}",
+            }
+            await kubectl(kubernetes_config, "delete", "pod", impostor, "--wait=true")
+            reports = await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
+            assert [report.state for report in reports] == ["terminated"]
         finally:
+            await journal.close()
             await kubectl(
                 kubernetes_config,
                 "delete",
@@ -547,6 +615,7 @@ def test_real_least_privilege_operator_runs_and_cleans_up(
     kubernetes_operator_config: KubernetesConfig,
 ) -> None:
     async def check() -> None:
+        before = await owned_pods(kubernetes_operator_config)
         async with (
             Sandbox(backend=backend_for(kubernetes_operator_config)) as sandbox,
             await sandbox.create(policy=policy()) as instance,
@@ -554,12 +623,7 @@ def test_real_least_privilege_operator_runs_and_cleans_up(
             result = await instance.run(ExecutionRequest(("/bin/echo", "operator")))
             assert result.exit_code == 0
             assert result.stdout == b"operator\n"
-            assert (
-                await backend_for(kubernetes_operator_config).reconcile(
-                    instance.sandbox_id, fast_termination()
-                )
-                == ()
-            )
+        assert await owned_pods(kubernetes_operator_config) == before
 
     asyncio.run(check())
 
@@ -628,66 +692,30 @@ def test_real_job_timeout_and_network_policy_release(
 
 
 def test_real_reconcile_removes_orphaned_jobs_and_their_pods(
-    kubernetes_config: KubernetesConfig,
+    kubernetes_config: KubernetesConfig, tmp_path: Path
 ) -> None:
     sandbox_id = uuid.uuid4().hex
     execution_id = uuid.uuid4().hex
-    _, _, namespace, image, _ = kubernetes_config
-    labels = {kubernetes._OWNER_LABEL: sandbox_id, kubernetes._EXECUTION_LABEL: execution_id}
-    orphan = {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {
-            "name": f"isolattice-{execution_id}",
-            "namespace": namespace,
-            "labels": labels,
-        },
-        "spec": {
-            "backoffLimit": 0,
-            "template": {
-                "metadata": {"labels": labels},
-                "spec": {
-                    "restartPolicy": "Never",
-                    "automountServiceAccountToken": False,
-                    "terminationGracePeriodSeconds": 1,
-                    "securityContext": {
-                        "runAsNonRoot": True,
-                        "runAsUser": 65534,
-                        "seccompProfile": {"type": "RuntimeDefault"},
-                    },
-                    "containers": [
-                        {
-                            "name": "workload",
-                            "image": image,
-                            "imagePullPolicy": "Never",
-                            "command": ["/bin/sleep", "600"],
-                            "securityContext": {
-                                "allowPrivilegeEscalation": False,
-                                "capabilities": {"drop": ["ALL"]},
-                            },
-                        }
-                    ],
-                },
-            },
-        },
-    }
 
     async def check() -> None:
         before = await owned_jobs_and_pods(kubernetes_config)
-        await kubectl(
-            kubernetes_config, "create", "--filename=-", stdin=json.dumps(orphan).encode()
-        )
+        backend = backend_for(kubernetes_config, workload="job")
+        path = tmp_path / "job-recovery.sqlite3"
+        journal = journal_for(path)
+        await journal.open()
         try:
-            async with asyncio.timeout(120):
-                while True:
-                    if (await owned_jobs_and_pods(kubernetes_config))[1] - before[1]:
-                        break
-                    await asyncio.sleep(1)
-            backend = backend_for(kubernetes_config, workload="job")
-            reports = await backend.reconcile(sandbox_id, fast_termination())
+            session = await prepare_journaled(backend, journal, sandbox_id, policy())
+            await create_journaled_boundary(session, journal, sandbox_id, execution_id)
+            await journal.close()
+            journal = journal_for(path)
+            await journal.open()
+            recovery = await journal.recovery(sandbox_id)
+            assert recovery is not None
+            reports = await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
             assert [report.state for report in reports] == ["terminated"]
             await wait_released(kubernetes_config, before)
         finally:
+            await journal.close()
             await kubectl(
                 kubernetes_config,
                 "delete",
@@ -705,6 +733,7 @@ def test_real_least_privilege_operator_runs_jobs(
     kubernetes_operator_config: KubernetesConfig,
 ) -> None:
     async def check() -> None:
+        before = await owned_jobs_and_pods(kubernetes_operator_config)
         backend = backend_for(kubernetes_operator_config, workload="job")
         async with (
             Sandbox(backend=backend) as sandbox,
@@ -712,10 +741,7 @@ def test_real_least_privilege_operator_runs_jobs(
         ):
             result = await instance.run(ExecutionRequest(("/bin/echo", "operator-job")))
             assert result.stdout == b"operator-job\n"
-            reconciled = await backend_for(kubernetes_operator_config, workload="job").reconcile(
-                instance.sandbox_id, fast_termination()
-            )
-            assert reconciled == ()
+        await wait_released(kubernetes_operator_config, before)
 
     asyncio.run(check())
 
@@ -781,26 +807,39 @@ def test_real_workspace_requires_configuration(kubernetes_config: KubernetesConf
     asyncio.run(check())
 
 
-def test_real_orphaned_workspace_claim_is_reconciled(kubernetes_config: KubernetesConfig) -> None:
+def test_real_orphaned_workspace_claim_is_reconciled(
+    kubernetes_config: KubernetesConfig, tmp_path: Path
+) -> None:
     async def check() -> None:
         backend = backend_for(kubernetes_config, workspace_bytes=64 * 2**20)
         sandbox_id = uuid.uuid4().hex
-        # A prepared but never-closed session stands in for a crashed owner.
-        await backend.prepare(policy(workspace=True), sandbox_id)
         claim = f"isolattice-{sandbox_id}-workspace"
-        stdout = await kubectl(
-            kubernetes_config,
-            "get",
-            "pvc",
-            f"--selector={kubernetes._OWNER_LABEL}={sandbox_id}",
-            "--output=jsonpath={.items[*].metadata.name}",
-        )
-        assert stdout.decode().split() == [claim]
-        assert await backend.reconcile(sandbox_id, fast_termination()) == ()
-        stdout = await kubectl(
-            kubernetes_config, "get", "pvc", claim, "--ignore-not-found", "--output=name"
-        )
-        assert stdout == b""
+        path = tmp_path / "pvc-recovery.sqlite3"
+        journal = journal_for(path)
+        await journal.open()
+        session: BackendSession | None = None
+        try:
+            session = await prepare_journaled(backend, journal, sandbox_id, policy(workspace=True))
+            await journal.close()
+            journal = journal_for(path)
+            await journal.open()
+            recovery = await journal.recovery(sandbox_id)
+            assert recovery is not None
+            pvc = [resource for resource in recovery.resources if resource.kind == "pvc"]
+            assert len(pvc) == 1
+            assert pvc[0].name == claim
+            assert pvc[0].identifier
+            assert (
+                await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery) == ()
+            )
+            stdout = await kubectl(
+                kubernetes_config, "get", "pvc", claim, "--ignore-not-found", "--output=name"
+            )
+            assert stdout == b""
+        finally:
+            await journal.close()
+            if session is not None:
+                await session.close()
 
     asyncio.run(check())
 
@@ -809,9 +848,10 @@ def test_real_least_privilege_operator_uses_a_workspace(
     kubernetes_operator_config: KubernetesConfig,
 ) -> None:
     async def check() -> None:
+        before = await owned(kubernetes_operator_config, "persistentvolumeclaims")
         backend = backend_for(kubernetes_operator_config, workspace_bytes=64 * 2**20)
-        sandbox_id = await run_workspace_twice(backend, kubernetes_operator_config)
-        assert await backend.reconcile(sandbox_id, fast_termination()) == ()
+        await run_workspace_twice(backend, kubernetes_operator_config)
+        assert await owned(kubernetes_operator_config, "persistentvolumeclaims") == before
 
     asyncio.run(check())
 
@@ -857,7 +897,6 @@ EXAMPLE_CASES = [
             "Pod created by the Job controller: True",
             "Owned Job released: True",
             "Owned Jobs and Pods remaining: 0",
-            "Orphans reconciled after a clean run: 0",
         ),
     ),
     (
@@ -870,7 +909,6 @@ EXAMPLE_CASES = [
             "uid=65534",
             "Second Pod read the first Pod's file: True",
             "Owned claim released on close: True",
-            "Orphaned claim reconciled: True",
         ),
     ),
 ]

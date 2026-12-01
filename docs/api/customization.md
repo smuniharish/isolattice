@@ -79,10 +79,14 @@ graceful_timeout = 1
   satisfying candidate it raises `SandboxCapabilityError` listing every reason. A
   resolver must return one of the offered backends. It never weakens the policy.
 - **Contract versions.** Every extension point derives from `ExtensionPoint` and
-  carries `contract_version` (currently `CONTRACT_VERSION = 2`). Version 2 requires
-  retry-safe backend session and resource-claim cleanup. An implementation may pin
+  carries `contract_version` (default `CONTRACT_VERSION = 2`). Version 2 requires
+  retry-safe backend session and resource-claim cleanup. `Backend` and
+  `BackendSession` publish version 3, which adds durable recovery: a recoverable
+  backend journals original resource and boundary identities through
+  `prepare_recoverable()` and reconciles restarted sessions only from that
+  evidence with `reconcile_recoverable()`. An implementation may pin
   the version it was written for; a mismatch raises `TypeError` when the class is
-  defined. Use a literal such as `contract_version = 2`: assigning the imported
+  defined. Use a literal such as `contract_version = 3`: assigning the imported
   `CONTRACT_VERSION` follows future upgrades rather than pinning the written-for
   version. Unpinned implementations inherit the current version and must be audited
   for compatibility before use; a matching pin is not itself proof of conformance.

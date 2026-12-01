@@ -7,10 +7,10 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from .._async import discard_remaining, raise_combined, raise_with_cleanup, settle
-from ..errors import SandboxBackendError
+from ..errors import SandboxBackendError, TerminationVerificationError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -35,6 +35,20 @@ class CommandError(SandboxBackendError):
     def __init__(self, message: str, *, possibly_accepted: bool) -> None:
         super().__init__(message)
         self.possibly_accepted = possibly_accepted
+
+
+def raise_unknown_allocation(product: str, resource: str, error: BaseException) -> NoReturn:
+    """Preserve an uncertain allocation when the original identity was not returned."""
+    if isinstance(error, CommandError) and not error.possibly_accepted:
+        raise error
+    unknown = TerminationVerificationError(
+        f"{product} {resource} allocation may have been accepted without its original identity"
+    )
+    if isinstance(error, Exception):
+        raise unknown from error
+    raise BaseExceptionGroup(
+        f"{product} {resource} allocation was interrupted and remains uncertain", [error, unknown]
+    ) from None
 
 
 async def _read_limited(reader: asyncio.StreamReader, product: str) -> bytes:

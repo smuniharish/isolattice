@@ -29,7 +29,7 @@
 | Resource exhaustion | Memory, CPU and process limits, instance budgets, scratch caps, bounded output and queues, deadlines | Limits vary by backend; host-wide contention remains |
 | Malicious archives | Size and member limits, path and type validation, `tarfile.data_filter`, manifest and SHA-256 verification, optional caller-trusted Ed25519 signatures, no overwrite | Signatures authenticate manifest contents, not authorization or confidentiality; a trusted signer can sign malicious artifacts |
 | Secret leakage | Environment starts empty; events and reports never contain argv, environment values, stdin or output; S3 credentials hidden from `repr` | Workloads can print what they are given |
-| Cleanup lost on cancellation or crash | Owned cleanup tasks, hard `cleanup_deadline`, late cleanup tracking, labelled resources for operator reconciliation | A killed host process cannot clean up; labels allow manual cleanup |
+| Cleanup lost on cancellation or crash | Owned cleanup tasks, bounded cleanup waits, late cleanup tracking, labelled resources for operator reconciliation | A blocked worker can outlive a deadline; a killed host process cannot clean up, and labels alone do not prove immutable identity |
 
 ## Out of scope
 

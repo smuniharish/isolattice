@@ -37,7 +37,15 @@ from .._async import (
     settle,
     wait_until,
 )
-from ..backend import Backend, BackendSession, Boundary, _preparation_session
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    RecoveryContext,
+    RecoveryResource,
+    _preparation_session,
+    _recovery_backend,
+)
 from ..contracts import ExtensionPoint
 from ..errors import (
     SandboxArtifactError,
@@ -867,12 +875,32 @@ class RemoteServer:
     async def _prepare(
         self, owner: str, key: str, sandbox_id: str, policy: SandboxPolicy
     ) -> _wire.JSON:
+        backend_session: BackendSession | None = None
         try:
             if self._admission is not None:
                 await self._admission.admit(owner, policy)
-            backend_session = await self._backend.prepare(policy, sandbox_id)
+            allocation_token = secrets.token_hex(32)
+            await self._journal.begin_recovery(
+                sandbox_id, _recovery_backend(self._backend), allocation_token
+            )
+
+            async def record(resource: RecoveryResource) -> None:
+                await self._journal.record_resource(sandbox_id, resource)
+
+            backend_session = await self._backend.prepare_recoverable(
+                policy, sandbox_id, RecoveryContext(allocation_token, record)
+            )
+            await self._journal.recovery_ready(sandbox_id)
         except asyncio.CancelledError as error:
             # Possibly allocated resources stay journaled and are reconciled later.
+            if backend_session is not None:
+                self._sessions[sandbox_id] = _Session(
+                    sandbox_id,
+                    owner,
+                    policy,
+                    backend_session,
+                    asyncio.get_running_loop().time(),
+                )
             interrupted = {"type": "backend", "message": "session preparation was interrupted"}
             reason = "session preparation was interrupted"
             self._unreconciled[sandbox_id] = reason
@@ -887,7 +915,7 @@ class RemoteServer:
                 )
             raise
         except BaseException as error:
-            retained = _preparation_session(error)
+            retained = _preparation_session(error) or backend_session
             if retained is not None:
                 self._sessions[sandbox_id] = _Session(
                     sandbox_id,
@@ -898,8 +926,10 @@ class RemoteServer:
                 )
             status, body = _failure_body(error)
             body["status"] = status
-            uncertain = contains_uncertain_termination(error) or isinstance(
-                error, BaseExceptionGroup
+            uncertain = (
+                retained is not None
+                or contains_uncertain_termination(error)
+                or isinstance(error, BaseExceptionGroup)
             )
             reason = "preparation cleanup could not be verified"
             if uncertain:
@@ -1023,13 +1053,34 @@ class RemoteServer:
             raise _ApiError("capacity", 503, "the session is at max_concurrent_executions")
 
     async def _create(self, session: _Session, execution: _Execution) -> Boundary:
+        await self._journal.begin_boundary(session.sandbox_id, execution.execution_id)
+
         def register(boundary: Boundary) -> None:
             if execution.boundary is not None and execution.boundary is not boundary:
                 raise SandboxBackendError("backend attempted to replace an owned boundary")
             execution.boundary = boundary
 
-        return await session.backend.create_boundary(
+        boundary = await session.backend.create_boundary(
             execution.request, session.sandbox_id, execution.execution_id, register
+        )
+        await self._record_boundary(session, execution, boundary)
+        return boundary
+
+    async def _record_boundary(
+        self, session: _Session, execution: _Execution, boundary: Boundary
+    ) -> None:
+        if (
+            execution.boundary is not boundary
+            or boundary.sandbox_id != session.sandbox_id
+            or boundary.execution_id != execution.execution_id
+        ):
+            raise SandboxBackendError("backend returned an unregistered or foreign boundary")
+        await self._journal.record_boundary(
+            session.sandbox_id,
+            execution.execution_id,
+            session.backend.recovery_boundary_kind(),
+            boundary.name,
+            boundary.boundary_id,
         )
 
     async def _environment(self, request: web.Request) -> web.Response:
@@ -1269,18 +1320,23 @@ class RemoteServer:
     async def _restore(
         self, session: _Session, execution: _Execution, archive: Path, keep_connections: bool
     ) -> Boundary:
+        await self._journal.begin_boundary(session.sandbox_id, execution.execution_id)
+
         def register(boundary: Boundary) -> None:
             if execution.boundary is not None and execution.boundary is not boundary:
                 raise SandboxBackendError("backend attempted to replace an owned boundary")
             execution.boundary = boundary
 
         if keep_connections:
-            return await session.backend.restore_boundary(
+            boundary = await session.backend.restore_boundary(
                 archive, session.sandbox_id, execution.execution_id, register, keep_connections=True
             )
-        return await session.backend.restore_boundary(
-            archive, session.sandbox_id, execution.execution_id, register
-        )
+        else:
+            boundary = await session.backend.restore_boundary(
+                archive, session.sandbox_id, execution.execution_id, register
+            )
+        await self._record_boundary(session, execution, boundary)
+        return boundary
 
     async def _start_execution(self, request: web.Request) -> web.Response:
         session = self._active(request)
@@ -1714,7 +1770,14 @@ class RemoteServer:
     async def _reconcile_record(self, record: SessionRecord) -> None:
         if record.state != "released":
             try:
-                reports = await self._backend.reconcile(record.sandbox_id, self._termination)
+                evidence = await self._journal.recovery(record.sandbox_id)
+                if evidence is not None and evidence.backend != _recovery_backend(self._backend):
+                    raise TerminationVerificationError(
+                        "remote recovery evidence belongs to a different backend"
+                    )
+                reports = await self._backend.reconcile_recoverable(
+                    record.sandbox_id, self._termination, evidence
+                )
                 for report in reports:
                     _require_terminated(report, report.boundary_id)
             except Exception as error:

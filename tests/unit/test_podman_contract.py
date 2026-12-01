@@ -25,7 +25,7 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, RecoveryBoundary, RecoveryResource, RecoveryState
 from isolattice.backends import _cli, podman
 from isolattice.termination import BoundaryState, Observation
 
@@ -111,15 +111,17 @@ def test_pod_cleanup_never_removes_a_replacement_by_reused_name(
     async def check() -> None:
         session = podman._PodmanSession(engine(), sandbox_id=sandbox_id)
         session._pod_name = name
+        session._pod_ids[name] = original
         monkeypatch.setattr(session, "_owned", owned)
         monkeypatch.setattr(podman, "_invoke", invoke)
         with pytest.raises(SandboxBackendError, match="original pod"):
             await session.close()
         assert current == replacement
         assert not session._closed
-        await session.close()
+        with pytest.raises(TerminationVerificationError, match="pod identity changed"):
+            await session.close()
         assert current == replacement
-        assert session._closed
+        assert not session._closed
         assert removals == [original]
 
     asyncio.run(check())
@@ -141,11 +143,33 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
     async def invoke(
         _: podman._Engine, operation: str, *args: str, **kwargs: object
     ) -> _cli.CommandResult:
-        assert operation == "owned container listing"
-        return _cli.CommandResult(identifier.encode(), b"", 0)
-
-    async def rebuild(_: podman._Engine, container_id: str, owner: str) -> Boundary:
-        return Boundary(container_id, "owned", owner, execution_id, start_requested=True)
+        if operation in ("pod existence check", "volume existence check"):
+            return _cli.CommandResult(b"", b"", 1)
+        if operation in (
+            "owned image listing",
+            "owned pod recovery listing",
+            "owned volume recovery listing",
+        ):
+            return _cli.CommandResult(b"", b"", 0)
+        if operation == "owned container recovery listing":
+            return _cli.CommandResult(identifier.encode(), b"", 0)
+        assert operation == "container inspection"
+        return _cli.CommandResult(
+            json.dumps(
+                {
+                    "Id": identifier,
+                    "Name": f"isolattice-{sandbox_id}-{execution_id}",
+                    "Config": {
+                        "Labels": {
+                            podman._OWNER_LABEL: sandbox_id,
+                            podman._EXECUTION_LABEL: execution_id,
+                        }
+                    },
+                }
+            ).encode(),
+            b"",
+            0,
+        )
 
     async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
         nonlocal attempts
@@ -166,18 +190,169 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
 
     monkeypatch.setattr(PodmanBackend, "_probe", probe)
     monkeypatch.setattr(podman, "_invoke", invoke)
-    monkeypatch.setattr(PodmanBackend, "_reconciled_boundary", staticmethod(rebuild))
     monkeypatch.setattr(podman._PodmanSession, "terminate", terminate)
     monkeypatch.setattr(podman._PodmanSession, "close", close)
     target = PodmanBackend(connection="test", image="image")
+    evidence = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (RecoveryResource("podman-connection", target._connection_fingerprint()),),
+        (
+            RecoveryBoundary(
+                execution_id, "container", f"isolattice-{sandbox_id}-{execution_id}", identifier
+            ),
+        ),
+    )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile(sandbox_id, SandboxPolicy().termination))
+        asyncio.run(target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence))
     assert closes == 0
-    reports = asyncio.run(target.reconcile(sandbox_id, SandboxPolicy().termination))
+    reports = asyncio.run(
+        target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+    )
     assert len(reports) == 1
     assert reports[0].resources_released
     assert attempts == 2
     assert closes == 1
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "none",
+        "missing",
+        "pending",
+        "replacement",
+        "wrong-owner",
+        "missing-owner",
+        "gone",
+        "volume",
+        "renamed-volume",
+        "wrong-volume-type",
+        "pod-replaced",
+        "unrecorded-pod",
+        "image-intent",
+        "inspection-failure",
+    ],
+)
+def test_durable_podman_recovery_rejects_ambiguous_identity(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    sandbox_id, execution_id = "b" * 32, "c" * 32
+    identifier, replacement, pod_id = "a" * 64, "d" * 64, "e" * 64
+    name = f"isolattice-{sandbox_id}-{execution_id}"
+    pod_name = f"isolattice-{sandbox_id}"
+    volume = f"isolattice-{sandbox_id}-workspace"
+    target = PodmanBackend(connection="test", image="image")
+    resources = [RecoveryResource("podman-connection", target._connection_fingerprint())]
+    if problem == "pod-replaced":
+        resources.append(RecoveryResource("pod", pod_name, pod_id))
+    if problem == "image-intent":
+        resources.append(RecoveryResource("image-intent", "snapshot"))
+    evidence: RecoveryState | None = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        tuple(resources),
+        (
+            RecoveryBoundary(execution_id)
+            if problem == "pending"
+            else RecoveryBoundary(execution_id, "container", name, identifier),
+        ),
+    )
+    if problem == "missing":
+        evidence = None
+    terminated: list[str] = []
+    operations: list[str] = []
+
+    async def probe(self: PodmanBackend) -> podman._Engine:
+        return engine()
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        operations.append(operation)
+        if operation == "pod existence check":
+            exists = problem == "pod-replaced" and args[-1] == pod_name
+            return _cli.CommandResult(b"", b"", 0 if exists else 1)
+        if operation == "pod inspection":
+            return _cli.CommandResult(
+                json.dumps(
+                    {
+                        "Name": pod_name,
+                        "Id": replacement,
+                        "Labels": {podman._OWNER_LABEL: sandbox_id},
+                    }
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "volume existence check":
+            return _cli.CommandResult(
+                b"", b"", 0 if problem in ("volume", "wrong-volume-type") else 1
+            )
+        if operation == "volume inspection":
+            return _cli.CommandResult(
+                json.dumps(
+                    {
+                        "Name": volume,
+                        "Driver": "different" if problem == "wrong-volume-type" else "local",
+                        "Labels": {podman._OWNER_LABEL: sandbox_id},
+                    }
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "owned pod recovery listing":
+            found = replacement.encode() if problem == "unrecorded-pod" else b""
+            return _cli.CommandResult(found, b"", 0)
+        if operation == "owned volume recovery listing":
+            found = b"renamed-volume" if problem == "renamed-volume" else b""
+            return _cli.CommandResult(found, b"", 0)
+        if operation == "owned image listing":
+            return _cli.CommandResult(b"", b"", 0)
+        if operation == "owned container recovery listing":
+            found = (
+                b""
+                if problem == "gone"
+                else (replacement.encode() if problem == "replacement" else identifier.encode())
+            )
+            return _cli.CommandResult(found, b"", 0)
+        assert operation == "container inspection"
+        if problem == "inspection-failure":
+            raise SandboxBackendError("injected inspection failure")
+        labels = {
+            podman._OWNER_LABEL: "other" if problem == "wrong-owner" else sandbox_id,
+            podman._EXECUTION_LABEL: execution_id,
+        }
+        if problem == "missing-owner":
+            del labels[podman._OWNER_LABEL]
+        return _cli.CommandResult(
+            json.dumps({"Id": identifier, "Name": name, "Config": {"Labels": labels}}).encode(),
+            b"",
+            0,
+        )
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        terminated.append(boundary.boundary_id)
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    monkeypatch.setattr(PodmanBackend, "_probe", probe)
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    monkeypatch.setattr(podman._PodmanSession, "terminate", terminate)
+    if problem == "none":
+        reports = asyncio.run(
+            target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+        )
+        assert len(reports) == 1
+        assert terminated == [identifier]
+    else:
+        with pytest.raises((SandboxBackendError, TerminationVerificationError)):
+            asyncio.run(
+                target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+            )
+        assert terminated == []
+        assert not any("removal" in operation for operation in operations)
 
 
 def configuration() -> dict[str, object]:
@@ -309,23 +484,20 @@ def test_foreign_container_is_never_signalled_or_removed(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("reconciliation_fails", [False, True])
-def test_uncertain_creation_reports_the_unique_name(
-    reconciliation_fails: bool, monkeypatch: pytest.MonkeyPatch
+def test_uncertain_creation_does_not_adopt_a_same_named_container(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def check() -> None:
         session = podman._PodmanSession(engine())
+        operations: list[str] = []
 
-        async def invoke(*args: object, **kwargs: object) -> _cli.CommandResult:
+        async def invoke(
+            _: object, operation: str, *args: object, **kwargs: object
+        ) -> _cli.CommandResult:
+            operations.append(operation)
             raise _cli.CommandError("injected transport failure", possibly_accepted=True)
 
-        async def reconcile(name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-            if reconciliation_fails:
-                raise SandboxBackendError("engine unavailable")
-            return None
-
         monkeypatch.setattr(podman, "_invoke", invoke)
-        monkeypatch.setattr(session, "_reconcile", reconcile)
         registered: list[Boundary] = []
         with pytest.raises(
             TerminationVerificationError, match="isolattice-sandbox-execution"
@@ -337,12 +509,73 @@ def test_uncertain_creation_reports_the_unique_name(
                 registered.append,
             )
         assert registered == []
+        assert operations == ["container creation"]
         errors = exception_tree(raised.value)
         assert any("injected transport failure" in str(error) for error in errors)
-        if reconciliation_fails:
-            assert any("engine unavailable" in str(error) for error in errors)
 
     asyncio.run(check())
+
+
+def test_uncertain_checkpoint_probe_is_not_deleted_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    operations: list[str] = []
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        operations.append(operation)
+        raise _cli.CommandError("injected late create", possibly_accepted=True)
+
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    with pytest.raises(TerminationVerificationError, match="original identity"):
+        asyncio.run(podman._probe_checkpoint(engine(), "b" * 32))
+    assert operations == ["checkpoint probe creation"]
+
+
+def test_checkpoint_probe_cleanup_uses_its_original_container_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identifier = "a" * 64
+    sandbox_id = "b" * 32
+    operations: list[tuple[str, tuple[str, ...]]] = []
+    exists = True
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        nonlocal exists
+        operations.append((operation, args))
+        if operation == "checkpoint probe creation":
+            return _cli.CommandResult(identifier.encode(), b"", 0)
+        if operation == "checkpoint probe start":
+            raise SandboxBackendError("injected probe failure")
+        if operation == "checkpoint probe existence":
+            return _cli.CommandResult(b"", b"", 0 if exists else 1)
+        if operation == "checkpoint probe inspection":
+            return _cli.CommandResult(
+                json.dumps(
+                    {
+                        "Id": identifier,
+                        "Name": f"isolattice-{sandbox_id}-criu-probe",
+                        "Config": {
+                            "Labels": {
+                                podman._OWNER_LABEL: sandbox_id,
+                                podman._EXECUTION_LABEL: "criu-probe",
+                            }
+                        },
+                    }
+                ).encode(),
+                b"",
+                0,
+            )
+        assert operation == "checkpoint probe removal"
+        assert args[-1] == identifier
+        exists = False
+        return _cli.CommandResult(b"", b"", 0)
+
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    with pytest.raises(SandboxBackendError, match="injected probe failure"):
+        asyncio.run(podman._probe_checkpoint(engine(), sandbox_id))
+    assert not exists
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
@@ -413,29 +646,19 @@ def test_control_output_overflow_closes_client_pipes(
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
-@pytest.mark.parametrize("reconciliation", ["found", "missing", "fails"])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_oversized_control_output_reconciles_creation(
-    stream: str, reconciliation: str, cleanup_fails: bool, monkeypatch: pytest.MonkeyPatch
+def test_oversized_creation_output_preserves_unknown_ownership(
+    stream: str, cleanup_fails: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
         session = podman._PodmanSession(engine())
         executable = (
             str(Path(sys.base_prefix) / "python.exe") if os.name == "nt" else sys.executable
         )
-        reconciled: list[str] = []
         original_reap = _cli.reap_client
 
         def command(_: podman._Engine, *args: str) -> tuple[str, ...]:
             return (executable, "-c", f"import sys; sys.{stream}.buffer.write(b'x' * 17)")
-
-        async def reconcile(name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-            reconciled.append(name)
-            if reconciliation == "fails":
-                raise SandboxBackendError("injected reconciliation failure")
-            if reconciliation == "missing":
-                return None
-            return Boundary("a" * 64, name, sandbox_id, execution_id)
 
         async def reap(process: asyncio.subprocess.Process, product: str) -> None:
             await original_reap(process, product)
@@ -445,7 +668,6 @@ def test_oversized_control_output_reconciles_creation(
         monkeypatch.setattr(_cli, "MAX_CONTROL_OUTPUT", 16)
         monkeypatch.setattr(podman._Engine, "command", command)
         monkeypatch.setattr(_cli, "reap_client", reap)
-        monkeypatch.setattr(session, "_reconcile", reconcile)
         registered: list[Boundary] = []
         with pytest.raises((SandboxError, BaseExceptionGroup)) as raised:
             await session.create_boundary(
@@ -457,41 +679,28 @@ def test_oversized_control_output_reconciles_creation(
 
         errors = exception_tree(raised.value)
         assert any("control output exceeded" in str(error) for error in errors)
-        assert reconciled == ["isolattice-sandbox-execution"]
         if cleanup_fails:
             assert any("injected client cleanup failure" in str(error) for error in errors)
-        if reconciliation == "found":
-            assert [item.boundary_id for item in registered] == ["a" * 64]
-        else:
-            assert registered == []
-            assert any(
-                isinstance(error, TerminationVerificationError)
-                and "isolattice-sandbox-execution" in str(error)
-                for error in errors
-            )
-        if reconciliation == "fails":
-            assert any("injected reconciliation failure" in str(error) for error in errors)
+        assert registered == []
+        assert any(
+            isinstance(error, TerminationVerificationError)
+            and "isolattice-sandbox-execution" in str(error)
+            for error in errors
+        )
 
     asyncio.run(check())
 
 
-def test_creation_spawn_failure_does_not_attempt_reconciliation(
+def test_creation_spawn_failure_is_not_reported_as_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def check() -> None:
         session = podman._PodmanSession(engine())
-        reconciled = False
 
         async def invoke(*args: object, **kwargs: object) -> _cli.CommandResult:
             raise _cli.CommandError("injected spawn failure", possibly_accepted=False)
 
-        async def reconcile(name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-            nonlocal reconciled
-            reconciled = True
-            return None
-
         monkeypatch.setattr(podman, "_invoke", invoke)
-        monkeypatch.setattr(session, "_reconcile", reconcile)
         with pytest.raises(_cli.CommandError, match="injected spawn failure"):
             await session.create_boundary(
                 ExecutionRequest(argv=("/bin/echo", "hello")),
@@ -499,15 +708,13 @@ def test_creation_spawn_failure_does_not_attempt_reconciliation(
                 "execution",
                 lambda _: None,
             )
-        assert not reconciled
 
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("reconciliation", ["found", "missing", "fails"])
 @pytest.mark.parametrize("grouped", [False, True])
 def test_interrupted_creation_preserves_cancellation_and_ownership_uncertainty(
-    reconciliation: str, grouped: bool, monkeypatch: pytest.MonkeyPatch
+    grouped: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
         session = podman._PodmanSession(engine())
@@ -521,15 +728,7 @@ def test_interrupted_creation_preserves_cancellation_and_ownership_uncertainty(
                 )
             raise cancelled
 
-        async def reconcile(name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-            if reconciliation == "fails":
-                raise SandboxBackendError("injected reconciliation failure")
-            if reconciliation == "missing":
-                return None
-            return Boundary("a" * 64, name, sandbox_id, execution_id)
-
         monkeypatch.setattr(podman, "_invoke", invoke)
-        monkeypatch.setattr(session, "_reconcile", reconcile)
         registered: list[Boundary] = []
         with pytest.raises((asyncio.CancelledError, BaseExceptionGroup)) as raised:
             await session.create_boundary(
@@ -542,47 +741,7 @@ def test_interrupted_creation_preserves_cancellation_and_ownership_uncertainty(
         assert any(isinstance(error, asyncio.CancelledError) for error in errors)
         if grouped:
             assert any("injected client cleanup failure" in str(error) for error in errors)
-        if reconciliation == "found":
-            assert [item.boundary_id for item in registered] == ["a" * 64]
-        else:
-            assert registered == []
-            assert any(
-                isinstance(error, TerminationVerificationError)
-                and "isolattice-sandbox-execution" in str(error)
-                for error in errors
-            )
-        if reconciliation == "fails":
-            assert any("injected reconciliation failure" in str(error) for error in errors)
-
-    asyncio.run(check())
-
-
-def test_interrupted_reconciliation_preserves_the_creation_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def check() -> None:
-        session = podman._PodmanSession(engine())
-
-        async def invoke(*args: object, **kwargs: object) -> _cli.CommandResult:
-            raise SandboxBackendError("injected post-acceptance failure")
-
-        async def reconcile(name: str, sandbox_id: str, execution_id: str) -> Boundary | None:
-            raise asyncio.CancelledError("injected reconciliation cancellation")
-
-        monkeypatch.setattr(podman, "_invoke", invoke)
-        monkeypatch.setattr(session, "_reconcile", reconcile)
-        registered: list[Boundary] = []
-        with pytest.raises(BaseExceptionGroup) as raised:
-            await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo", "hello")),
-                "sandbox",
-                "execution",
-                registered.append,
-            )
-        errors = exception_tree(raised.value)
         assert registered == []
-        assert any("injected post-acceptance failure" in str(error) for error in errors)
-        assert any(isinstance(error, asyncio.CancelledError) for error in errors)
         assert any(
             isinstance(error, TerminationVerificationError)
             and "isolattice-sandbox-execution" in str(error)

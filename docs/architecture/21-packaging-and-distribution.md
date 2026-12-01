@@ -90,8 +90,9 @@ A version number never implies protection beyond each backend's threat model.
 See the [installation guide](../getting-started/installation.md) and the
 [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
 
-Source metadata uses `Development Status :: 4 - Beta`. Hostile multi-tenant use
-is not certified, and independent third-party security review is outstanding.
+Source metadata uses `Development Status :: 5 - Production/Stable`. That
+classifier is not a hostile multi-tenant certification: such use is not
+certified, and independent third-party security review is outstanding.
 See the [architecture review](../development/architecture-review.md) for planned
 enhancements and technical constraints.
 

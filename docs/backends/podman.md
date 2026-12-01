@@ -258,6 +258,13 @@ memory is not reported.
 - Each execution is a separate container; only the optional workspace persists.
 - The engine, image, host kernel and connection are trusted. The API socket grants code
   execution authority; never pass it into workloads.
+- Use a dedicated connection or restrict its engine API to the Isolattice operator.
+  Recovery after a crash discovers resources using names and mutable labels; original
+  container and pod IDs are not persisted by the remote journal. Volumes are removed
+  by name after inspection, without an immutable volume identity or an atomic
+  identity-conditioned deletion. Same-labelled replacements may be mistaken for
+  originals. Prevent other principals from creating, replacing, relabelling or
+  deleting Isolattice resources and resolve ambiguity before restarting recovery.
 - Environment values and command arguments are visible to the engine owner. This is not
   a secret-delivery mechanism.
 - No network allowlists or secrets. Bind-mount sources are resolved once on the

@@ -135,6 +135,14 @@ Snapshots are cold filesystem state, never process memory. A root snapshot exclu
 - Only containers carrying both `io.isolattice.sandbox` and `io.isolattice.execution`
   labels, and volumes and images carrying the `io.isolattice.sandbox` label, are
   removed.
+- Use a dedicated engine or restrict its API to the Isolattice operator. During
+  restart recovery the original container IDs and volume identities are not
+  persisted. Docker volumes are inspected and removed by name; labels are mutable
+  and inspection and deletion are not atomic. A same-labelled replacement can be
+  mistaken for the original. Do not let another principal create, relabel, replace
+  or delete Isolattice resources, and resolve ambiguous resources manually before
+  restarting recovery. A present volume with missing or wrong owner labels fails
+  cleanup rather than being treated as absent.
 
 ## Live testing
 

@@ -6,6 +6,7 @@ import dataclasses
 import json
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,7 +28,13 @@ from isolattice import (
     TerminationVerificationError,
     TransportProtocol,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import (
+    Boundary,
+    RecoveryBoundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+)
 from isolattice.backends import _bootstrap, kubernetes
 from isolattice.backends import _kubernetes_network as network
 from isolattice.backends._cli import CommandError
@@ -243,14 +250,14 @@ def test_foreign_network_policy_is_rejected_before_waiting_for_denial(
                 selector={kubernetes._EXECUTION_LABEL: EXECUTION},
                 owner_uid=POD_UID,
             )
-            _set(("metadata", "uid"), "owned-policy")(policy)
+            _set(("metadata", "uid"), "6f0e0d0c-0b0a-4908-8706-050403020100")(policy)
             return json.dumps(policy).encode(), b"", 0
         assert operation == "NetworkPolicy listing"
         return (
             json.dumps(
                 {
                     "items": [
-                        {"metadata": {"uid": "owned-policy"}},
+                        {"metadata": {"uid": "6f0e0d0c-0b0a-4908-8706-050403020100"}},
                         {
                             "metadata": {"uid": "foreign", "name": "allow"},
                             "spec": {"podSelector": {}},
@@ -300,7 +307,7 @@ def test_failed_network_probe_never_releases_workload(
     ) -> tuple[bytes, bytes, int]:
         assert stdin is not None
         policy = json.loads(stdin)
-        policy["metadata"]["uid"] = "policy-uid"
+        policy["metadata"]["uid"] = "6f0e0d0c-0b0a-4908-8706-050403020100"
         return json.dumps(policy).encode(), b"", 0
 
     async def reject(
@@ -348,14 +355,57 @@ def test_network_policy_ownership_mutation_fails_before_workload_release(
         assert operation == "NetworkPolicy creation"
         assert stdin is not None
         policy = json.loads(stdin)
-        policy["metadata"]["uid"] = "policy-uid"
+        policy["metadata"]["uid"] = "6f0e0d0c-0b0a-4908-8706-050403020100"
         policy["metadata"][field] = value
         return json.dumps(policy).encode(), b"", 0
 
     monkeypatch.setattr(kubernetes._KubernetesSession, "_probe_state", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    with pytest.raises(SandboxCapabilityError, match="bind"):
+    expected_error = TerminationVerificationError if field == "uid" else SandboxCapabilityError
+    with pytest.raises(expected_error):
         asyncio.run(current._enforce_network(BOUNDARY, plan))
+
+
+def test_uncertain_network_policy_creation_retains_intent_and_refuses_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[RecoveryResource] = []
+    operations: list[str] = []
+
+    async def record(resource: RecoveryResource) -> None:
+        recorded.append(resource)
+
+    async def probe(
+        self: kubernetes._KubernetesSession, boundary: Boundary
+    ) -> tuple[int | None, str]:
+        return None, network.REACHABLE
+
+    async def invoke(
+        _: kubernetes._Cluster, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        operations.append(operation)
+        raise CommandError("injected late create", possibly_accepted=True)
+
+    monkeypatch.setattr(kubernetes._KubernetesSession, "_probe_state", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    plan = network_plan()
+    current = kubernetes._KubernetesSession(
+        cluster(),
+        kubernetes._Limits(),
+        3,
+        plan,
+        RecoveryContext("ab" * 32, record),
+    )
+
+    async def check() -> None:
+        with pytest.raises(TerminationVerificationError, match="original identity"):
+            await current._enforce_network(BOUNDARY, plan)
+        assert recorded == [RecoveryResource("networkpolicy-intent", NAME, owner_id=POD_UID)]
+        with pytest.raises(TerminationVerificationError, match="remains uncertain"):
+            await current._release_network(BOUNDARY)
+        assert operations == ["NetworkPolicy creation"]
+
+    asyncio.run(check())
 
 
 def test_network_probe_manifest_is_validated_with_the_pod() -> None:
@@ -386,14 +436,10 @@ def test_missing_or_changed_network_init_container_fails_closed(value: object) -
         current._validate(BOUNDARY, pod, REQUEST)
 
 
-@pytest.mark.parametrize("known", [True, False])
-def test_network_policy_release_uses_uid_and_reconciles_uncertain_creation(
-    known: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_network_policy_release_uses_original_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     current = session()
     current._network_requested.add(POD_UID)
-    if known:
-        current._network_uids[POD_UID] = "policy-uid"
+    current._network_uids[POD_UID] = "policy-uid"
     existing = True
     calls: list[str] = []
 
@@ -453,13 +499,9 @@ def test_network_policy_cleanup_never_deletes_a_foreign_policy(
         return json.dumps({"metadata": {"uid": "replacement", "labels": {}}}).encode(), b"", 0
 
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    if known:
+    with pytest.raises(SandboxBackendError, match="original UID"):
         asyncio.run(current._release_network(BOUNDARY))
-        assert not current._network_requested
-    else:
-        with pytest.raises(SandboxBackendError, match="ownership"):
-            asyncio.run(current._release_network(BOUNDARY))
-        assert POD_UID in current._network_requested
+    assert POD_UID in current._network_requested
 
 
 @pytest.mark.parametrize(
@@ -848,7 +890,6 @@ def observe(stdout: bytes, monkeypatch: pytest.MonkeyPatch) -> Observation:
     ("stdout", "state", "code"),
     [
         (b"", BoundaryState.ABSENT, None),
-        (pod_with([], uid="ffffffff-0b0a-4908-8706-050403020100"), BoundaryState.ABSENT, None),
         (pod_with(None), BoundaryState.CREATED, None),
         (pod_with([{"name": "workload", "state": {"waiting": {}}}]), BoundaryState.CREATED, None),
         (pod_with([{"name": "workload", "state": {"running": {}}}]), BoundaryState.RUNNING, None),
@@ -940,8 +981,9 @@ def owned_listing(*pods: tuple[str, str, str]) -> bytes:
     ).encode()
 
 
-def test_reconcile_terminates_only_provably_owned_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recovery_refuses_all_pods_if_one_is_unrecorded(monkeypatch: pytest.MonkeyPatch) -> None:
     other = "d" * 32
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
     listing = owned_listing(
         (POD_UID, NAME, EXECUTION),
         ("1f0e0d0c-0b0a-4908-8706-050403020100", "renamed", other),
@@ -950,12 +992,12 @@ def test_reconcile_terminates_only_provably_owned_pods(monkeypatch: pytest.Monke
     terminated: list[Boundary] = []
 
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
 
     async def invoke(
         _: object, operation: str, *args: str, **kwargs: object
     ) -> tuple[bytes, bytes, int]:
-        assert operation == "owned Pod listing"
+        assert operation == "owned Pod recovery listing"
         selectors.extend(arg for arg in args if arg.startswith("--selector="))
         return listing, b"", 0
 
@@ -966,31 +1008,33 @@ def test_reconcile_terminates_only_provably_owned_pods(monkeypatch: pytest.Monke
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
-    with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
-        asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    target = backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (RecoveryResource("namespace", "isolattice-test", namespace_uid),),
+        (RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),),
+    )
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
     assert selectors == [f"--selector={kubernetes._OWNER_LABEL}={SANDBOX}"]
-    assert terminated == [Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)]
+    assert terminated == []
 
 
-def test_reconcile_returns_every_report_and_rejects_bad_ids(
+def test_reconcile_without_durable_evidence_never_contacts_the_cluster(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
-
-    async def invoke(*args: object, **kwargs: object) -> tuple[bytes, bytes, int]:
-        return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
-
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
-        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+        raise AssertionError("unverified reconciliation must not contact the cluster")
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
-    monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
-    reports = asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
-    assert reports == (TerminationReport(POD_UID, 1, 2, "terminated", True),)
+    with pytest.raises(SandboxCapabilityError, match="cannot reconcile"):
+        asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
     with pytest.raises(ValueError, match="sandbox_id"):
-        asyncio.run(backend().reconcile("not-a-sandbox", SandboxPolicy().termination))
+        asyncio.run(
+            backend().reconcile_recoverable("not-a-sandbox", SandboxPolicy().termination, None)
+        )
 
 
 JOB_POD_UID = "2f0e0d0c-0b0a-4908-8706-050403020100"
@@ -1298,7 +1342,7 @@ async def _no_sleep(_: float) -> None:
             "several Pods",
         ),
         ([[]], None, kubernetes.SandboxExecutionError, "disappeared"),
-        ([[]], job_object(FOREIGN), kubernetes.SandboxExecutionError, "disappeared"),
+        ([[]], job_object(FOREIGN), SandboxBackendError, "Job UID changed"),
     ],
 )
 def test_await_job_pod_fails_closed(
@@ -1343,7 +1387,6 @@ EXITED = [{"name": "workload", "state": {"terminated": {"exitCode": 4}}}]
     ("pods", "job", "state", "code"),
     [
         ([], None, BoundaryState.ABSENT, None),
-        ([], job_object(FOREIGN), BoundaryState.ABSENT, None),
         ([], job_object(), BoundaryState.CREATED, None),
         ([job_pod(state=RUNNING)], None, BoundaryState.RUNNING, None),
         ([job_pod(state=EXITED)], job_object(), BoundaryState.EXITED, 4),
@@ -1368,6 +1411,26 @@ def test_job_driver_observes_the_job_and_its_pods(
     assert observation.state is state
     assert observation.exit_code == code
     assert asyncio.run(driver.exists()) is (bool(pods) or state is BoundaryState.CREATED)
+
+
+@pytest.mark.parametrize("kind", ["pod", "job"])
+def test_replacement_boundary_is_never_treated_as_released(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = job_session() if kind == "job" else session()
+    calls: list[str] = []
+
+    async def invoke(
+        _: object, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, bytes, int]:
+        calls.append(operation)
+        return json.dumps({"metadata": {"uid": FOREIGN}}).encode(), b"", 0
+
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    inspect = current._inspect_job if kind == "job" else current._inspect
+    with pytest.raises(SandboxBackendError, match=f"{kind.capitalize()} UID changed"):
+        asyncio.run(inspect(BOUNDARY))
+    assert calls == [f"{kind.capitalize()} inspection"]
 
 
 def test_job_deletion_removes_the_job_before_each_owned_pod(
@@ -1406,10 +1469,11 @@ def test_job_network_policy_is_owned_by_the_job() -> None:
     ]
 
 
-def test_reconcile_releases_jobs_first_and_skips_their_pods(
+def test_job_recovery_refuses_an_unrecorded_pod_before_deleting_the_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     standalone = "3f0e0d0c-0b0a-4908-8706-050403020100"
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
     other = "d" * 32
     controlled = job_pod()
     controlled["metadata"]["name"] = f"isolattice-{EXECUTION}-x7k2p"
@@ -1417,15 +1481,15 @@ def test_reconcile_releases_jobs_first_and_skips_their_pods(
     operations: list[str] = []
 
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return job_cluster()
+        return dataclasses.replace(job_cluster(), namespace_uid=namespace_uid)
 
     async def invoke(
         _: object, operation: str, *args: str, **kwargs: object
     ) -> tuple[bytes, bytes, int]:
         operations.append(operation)
-        if operation == "owned Job listing":
+        if operation == "owned Job recovery listing":
             return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
-        assert operation == "owned Pod listing"
+        assert operation == "owned Pod recovery listing"
         pods = json.loads(owned_listing((standalone, f"isolattice-{other}", other)))["items"]
         return listing(controlled, *pods), b"", 0
 
@@ -1438,16 +1502,21 @@ def test_reconcile_releases_jobs_first_and_skips_their_pods(
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
-    reports = asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
-    assert operations == ["owned Job listing", "owned Pod listing"]
-    assert reports == (
-        TerminationReport(POD_UID, 1, 2, "terminated", True),
-        TerminationReport(standalone, 1, 2, "terminated", True),
+    target = backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (
+            RecoveryResource("namespace", "isolattice-test", namespace_uid),
+            RecoveryResource("job-pod", JOB_POD, JOB_POD_UID, POD_UID),
+        ),
+        (RecoveryBoundary(EXECUTION, "job", NAME, POD_UID),),
     )
-    assert terminated == [
-        (True, Boundary(POD_UID, NAME, SANDBOX, EXECUTION, start_requested=True)),
-        (False, Boundary(standalone, f"isolattice-{other}", SANDBOX, other, start_requested=True)),
-    ]
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+    assert operations == ["owned Job recovery listing", "owned Pod recovery listing"]
+    assert terminated == []
 
 
 CLAIM = f"isolattice-{SANDBOX}-workspace"
@@ -1661,7 +1730,7 @@ def test_failed_allocation_releases_the_claim_through_prepare(
 
 
 @pytest.mark.parametrize("possibly_accepted", [True, False])
-def test_uncertain_claim_creation_is_reconciled_by_name_and_owner(
+def test_uncertain_claim_creation_without_original_uid_is_not_deleted(
     possibly_accepted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api = ClaimAPI()
@@ -1685,15 +1754,17 @@ def test_uncertain_claim_creation_is_reconciled_by_name_and_owner(
 
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     current = limited_session()
-    with pytest.raises(CommandError):
+    expected_error = TerminationVerificationError if possibly_accepted else CommandError
+    with pytest.raises(expected_error):
         asyncio.run(current._allocate_workspace(SANDBOX, GIB, None))
     assert current.workspace_path is None
-    asyncio.run(current.close())
     if possibly_accepted:
-        assert api.deletions == [
-            {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
-        ]
+        with pytest.raises(TerminationVerificationError, match="remains uncertain"):
+            asyncio.run(current.close())
+        assert api.claim is not None
+        assert api.deletions == []
     else:
+        asyncio.run(current.close())
         # A rejected create allocated nothing; a same-named claim is never touched.
         assert api.deletions == []
         assert api.calls == []
@@ -1707,11 +1778,13 @@ def test_claim_release_never_deletes_a_replacement_or_unlabelled_claim(
     current = workspace_session(api)
     assert api.claim is not None
     api.claim["metadata"]["uid"] = "4f0e0d0c-0b0a-4908-8706-050403020100"
-    asyncio.run(current.close())
+    with pytest.raises(TerminationVerificationError, match="could not be verified"):
+        asyncio.run(current.close())
     assert api.deletions == []
 
     unverified = limited_session()
     unverified._claim, unverified._claim_owner = CLAIM, SANDBOX
+    unverified._claim_uid = api.claim["metadata"]["uid"]
     api.claim["metadata"]["labels"] = {}
     with pytest.raises(TerminationVerificationError, match="could not be verified"):
         asyncio.run(unverified.close())
@@ -1780,76 +1853,413 @@ def test_weakened_workspace_admission_is_rejected(
         current._validate(BOUNDARY, pod, REQUEST)
 
 
-def test_reconcile_releases_owned_claims_after_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recovery_releases_original_claim_after_identity_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     api = ClaimAPI()
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
     api.claim = admitted_claim(
         {
-            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "metadata": {
+                "name": CLAIM,
+                "namespace": "isolattice-test",
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            },
             "spec": {"resources": {"requests": {}}},
         }
     )
     order: list[str] = []
 
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
 
     async def invoke(
         config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
     ) -> tuple[bytes, bytes, int]:
         order.append(operation)
-        if operation == "owned Pod listing":
+        if operation == "owned Pod recovery listing":
             return owned_listing(), b"", 0
-        if operation == "owned PersistentVolumeClaim listing":
+        if operation == "owned PersistentVolumeClaim recovery listing":
             assert f"--selector={kubernetes._OWNER_LABEL}={SANDBOX}" in args
             return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            return owned_listing(), b"", 0
         return await api(config, operation, *args, **kwargs)
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    assert asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination)) == ()
-    assert order[:2] == ["owned Pod listing", "owned PersistentVolumeClaim listing"]
+    target = workspace_backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (
+            RecoveryResource("namespace", "isolattice-test", namespace_uid),
+            RecoveryResource("pvc", CLAIM, CLAIM_UID),
+        ),
+        (),
+    )
+    assert (
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        == ()
+    )
+    assert order[:3] == [
+        "owned Pod recovery listing",
+        "owned PersistentVolumeClaim recovery listing",
+        "owned NetworkPolicy recovery listing",
+    ]
     assert api.deletions == [
         {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
     ]
     # A second pass finds nothing left to release.
     order.clear()
-    asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination))
-    assert order == ["owned Pod listing", "owned PersistentVolumeClaim listing"]
+    asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+    assert "PersistentVolumeClaim deletion" not in order
 
 
-def test_reconcile_does_not_delete_a_claim_replaced_after_listing(
+def test_recovery_does_not_delete_a_claim_replaced_after_inspection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     api = ClaimAPI()
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
     claim = admitted_claim(
         {
-            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "metadata": {
+                "name": CLAIM,
+                "namespace": "isolattice-test",
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            },
             "spec": {"resources": {"requests": {}}},
         }
     )
     api.claim = claim
     replacement_uid = "4f0e0d0c-0b0a-4908-8706-050403020100"
+    inspections = 0
 
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
 
     async def invoke(
         config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
     ) -> tuple[bytes, bytes, int]:
-        if operation == "owned Pod listing":
+        nonlocal inspections
+        if operation == "owned Pod recovery listing":
             return owned_listing(), b"", 0
-        if operation == "owned PersistentVolumeClaim listing":
-            listed = json.dumps({"items": [api.claim]}).encode()
-            api.claim = admitted_claim(claim, uid=replacement_uid)
-            return listed, b"", 0
+        if operation == "owned PersistentVolumeClaim recovery listing":
+            return json.dumps({"items": [api.claim]}).encode(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            return owned_listing(), b"", 0
+        if operation == "PersistentVolumeClaim reconciliation":
+            inspections += 1
+            result = await api(config, operation, *args, **kwargs)
+            if inspections == 1:
+                api.claim = admitted_claim(claim, uid=replacement_uid)
+            return result
         return await api(config, operation, *args, **kwargs)
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    assert asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination)) == ()
+    target = workspace_backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (
+            RecoveryResource("namespace", "isolattice-test", namespace_uid),
+            RecoveryResource("pvc", CLAIM, CLAIM_UID),
+        ),
+        (),
+    )
+    with pytest.raises(TerminationVerificationError, match="could not be verified"):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
     assert api.deletions == []
     assert api.claim is not None
     assert api.claim["metadata"]["uid"] == replacement_uid
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_durable_workspace_recovery_uses_the_original_claim_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    pytest.importorskip("aiohttp", minversion="3.14.5")
+    from isolattice.remote._journal import Journal
+
+    api = ClaimAPI()
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod recovery listing":
+            return owned_listing(), b"", 0
+        if operation == "owned PersistentVolumeClaim recovery listing":
+            return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            return owned_listing(), b"", 0
+        return await api(config, operation, *args, **kwargs)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes.asyncio, "sleep", _no_sleep)
+    target = workspace_backend()
+
+    async def check() -> None:
+        path = tmp_path / "workspace-recovery.sqlite3"
+        journal = Journal(path)
+        await journal.open()
+        await journal.begin_operation("alice", "key", "digest", SANDBOX)
+        backend_key = f"{type(target).__module__}:{type(target).__qualname__}"
+        token = "ab" * 32
+        await journal.begin_recovery(SANDBOX, backend_key, token)
+
+        async def record(resource: RecoveryResource) -> None:
+            await journal.record_resource(SANDBOX, resource)
+
+        await target.prepare_recoverable(
+            enabled(workspace=True), SANDBOX, RecoveryContext(token, record)
+        )
+        await journal.recovery_ready(SANDBOX)
+        await journal.close()
+        if replaced:
+            assert api.claim is not None
+            api.claim["metadata"]["uid"] = "6f0e0d0c-0b0a-4908-8706-050403020100"
+        reopened = Journal(path)
+        await reopened.open()
+        try:
+            recovery = await reopened.recovery(SANDBOX)
+            assert recovery is not None
+            assert RecoveryResource("pvc", CLAIM, CLAIM_UID) in recovery.resources
+            if replaced:
+                with pytest.raises(TerminationVerificationError, match="unrecorded"):
+                    await target.reconcile_recoverable(
+                        SANDBOX, SandboxPolicy().termination, recovery
+                    )
+                assert api.claim is not None
+                assert api.deletions == []
+            else:
+                assert (
+                    await target.reconcile_recoverable(
+                        SANDBOX, SandboxPolicy().termination, recovery
+                    )
+                    == ()
+                )
+                assert api.deletions == [
+                    {
+                        "apiVersion": "v1",
+                        "kind": "DeleteOptions",
+                        "preconditions": {"uid": CLAIM_UID},
+                    }
+                ]
+        finally:
+            await reopened.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("problem", ["missing", "incomplete", "namespace", "unrecorded"])
+def test_durable_recovery_rejects_ambiguous_evidence_before_deletion(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
+    calls: list[str] = []
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        calls.append(operation)
+        assert operation == "owned Pod recovery listing"
+        if problem == "unrecorded":
+            return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
+        return owned_listing(), b"", 0
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    target = backend()
+    evidence: RecoveryState | None = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        problem != "incomplete",
+        (
+            RecoveryResource(
+                "namespace",
+                "isolattice-test",
+                CLAIM_UID if problem == "namespace" else namespace_uid,
+            ),
+        ),
+        (),
+    )
+    if problem == "missing":
+        evidence = None
+    with pytest.raises(TerminationVerificationError):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence))
+    assert all("deletion" not in operation for operation in calls)
+
+
+def test_durable_recovery_refuses_an_existing_claim_without_an_original_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
+    api = ClaimAPI()
+    api.claim = admitted_claim(
+        {
+            "metadata": {
+                "name": CLAIM,
+                "namespace": "isolattice-test",
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            },
+            "spec": {"resources": {"requests": {}}},
+        }
+    )
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod recovery listing":
+            return owned_listing(), b"", 0
+        if operation == "owned PersistentVolumeClaim recovery listing":
+            return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            return owned_listing(), b"", 0
+        return await api(config, operation, *args, **kwargs)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    target = workspace_backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (RecoveryResource("namespace", "isolattice-test", namespace_uid),),
+        (),
+    )
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+    assert api.claim is not None
+    assert api.deletions == []
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "none",
+        "gone",
+        "pod-replaced",
+        "owner-missing",
+        "policy-missing",
+        "policy-replaced",
+        "policy-intent",
+        "pending",
+    ],
+)
+def test_durable_pod_recovery_validates_every_identity_before_termination(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
+    policy_uid = "6f0e0d0c-0b0a-4908-8706-050403020100"
+    replacement = "7f0e0d0c-0b0a-4908-8706-050403020100"
+    terminated: list[str] = []
+    target = backend()
+    resources = [RecoveryResource("namespace", "isolattice-test", namespace_uid)]
+    if problem in ("policy-replaced", "none"):
+        resources.append(RecoveryResource("networkpolicy-intent", NAME, owner_id=POD_UID))
+        resources.append(RecoveryResource("networkpolicy", NAME, policy_uid, POD_UID))
+    elif problem == "policy-intent":
+        resources.append(RecoveryResource("networkpolicy-intent", NAME, owner_id=POD_UID))
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        tuple(resources),
+        (
+            RecoveryBoundary(EXECUTION)
+            if problem == "pending"
+            else RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),
+        ),
+    )
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        if operation == "owned Pod recovery listing":
+            if problem in ("gone", "owner-missing"):
+                return owned_listing(), b"", 0
+            uid = replacement if problem == "pod-replaced" else POD_UID
+            return owned_listing((uid, NAME, EXECUTION)), b"", 0
+        if operation == "owned PersistentVolumeClaim recovery listing":
+            return owned_listing(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            if problem in ("gone", "owner-missing"):
+                return owned_listing(), b"", 0
+            uid = replacement if problem == "policy-replaced" else policy_uid
+            return owned_listing((uid, NAME, EXECUTION)), b"", 0
+        if operation == "Pod inspection":
+            if problem == "gone":
+                return b"", b"", 0
+            labels = {kubernetes._OWNER_LABEL: SANDBOX, kubernetes._EXECUTION_LABEL: EXECUTION}
+            if problem == "owner-missing":
+                labels.pop(kubernetes._OWNER_LABEL)
+            return (
+                json.dumps(
+                    {
+                        "metadata": {
+                            "name": NAME,
+                            "namespace": config.namespace,
+                            "uid": POD_UID,
+                            "labels": labels,
+                        }
+                    }
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "NetworkPolicy reconciliation":
+            if problem in ("gone", "owner-missing"):
+                return b"", b"", 0
+            network_policy = network_plan().policy(
+                name=NAME,
+                namespace=config.namespace,
+                labels={kubernetes._OWNER_LABEL: SANDBOX, kubernetes._EXECUTION_LABEL: EXECUTION},
+                selector={},
+                owner_uid=POD_UID,
+            )
+            _set(("metadata", "uid"), replacement if problem == "policy-replaced" else policy_uid)(
+                network_policy
+            )
+            return json.dumps(network_policy).encode(), b"", 0
+        assert operation == "PersistentVolumeClaim reconciliation"
+        return b"", b"", 0
+
+    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+        terminated.append(boundary.boundary_id)
+        return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
+    if problem in ("none", "gone"):
+        reports = asyncio.run(
+            target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+        )
+        assert len(reports) == 1
+        assert terminated == [POD_UID]
+    else:
+        with pytest.raises((SandboxBackendError, TerminationVerificationError)):
+            asyncio.run(
+                target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        assert terminated == []
 
 
 @pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
@@ -1857,24 +2267,51 @@ def test_reconcile_retains_workspace_until_pod_release_is_verified(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     api = ClaimAPI()
+    namespace_uid = "5f0e0d0c-0b0a-4908-8706-050403020100"
     api.claim = admitted_claim(
         {
-            "metadata": {"name": CLAIM, "labels": {kubernetes._OWNER_LABEL: SANDBOX}},
+            "metadata": {
+                "name": CLAIM,
+                "namespace": "isolattice-test",
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            },
             "spec": {"resources": {"requests": {}}},
         }
     )
     attempts = 0
 
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
+        return dataclasses.replace(cluster(), namespace_uid=namespace_uid)
 
     async def invoke(
         config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
     ) -> tuple[bytes, bytes, int]:
-        if operation == "owned Pod listing":
+        if operation == "owned Pod recovery listing":
             return owned_listing((POD_UID, NAME, EXECUTION)), b"", 0
-        if operation == "owned PersistentVolumeClaim listing":
+        if operation == "owned PersistentVolumeClaim recovery listing":
             return json.dumps({"items": [api.claim] if api.claim else []}).encode(), b"", 0
+        if operation == "owned NetworkPolicy recovery listing":
+            return owned_listing(), b"", 0
+        if operation == "Pod inspection":
+            return (
+                json.dumps(
+                    {
+                        "metadata": {
+                            "name": NAME,
+                            "namespace": config.namespace,
+                            "uid": POD_UID,
+                            "labels": {
+                                kubernetes._OWNER_LABEL: SANDBOX,
+                                kubernetes._EXECUTION_LABEL: EXECUTION,
+                            },
+                        }
+                    }
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "NetworkPolicy reconciliation":
+            return b"", b"", 0
         return await api(config, operation, *args, **kwargs)
 
     async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
@@ -1894,11 +2331,23 @@ def test_reconcile_retains_workspace_until_pod_release_is_verified(
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
     target = workspace_backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (
+            RecoveryResource("namespace", "isolattice-test", namespace_uid),
+            RecoveryResource("pvc", CLAIM, CLAIM_UID),
+        ),
+        (RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),),
+    )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
     assert api.claim is not None
     assert api.deletions == []
-    reports = asyncio.run(target.reconcile(SANDBOX, SandboxPolicy().termination))
+    reports = asyncio.run(
+        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+    )
     assert len(reports) == 1
     assert reports[0].resources_released
     assert attempts == 2
@@ -1909,18 +2358,32 @@ def test_reconcile_refuses_a_misnamed_owner_labelled_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
-        return cluster()
+        return dataclasses.replace(cluster(), namespace_uid="5f0e0d0c-0b0a-4908-8706-050403020100")
 
     async def invoke(
         config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
     ) -> tuple[bytes, bytes, int]:
-        if operation == "owned Pod listing":
+        if operation == "owned Pod recovery listing":
             return owned_listing(), b"", 0
-        assert operation == "owned PersistentVolumeClaim listing"
-        foreign = {"metadata": {"name": "data", "labels": {kubernetes._OWNER_LABEL: SANDBOX}}}
+        assert operation == "owned PersistentVolumeClaim recovery listing"
+        foreign = {
+            "metadata": {
+                "name": "data",
+                "uid": CLAIM_UID,
+                "labels": {kubernetes._OWNER_LABEL: SANDBOX},
+            }
+        }
         return json.dumps({"items": [foreign]}).encode(), b"", 0
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
-    with pytest.raises(SandboxBackendError, match="cannot prove ownership"):
-        asyncio.run(workspace_backend().reconcile(SANDBOX, SandboxPolicy().termination))
+    target = workspace_backend()
+    recovery = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        True,
+        (RecoveryResource("namespace", "isolattice-test", "5f0e0d0c-0b0a-4908-8706-050403020100"),),
+        (),
+    )
+    with pytest.raises(TerminationVerificationError, match="unrecorded"):
+        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
