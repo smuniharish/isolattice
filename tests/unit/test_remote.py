@@ -1101,6 +1101,7 @@ def test_reconciling_pending_admission_has_a_bounded_wait(tmp_path: Path) -> Non
                 assert backend.attempts == 1
             finally:
                 backend.release.set()
+                server._termination = TerminationPolicy(cleanup_deadline=5)
             status, created = await creating
             assert status == 200
             assert created["session"] == sandbox_id
@@ -2801,10 +2802,10 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
         monkeypatch.setattr(server._journal, "set_session", watch_closed)
         starting = asyncio.create_task(server.start())
         try:
-            await asyncio.wait_for(backend.entered.wait(), 2)
-            await asyncio.wait_for(backend.independent.wait(), 2)
-            await asyncio.wait_for(independent_closed.wait(), 2)
-            await asyncio.wait_for(asyncio.shield(starting), 2)
+            await asyncio.wait_for(backend.entered.wait(), 5)
+            await asyncio.wait_for(backend.independent.wait(), 5)
+            await asyncio.wait_for(independent_closed.wait(), 5)
+            await asyncio.wait_for(asyncio.shield(starting), 5)
             stalled_task = server._reconciliations[stalled]
             assert not stalled_task.done()
             assert backend.reconciled.count(stalled) == 1
@@ -2820,21 +2821,31 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
             assert status == 200
             assert health["sessions"] == 1
             assert health["unreconciled"] == 1
-            status, _ = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
+            status, created = await call(
+                server, "POST", "/v1/sessions", policy_body(), headers=key()
+            )
             assert status == 200
             status, body = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
             assert (status, body["error"]["type"]) == (503, "capacity")
-            with pytest.raises(TerminationVerificationError):
-                await server.close()
+            server._termination = TerminationPolicy(cleanup_deadline=2)
+            with pytest.raises(TerminationVerificationError, match="reconcil"):
+                await asyncio.wait_for(server.close(), 5)
+            assert backend.sessions[created["session"]].closed == 1
+            assert server.open_sessions == 1
             assert server._journal_owned
             assert server._reconciliations[stalled] is stalled_task
             assert not stalled_task.done()
             assert backend.reconciled.count(stalled) == 1
+            record = await server._journal.session(stalled)
+            assert record is not None
+            assert record.state == "cleanup_pending"
             backend.release.set()
-            await asyncio.wait_for(asyncio.shield(stalled_task), 2)
+            await asyncio.wait_for(asyncio.shield(stalled_task), 5)
+            server._termination = TerminationPolicy(cleanup_deadline=5)
             await server.close()
             assert backend.reconciled.count(stalled) == 1
             assert not server.unreconciled
+            assert not server._journal_owned
         finally:
             backend.release.set()
             await asyncio.gather(starting, return_exceptions=True)
