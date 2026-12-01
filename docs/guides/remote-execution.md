@@ -87,7 +87,9 @@ locked. Do not remove, replace or rename the lock file or journal while a server
 can access them. A successful shutdown closes the database before releasing the
 lock. An incomplete shutdown keeps ownership until cleanup is retried successfully.
 Process termination releases the lock once all processes holding its descriptor
-have exited; lock descriptors are not inherited across `exec`.
+have exited; lock descriptors are not inherited across `exec`. Windows may release
+a terminated process's lock shortly after the process exits, so a replacement
+server that starts immediately can fail and should be retried rather than forced.
 
 Use persistent local storage that provides reliable SQLite WAL, file locking,
 atomic writes and durability. NFS, network filesystems, object storage and shared
