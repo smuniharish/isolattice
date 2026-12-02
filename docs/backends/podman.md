@@ -259,12 +259,19 @@ memory is not reported.
 - The engine, image, host kernel and connection are trusted. The API socket grants code
   execution authority; never pass it into workloads.
 - Use a dedicated connection or restrict its engine API to the Isolattice operator.
-  Recovery after a crash discovers resources using names and mutable labels; original
-  container and pod IDs are not persisted by the remote journal. Volumes are removed
-  by name after inspection, without an immutable volume identity or an atomic
-  identity-conditioned deletion. Same-labelled replacements may be mistaken for
-  originals. Prevent other principals from creating, replacing, relabelling or
-  deleting Isolattice resources and resolve ambiguity before restarting recovery.
+  Labels are mutable; prevent other principals from creating, replacing, relabelling
+  or deleting Isolattice resources.
+- In-process cleanup removes the workspace volume by name after checking its owner
+  and per-session allocation labels. Podman has no immutable volume identity or
+  identity-conditioned volume deletion, and inspection and removal are not atomic.
+- Restart recovery through the [remote service](remote.md) uses only journaled
+  evidence: each instance pod, workspace holder pod, checkpoint probe and execution
+  container is journaled as an intent before creation and with its ID afterwards,
+  and recovery requires a matching ID before removal. A replacement with the same
+  name, an unconfirmed intent or an unrecorded owned resource leaves everything in
+  place. A workspace volume still present after a restart is never removed. Such
+  sessions stay unreconciled until an operator verifies and removes the resources
+  and [resolves the session](../guides/remote-execution.md#recover-unreconciled-sessions).
 - Environment values and command arguments are visible to the engine owner. This is not
   a secret-delivery mechanism.
 - No network allowlists or secrets. Bind-mount sources are resolved once on the

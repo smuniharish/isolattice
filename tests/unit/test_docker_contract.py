@@ -194,6 +194,75 @@ def test_durable_recovery_refuses_ambiguous_docker_resources(
         assert terminated == []
 
 
+@pytest.mark.parametrize(
+    "problem", ["no-allocation", "volume-released", "volume-present", "volume-intent", "boundary"]
+)
+def test_unprepared_docker_recovery_reconciles_only_confirmed_evidence(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    target = DockerBackend(host="unix:///configured", image="image")
+    volume = f"isolattice-{SANDBOX}-workspace"
+    resources = [RecoveryResource("docker-engine", target._endpoint_fingerprint(), "engine-id")]
+    if problem != "no-allocation":
+        resources.append(RecoveryResource("volume-intent", volume))
+    if problem in ("volume-released", "volume-present"):
+        resources.append(RecoveryResource("volume", volume))
+    evidence = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        False,
+        tuple(resources),
+        (
+            (
+                RecoveryBoundary(
+                    EXECUTION, "container", f"isolattice-{SANDBOX}-{EXECUTION}", "d" * 64
+                ),
+            )
+            if problem == "boundary"
+            else ()
+        ),
+    )
+    operations: list[str] = []
+
+    async def probe(self: DockerBackend) -> docker._Engine:
+        operations.append("probe")
+        return dataclasses.replace(engine(podman=False), daemon_id="engine-id")
+
+    async def invoke(
+        _: docker._Engine, operation: str, *args: str, **kwargs: object
+    ) -> tuple[bytes, int]:
+        operations.append(operation)
+        if operation == "owned volume listing":
+            return (volume.encode() if problem == "volume-present" else b""), 0
+        if operation == "volume inspection":
+            return json.dumps(
+                {
+                    "Name": volume,
+                    "Driver": "local",
+                    "Scope": "local",
+                    "Labels": {docker._OWNER_LABEL: SANDBOX},
+                }
+            ).encode(), 0
+        assert operation in (
+            "owned volume recovery listing",
+            "owned image listing",
+            "owned container recovery listing",
+        )
+        return b"", 0
+
+    monkeypatch.setattr(DockerBackend, "_probe", probe)
+    monkeypatch.setattr(docker, "_invoke", invoke)
+    reconcile = target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+    if problem in ("no-allocation", "volume-released"):
+        assert asyncio.run(reconcile) == ()
+        # Without an allocation intent nothing was requested, so the engine is not contacted.
+        assert (operations == []) is (problem == "no-allocation")
+    else:
+        with pytest.raises(TerminationVerificationError):
+            asyncio.run(reconcile)
+    assert not any("removal" in operation for operation in operations)
+
+
 @pytest.mark.parametrize("failure", ["error", "unknown", "wrong-identity", "unreleased"])
 def test_reconcile_retains_instance_resources_until_container_release_is_verified(
     monkeypatch: pytest.MonkeyPatch, failure: str

@@ -25,7 +25,13 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary, RecoveryBoundary, RecoveryResource, RecoveryState
+from isolattice.backend import (
+    Boundary,
+    RecoveryBoundary,
+    RecoveryContext,
+    RecoveryResource,
+    RecoveryState,
+)
 from isolattice.backends import _cli, podman
 from isolattice.termination import BoundaryState, Observation
 
@@ -355,6 +361,128 @@ def test_durable_podman_recovery_rejects_ambiguous_identity(
         assert not any("removal" in operation for operation in operations)
 
 
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "no-allocation",
+        "pod-confirmed",
+        "probe-confirmed",
+        "pod-intent",
+        "probe-intent",
+        "pod-replaced",
+        "probe-replaced",
+        "boundary",
+    ],
+)
+def test_unprepared_podman_recovery_reconciles_only_confirmed_evidence(
+    monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    sandbox_id, execution_id = "b" * 32, "c" * 32
+    pod_id, probe_id, replacement = "e" * 64, "f" * 64, "d" * 64
+    pod_name = f"isolattice-{sandbox_id}"
+    probe_name = f"isolattice-{sandbox_id}-criu-probe"
+    target = PodmanBackend(connection="test", image="image")
+    resources = [RecoveryResource("podman-connection", target._connection_fingerprint())]
+    if problem.startswith("pod"):
+        resources.append(RecoveryResource("pod-intent", pod_name))
+    if problem.startswith("probe"):
+        resources.append(RecoveryResource("checkpoint-probe-intent", probe_name))
+    if problem in ("pod-confirmed", "pod-replaced"):
+        resources.append(RecoveryResource("pod", pod_name, pod_id))
+    if problem in ("probe-confirmed", "probe-replaced"):
+        resources.append(RecoveryResource("checkpoint-probe", probe_name, probe_id))
+    evidence = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        False,
+        tuple(resources),
+        (
+            (
+                RecoveryBoundary(
+                    execution_id,
+                    "container",
+                    f"isolattice-{sandbox_id}-{execution_id}",
+                    replacement,
+                ),
+            )
+            if problem == "boundary"
+            else ()
+        ),
+    )
+    operations: list[str] = []
+    closes = 0
+
+    async def probe(self: PodmanBackend) -> podman._Engine:
+        operations.append("probe")
+        return engine()
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        operations.append(operation)
+        if operation == "pod existence check":
+            exists = problem in ("pod-confirmed", "pod-replaced") and args[-1] == pod_name
+            return _cli.CommandResult(b"", b"", 0 if exists else 1)
+        if operation == "pod inspection":
+            observed = replacement if problem == "pod-replaced" else pod_id
+            return _cli.CommandResult(
+                json.dumps(
+                    {"Name": pod_name, "Id": observed, "Labels": {podman._OWNER_LABEL: sandbox_id}}
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "checkpoint probe existence":
+            return _cli.CommandResult(
+                b"", b"", 1 if "checkpoint probe removal" in operations else 0
+            )
+        if operation == "checkpoint probe inspection":
+            observed = replacement if problem == "probe-replaced" else probe_id
+            labels = {podman._OWNER_LABEL: sandbox_id, podman._EXECUTION_LABEL: "criu-probe"}
+            return _cli.CommandResult(
+                json.dumps(
+                    {"Id": observed, "Name": probe_name, "Config": {"Labels": labels}}
+                ).encode(),
+                b"",
+                0,
+            )
+        if operation == "checkpoint probe removal":
+            assert args[-1] == probe_id
+            return _cli.CommandResult(b"", b"", 0)
+        if operation == "owned container recovery listing":
+            found = probe_id.encode() if problem == "probe-confirmed" else b""
+            return _cli.CommandResult(found, b"", 0)
+        assert operation in (
+            "volume existence check",
+            "owned pod recovery listing",
+            "owned volume recovery listing",
+            "owned image listing",
+        ), operation
+        if operation == "owned pod recovery listing" and problem == "pod-confirmed":
+            return _cli.CommandResult(pod_id.encode(), b"", 0)
+        return _cli.CommandResult(b"", b"", 1 if operation.endswith("check") else 0)
+
+    async def close(self: object) -> None:
+        nonlocal closes
+        closes += 1
+
+    monkeypatch.setattr(PodmanBackend, "_probe", probe)
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    monkeypatch.setattr(podman._PodmanSession, "close", close)
+    reconcile = target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+    if problem in ("no-allocation", "pod-confirmed", "probe-confirmed"):
+        assert asyncio.run(reconcile) == ()
+        assert closes == (0 if problem == "no-allocation" else 1)
+        # Without an allocation intent nothing was requested, so the engine is not contacted.
+        assert (operations == []) is (problem == "no-allocation")
+        assert ("checkpoint probe removal" in operations) is (problem == "probe-confirmed")
+    else:
+        with pytest.raises(TerminationVerificationError):
+            asyncio.run(reconcile)
+        assert closes == 0
+        assert not any("removal" in operation for operation in operations)
+
+
 def configuration() -> dict[str, object]:
     return {
         "Id": "a" * 64,
@@ -529,6 +657,45 @@ def test_uncertain_checkpoint_probe_is_not_deleted_by_name(monkeypatch: pytest.M
     with pytest.raises(TerminationVerificationError, match="original identity"):
         asyncio.run(podman._probe_checkpoint(engine(), "b" * 32))
     assert operations == ["checkpoint probe creation"]
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_checkpoint_probe_journals_intent_before_and_identity_after_creation(
+    monkeypatch: pytest.MonkeyPatch, uncertain: bool
+) -> None:
+    sandbox_id, identifier = "b" * 32, "a" * 64
+    operations: list[str] = []
+    events: list[tuple[str, str | None, int]] = []
+
+    async def record(resource: RecoveryResource) -> None:
+        events.append((resource.kind, resource.identifier, len(operations)))
+
+    async def invoke(
+        _: podman._Engine, operation: str, *args: str, **kwargs: object
+    ) -> _cli.CommandResult:
+        operations.append(operation)
+        if operation == "checkpoint probe creation":
+            if uncertain:
+                raise _cli.CommandError("injected late create", possibly_accepted=True)
+            return _cli.CommandResult(identifier.encode(), b"", 0)
+        assert operation == "checkpoint probe start"
+        raise SandboxBackendError("injected start failure")
+
+    async def remove(*args: object) -> None:
+        operations.append("removal")
+
+    monkeypatch.setattr(podman, "_invoke", invoke)
+    monkeypatch.setattr(podman, "_remove_probe", remove)
+    context = RecoveryContext("ab" * 32, record)
+    with pytest.raises((TerminationVerificationError, SandboxBackendError)):
+        asyncio.run(podman._probe_checkpoint(engine(), sandbox_id, context))
+    if uncertain:
+        assert events == [("checkpoint-probe-intent", None, 0)]
+        assert operations == ["checkpoint probe creation"]
+    else:
+        assert events == [("checkpoint-probe-intent", None, 0), ("checkpoint-probe", identifier, 1)]
+        assert operations == ["checkpoint probe creation", "checkpoint probe start", "removal"]
+    assert all(kind.startswith("checkpoint-probe") for kind, _, _ in events)
 
 
 def test_checkpoint_probe_cleanup_uses_its_original_container_id(

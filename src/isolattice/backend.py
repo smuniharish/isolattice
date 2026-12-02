@@ -51,6 +51,12 @@ class RecoveryResource:
     backend does not provide one. ``owner_id`` identifies the original parent
     boundary when a resource belongs to an execution. A resource name or mutable
     label is never an ID.
+
+    A ``kind`` ending in ``-intent`` records that an allocation is about to be
+    requested; backends persist it before contacting the engine or cluster. Once
+    the request has returned, the backend records the confirmed resource under the
+    base kind and the same name. An intent without a confirmation means the
+    allocation outcome is uncertain.
     """
 
     kind: str
@@ -71,7 +77,13 @@ class RecoveryBoundary:
 
 @dataclass(frozen=True, slots=True)
 class RecoveryState:
-    """Persisted evidence belonging to one backend session."""
+    """Persisted evidence belonging to one backend session.
+
+    ``ready`` is true only after preparation completed. It does not decide whether
+    recovery is possible: evidence from an interrupted preparation is still passed
+    to :meth:`Backend.reconcile_recoverable`, which may release only the resources
+    whose identity and ownership the evidence proves.
+    """
 
     backend: str
     allocation_token: str = field(repr=False)
@@ -364,9 +376,11 @@ class Backend(ExtensionPoint):
     ) -> BackendSession:
         """Prepare a remotely journaled session.
 
-        Backends that support durable recovery override this method to record
-        instance resources before reporting successful preparation. The default
-        permits normal execution but does not enable automatic crash recovery.
+        Backends that support durable recovery override this method. They record
+        an ``-intent`` resource before requesting each allocation and its confirmed
+        identity as soon as the request returns, before any further preparation
+        work. The default permits normal execution but does not enable automatic
+        crash recovery.
         """
         return await self.prepare(policy, sandbox_id)
 
@@ -378,8 +392,16 @@ class Backend(ExtensionPoint):
     ) -> tuple[TerminationReport, ...]:
         """Reconcile a lost session using its original durable evidence.
 
-        A backend must reject missing, incomplete or ambiguous identity evidence
-        unless it can independently prove that no owned resources remain.
+        ``recovery`` may describe an interrupted preparation (``ready`` is false).
+        A backend may then release only resources with confirmed, verified
+        identity. It must reject missing, ambiguous or mismatched evidence, and any
+        unconfirmed ``-intent``, unless it can independently prove that no owned
+        resources remain. Rejection leaves every resource untouched.
+
+        Raises:
+            SandboxCapabilityError: This backend cannot reconcile durable evidence.
+            TerminationVerificationError: Evidence is insufficient or a resource
+                could not be verified released.
         """
         raise SandboxCapabilityError(
             f"{type(self).__name__} cannot reconcile with durable identity evidence"

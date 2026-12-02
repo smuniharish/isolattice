@@ -22,6 +22,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
 )
+from isolattice.backend import RecoveryContext, RecoveryResource
 from isolattice.backends import _podman_log_filter as log_filter
 from isolattice.backends import podman
 
@@ -423,6 +424,57 @@ def test_capped_workspace_is_a_tmpfs_volume_held_by_an_infra_pod(
         assert fake.objects == {}
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_workspace_allocation_journals_each_intent_before_and_identity_after_creation(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    fake = _FakeEngine(held=held)
+    events: list[tuple[str, int]] = []
+
+    async def record(resource: RecoveryResource) -> None:
+        events.append((resource.kind, len(fake.calls)))
+
+    context = RecoveryContext("ab" * 32, record)
+    token = f"{podman._ALLOCATION_LABEL}={context.resource_token('volume', _HOLDER)}"
+
+    async def invoke(engine: object, operation: str, *args: object, **kwargs: object) -> object:
+        if args[:2] != ("volume", "create"):
+            return await fake.invoke(engine, operation, *args, **kwargs)
+        index = args.index(token)
+        result = await fake.invoke(engine, operation, *args[: index - 1], *args[index + 1 :])
+        labels = fake.objects["volume", _HOLDER]["Labels"]
+        assert isinstance(labels, dict)
+        fake.objects["volume", _HOLDER]["Labels"] = {
+            **labels,
+            podman._ALLOCATION_LABEL: token.split("=", 1)[1],
+        }
+        return result
+
+    monkeypatch.setattr(podman, "_invoke", invoke)
+
+    async def check() -> None:
+        session = podman._PodmanSession(_engine(), sandbox_id=_SANDBOX, recovery=context)
+        if held:
+            await session._allocate_instance(None, workspace=True, workspace_bytes=4096)
+        else:
+            with pytest.raises(podman.SandboxBackendError, match="does not hold the volume"):
+                await session._allocate_instance(None, workspace=True, workspace_bytes=4096)
+
+    asyncio.run(check())
+    calls = [call[:2] for call in fake.calls]
+    volume = calls.index(("volume", "create"))
+    holder = calls.index(("pod", "create"))
+    start = calls.index(("pod", "start"))
+    assert [kind for kind, _ in events] == [
+        "volume-intent",
+        "volume",
+        "holder-pod-intent",
+        "holder-pod",
+    ]
+    assert events[0][1] <= volume < events[1][1] <= holder
+    assert events[2][1] <= holder < events[3][1] <= start
 
 
 @pytest.mark.parametrize(

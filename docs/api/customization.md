@@ -84,7 +84,10 @@ graceful_timeout = 1
   `BackendSession` publish version 3, which adds durable recovery: a recoverable
   backend journals original resource and boundary identities through
   `prepare_recoverable()` and reconciles restarted sessions only from that
-  evidence with `reconcile_recoverable()`. An implementation may pin
+  evidence with `reconcile_recoverable()`. Record a `<kind>-intent` resource before
+  each allocation request and the `<kind>` resource with its identity once it
+  returns. `RecoveryState.ready` only means preparation completed; with it false,
+  reconcile when every intent is confirmed and refuse otherwise. An implementation may pin
   the version it was written for; a mismatch raises `TypeError` when the class is
   defined. Use a literal such as `contract_version = 3`: assigning the imported
   `CONTRACT_VERSION` follows future upgrades rather than pinning the written-for

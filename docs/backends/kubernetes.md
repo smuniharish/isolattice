@@ -244,7 +244,7 @@ identity and asserts that both restrictions hold.
 Use a dedicated namespace and restrict other principals from creating, relabelling,
 replacing or deleting Isolattice Pods, Jobs, NetworkPolicies and claims. The
 operator role is namespace-scoped, not cluster-admin. This restriction is essential
-because restart recovery does not retain every original resource UID.
+because labels are mutable and recovery trusts them to find unrecorded resources.
 
 ### Orphan recovery
 
@@ -254,11 +254,18 @@ its execution label. In Job mode, owned Jobs are released first, together with
 their Pods, before any remaining standalone Pods. A backend configured with
 `workspace_bytes` then releases the sandbox's owner-labelled workspace claim by UID.
 The claim UID observed in the listing is used as the deletion precondition, so a
-replacement after that listing is not deleted. The original workspace UID is not
-persisted across server restarts, so recovery still trusts the ownership label on
-the listed claim. Pods and claims whose ownership it cannot prove are left in place
-and reported in a combined `SandboxBackendError`. The remote server uses this after
-a crash.
+replacement after that listing is not deleted. Pods and claims whose ownership it
+cannot prove are left in place and reported in a combined `SandboxBackendError`.
+
+The remote server recovers from its journal instead. During preparation it
+journals the namespace UID, a claim intent before the create request and the claim
+with its UID afterwards; each execution then journals its Pod or Job and
+NetworkPolicy identities. Recovery checks
+the namespace, owner label and resource type, and deletes the claim only with the
+original UID as the precondition, so a same-name replacement is refused. A claim
+intent without its UID, an unrecorded owned resource or a failed inspection leaves
+everything in place and the session unreconciled; see
+[recovering unreconciled sessions](../guides/remote-execution.md#recover-unreconciled-sessions).
 
 ## Limitations
 

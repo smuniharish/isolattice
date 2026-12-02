@@ -110,6 +110,7 @@ See the [Windows backends](../backends/windows.md).
 
 - **Isolattice remote service:** snapshots, pause and bind mounts are not carried;
   checkpoints are, bounded at 16 GiB, and moves need compatible engines on both
-  servers. Crash
-  reconciliation needs a backend with `reconcile` (Podman, Docker, Kubernetes), and
-  clients trust the server to enforce what it reports. See [remote](../backends/remote.md).
+  servers. Crash reconciliation needs a backend with `reconcile_recoverable`
+  (Podman, Docker, Kubernetes); sessions it cannot prove released, including
+  present Docker and Podman workspace volumes, need operator recovery. Clients
+  trust the server to enforce what it reports. See [remote](../backends/remote.md).

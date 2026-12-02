@@ -87,14 +87,22 @@ from ._wire import (
 
 if TYPE_CHECKING:
     import os
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from types import TracebackType
 
     from aiohttp.typedefs import Handler, Middleware
 
     from ._journal import SessionRecord
 
-__all__ = ["Authenticator", "RemoteAdmission", "RemoteServer", "TokenAuthenticator"]
+__all__ = [
+    "Authenticator",
+    "RemoteAdmission",
+    "RemoteServer",
+    "TokenAuthenticator",
+    "UnreconciledSession",
+    "resolve_unreconciled_session",
+    "unreconciled_sessions",
+]
 
 _TICKET_SECONDS = 60.0
 _MAINTENANCE_INTERVAL = 1.0
@@ -1771,17 +1779,27 @@ class RemoteServer:
         if record.state != "released":
             try:
                 evidence = await self._journal.recovery(record.sandbox_id)
+                if record.legacy and (evidence is None or not evidence.ready):
+                    raise TerminationVerificationError(
+                        "the session predates allocation intents; operator recovery is required"
+                    )
                 if evidence is not None and evidence.backend != _recovery_backend(self._backend):
                     raise TerminationVerificationError(
                         "remote recovery evidence belongs to a different backend"
                     )
-                reports = await self._backend.reconcile_recoverable(
-                    record.sandbox_id, self._termination, evidence
-                )
+                if evidence is None:
+                    # The recovery row is committed before the backend is first contacted.
+                    reports: tuple[TerminationReport, ...] = ()
+                else:
+                    reports = await self._backend.reconcile_recoverable(
+                        record.sandbox_id, self._termination, evidence
+                    )
                 for report in reports:
                     _require_terminated(report, report.boundary_id)
             except Exception as error:
                 reason = f"reconciliation failed: {type(error).__name__}"
+                if record.legacy:
+                    reason += "; legacy session requires operator recovery"
                 self._unreconciled[record.sandbox_id] = reason
                 try:
                     await self._journal.set_session(record.sandbox_id, "unreconciled", reason)
@@ -1791,7 +1809,11 @@ class RemoteServer:
                     )
                 _logger.warning("remote session %s is unreconciled: %s", record.sandbox_id, reason)
                 return
-            detail = f"reconciled {len(reports)} boundaries"
+            detail = (
+                "preparation stopped before backend allocation"
+                if evidence is None
+                else f"reconciled {len(reports)} boundaries"
+            )
         else:
             detail = "release verified"
         try:
@@ -1901,6 +1923,102 @@ class RemoteServer:
             if now >= next_reconcile:
                 next_reconcile = now + _RECONCILE_INTERVAL
                 self._start_reconciliation(prune=True)
+
+
+@dataclass(frozen=True, slots=True)
+class UnreconciledSession:
+    """A journaled session whose resource release could not be verified.
+
+    Attributes:
+        sandbox_id: The remote session identifier, also used in backend resource names.
+        owner: The authenticated owner the session belongs to.
+        detail: The recorded reason; exception types only, never workload data.
+        legacy: ``True`` when the session predates per-resource allocation intents,
+            so automatic recovery cannot prove what it allocated.
+    """
+
+    sandbox_id: str
+    owner: str
+    detail: str | None
+    legacy: bool
+
+
+async def _with_journal[T](
+    journal: str | os.PathLike[str], action: Callable[[Journal], Awaitable[T]]
+) -> T:
+    store = Journal(Path(journal))
+    await store.open()
+    try:
+        result = await action(store)
+    except BaseException as error:
+        try:
+            await store.close()
+        except BaseException as cleanup:
+            raise_with_cleanup("journal operation and close failed", error, cleanup)
+        raise
+    await store.close()
+    return result
+
+
+async def unreconciled_sessions(
+    journal: str | os.PathLike[str],
+) -> tuple[UnreconciledSession, ...]:
+    """List the sessions a stopped server could not prove released.
+
+    Opening the journal takes its exclusive ownership lock, so stop the server first.
+
+    Args:
+        journal: The journal file the server was configured with.
+
+    Returns:
+        The unreconciled sessions, oldest first.
+
+    Raises:
+        SandboxBackendError: If the journal is owned by a running server, uses an
+            unsupported schema or fails its storage checks.
+    """
+
+    async def find(store: Journal) -> tuple[UnreconciledSession, ...]:
+        return tuple(
+            UnreconciledSession(record.sandbox_id, record.owner, record.detail, record.legacy)
+            for record in await store.unfinished_sessions()
+            if record.state == "unreconciled"
+        )
+
+    return await _with_journal(journal, find)
+
+
+async def resolve_unreconciled_session(
+    journal: str | os.PathLike[str], sandbox_id: str, *, evidence: str
+) -> None:
+    """Close an unreconciled session after independently verifying its release.
+
+    This only updates the journal; it never contacts or deletes backend resources.
+    The previous state, legacy flag and ``evidence`` are kept in a permanent audit
+    record. Opening the journal takes its exclusive ownership lock, so stop the
+    server first.
+
+    Args:
+        journal: The journal file the server was configured with.
+        sandbox_id: The session to resolve.
+        evidence: How the release was verified, for example the inventory commands
+            run; 1 to 1024 printable characters. Do not include secrets.
+
+    Raises:
+        TypeError: If an argument has the wrong type.
+        ValueError: If ``evidence`` is empty, too long or not printable.
+        SandboxBackendError: If the session is missing or not unreconciled, or the
+            journal is owned by a running server or fails its storage checks.
+    """
+    if not isinstance(sandbox_id, str) or not sandbox_id:
+        raise TypeError("sandbox_id must be a non-empty string")
+    if not isinstance(evidence, str):
+        raise TypeError("evidence must be a string")
+
+    async def resolve(store: Journal) -> None:
+        await store.resolve(sandbox_id, evidence)
+
+    await _with_journal(journal, resolve)
 
 
 def _replay(response: _wire.JSON | None) -> web.Response:

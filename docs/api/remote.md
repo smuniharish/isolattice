@@ -15,6 +15,14 @@ This optional module is available with the `remote` extra from a
 
 ::: isolattice.remote.RemoteAdmission
 
+## Journal recovery
+
+::: isolattice.remote.UnreconciledSession
+
+::: isolattice.remote.unreconciled_sessions
+
+::: isolattice.remote.resolve_unreconciled_session
+
 ## Client
 
 ::: isolattice.remote.RemoteBackend

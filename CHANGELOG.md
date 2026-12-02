@@ -11,6 +11,14 @@
 - Advance backend contracts to version 3: journal original resource and boundary
   identities before preparation completes, and reconcile restarted sessions only
   from that durable evidence; ambiguous or replaced resources remain untouched.
+- Journal an allocation intent before every Docker, Podman and Kubernetes resource
+  request and its identity once returned, so interrupted preparations reconcile
+  confirmed resources and keep uncertain allocations unreconciled.
+- Version the remote journal schema, migrate earlier journals in one transaction,
+  and hold sessions recorded before allocation intents for operator recovery.
+- Add `unreconciled_sessions()` and `resolve_unreconciled_session()` for audited
+  offline resolution after an operator verifies release; neither touches backend
+  resources.
 - Track in-flight instance admissions through shutdown, retain uncertain
   resources and claims, and permit explicit cleanup retries.
 - Advance extension contracts to version 2 for retry-safe backend and resource

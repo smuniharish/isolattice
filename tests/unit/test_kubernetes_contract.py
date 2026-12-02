@@ -1977,9 +1977,10 @@ def test_recovery_does_not_delete_a_claim_replaced_after_inspection(
     assert api.claim["metadata"]["uid"] == replacement_uid
 
 
+@pytest.mark.parametrize("prepared", [True, False], ids=["prepared", "interrupted"])
 @pytest.mark.parametrize("replaced", [False, True])
 def test_durable_workspace_recovery_uses_the_original_claim_uid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool, prepared: bool
 ) -> None:
     pytest.importorskip("aiohttp", minversion="3.14.5")
     from isolattice.remote._journal import Journal
@@ -2021,7 +2022,8 @@ def test_durable_workspace_recovery_uses_the_original_claim_uid(
         await target.prepare_recoverable(
             enabled(workspace=True), SANDBOX, RecoveryContext(token, record)
         )
-        await journal.recovery_ready(SANDBOX)
+        if prepared:
+            await journal.recovery_ready(SANDBOX)
         await journal.close()
         if replaced:
             assert api.claim is not None
@@ -2031,6 +2033,8 @@ def test_durable_workspace_recovery_uses_the_original_claim_uid(
         try:
             recovery = await reopened.recovery(SANDBOX)
             assert recovery is not None
+            assert recovery.ready is prepared
+            assert RecoveryResource("pvc-intent", CLAIM) in recovery.resources
             assert RecoveryResource("pvc", CLAIM, CLAIM_UID) in recovery.resources
             if replaced:
                 with pytest.raises(TerminationVerificationError, match="unrecorded"):
@@ -2059,7 +2063,7 @@ def test_durable_workspace_recovery_uses_the_original_claim_uid(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("problem", ["missing", "incomplete", "namespace", "unrecorded"])
+@pytest.mark.parametrize("problem", ["missing", "uncertain", "boundary", "namespace", "unrecorded"])
 def test_durable_recovery_rejects_ambiguous_evidence_before_deletion(
     monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
@@ -2084,21 +2088,55 @@ def test_durable_recovery_rejects_ambiguous_evidence_before_deletion(
     evidence: RecoveryState | None = RecoveryState(
         f"{type(target).__module__}:{type(target).__qualname__}",
         "ab" * 32,
-        problem != "incomplete",
+        problem not in ("uncertain", "boundary"),
         (
             RecoveryResource(
                 "namespace",
                 "isolattice-test",
                 CLAIM_UID if problem == "namespace" else namespace_uid,
             ),
+            # An intent without its confirmed UID means creation may have happened.
+            *((RecoveryResource("pvc-intent", CLAIM),) if problem == "uncertain" else ()),
         ),
-        (),
+        (RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),) if problem == "boundary" else (),
     )
     if problem == "missing":
         evidence = None
     with pytest.raises(TerminationVerificationError):
         asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence))
     assert all("deletion" not in operation for operation in calls)
+
+
+def test_unprepared_recovery_without_allocation_intents_contacts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    async def probe(self: KubernetesBackend) -> kubernetes._Cluster:
+        calls.append("probe")
+        return cluster()
+
+    async def invoke(
+        config: kubernetes._Cluster, operation: str, *args: str, **kwargs: Any
+    ) -> tuple[bytes, bytes, int]:
+        calls.append(operation)
+        return b"", b"", 0
+
+    monkeypatch.setattr(KubernetesBackend, "_probe", probe)
+    monkeypatch.setattr(kubernetes, "_invoke", invoke)
+    target = backend()
+    evidence = RecoveryState(
+        f"{type(target).__module__}:{type(target).__qualname__}",
+        "ab" * 32,
+        False,
+        (RecoveryResource("namespace", "isolattice-test", "5f0e0d0c-0b0a-4908-8706-050403020100"),),
+        (),
+    )
+    reports = asyncio.run(
+        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+    )
+    assert reports == ()
+    assert calls == []
 
 
 def test_durable_recovery_refuses_an_existing_claim_without_an_original_uid(

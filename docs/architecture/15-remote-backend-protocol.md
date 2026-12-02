@@ -96,11 +96,13 @@ rejection and cannot trigger failover.
   `released`, and `closed`. `released` means backend cleanup has succeeded; only
   then can the record be finalized as `closed`. If a write fails, in-memory
   ownership and the failure remain available for retry.
-- At startup, the server marks unfinished records as unreconciled and attempts
-  `Backend.reconcile` for each, except that an already `released` record only needs
-  journal finalization. Restart reconciliation is bounded by `max_sessions` active
-  tasks; a stalled task stays owned and is not duplicated. Unfinished records count
-  against capacity, and failed reconciliation is retried every 30 seconds.
+- At startup, the server passes each unfinished record's durable evidence to
+  `Backend.reconcile_recoverable`, except that an already `released` record only
+  needs journal finalization, as described in
+  [preparation recovery](#preparation-recovery). Restart reconciliation is bounded
+  by `max_sessions` active tasks; a stalled task stays owned and is not duplicated.
+  Unfinished records count against capacity, and failed reconciliation is retried
+  every 30 seconds.
 - Failed session cleanup keeps its authenticated owner and session in memory for
   retry. Backend cleanup and journal failures are retained together; a journal
   retry does not repeat an already completed backend close. Successful deletion is
@@ -130,6 +132,74 @@ rejection and cannot trigger failover.
   and connection close are serialized until their worker threads settle, even if a
   waiter is cancelled.
 
+## Preparation recovery
+
+The journal keeps preparation completion separate from recovery eligibility. A
+recoverable backend journals each allocation through its `RecoveryContext`:
+
+| Evidence | Meaning |
+| --- | --- |
+| Recovery row | Committed before the backend is first contacted for the session |
+| `<kind>-intent` resource | An allocation request may be sent; its outcome is not yet known |
+| `<kind>` resource | The backend returned the resource; it carries the immutable identity where the backend provides one |
+| Boundary row | An execution started; filled in with the boundary identity once known |
+| `ready` | Preparation completed every required step |
+| Session `released`, then `closed` | Release was verified; only journal finalization remains, and it never repeats backend cleanup |
+| Session `unreconciled` | Release could not be proven; ownership and capacity are retained |
+
+Each intent and its confirmation are committed in their own transaction, before
+and after the request. A record that is missing therefore never proves that no
+resource exists; only the intent protocol does, because no request is sent
+without one. On restart:
+
+- A current session without a recovery row closes without contacting the backend.
+- With `ready` false, a backend reconciles only when every intent has its confirmed
+  identity and no execution boundary exists. Otherwise it raises and touches
+  nothing, so an allocation that may still land stays unreconciled.
+- With `ready` true, all journaled resources and boundaries are reconciled.
+- Each backend verifies the engine or cluster identity, the resource type, name,
+  ownership labels and recorded identity before deleting. A mismatch, an
+  unrecorded owned resource or an inspection failure leaves the resource in place
+  and the session unreconciled.
+
+```mermaid
+stateDiagram-v2
+    [*] --> preparing
+    preparing --> open: ready
+    preparing --> unreconciled: uncertain or unverifiable evidence
+    preparing --> released: confirmed evidence reconciled
+    open --> closing
+    closing --> cleanup_pending: cleanup failed
+    cleanup_pending --> released: retry verified
+    closing --> released: release verified
+    unreconciled --> released: later attempt verified
+    unreconciled --> closed: operator resolution after independent verification
+    released --> closed: journal finalized
+    closed --> [*]
+```
+
+### Journal schema and legacy sessions
+
+The journal records its schema in SQLite's `user_version`. Version 1 adds a
+per-session protocol marker and an audit table for operator resolutions. Opening an
+unversioned journal migrates it in one transaction, keeping all rows; a failed
+migration leaves the journal unchanged. A newer version is refused without changes.
+
+Sessions recorded before version 1 have no allocation intents, so an absent or
+incomplete preparation record proves nothing about them. They are marked legacy;
+those without completed evidence stay unreconciled without contacting the backend,
+and their detail states that operator recovery is required. Legacy sessions with
+completed evidence reconcile as before.
+
+With the server stopped, `unreconciled_sessions(journal)` lists unreconciled
+sessions, and `resolve_unreconciled_session(journal, sandbox_id, evidence=...)`
+closes one after an operator has independently verified that its resources are
+gone. Resolution never contacts or deletes backend resources. It requires 1 to 1024
+printable characters of evidence and keeps the previous state, detail, legacy flag
+and evidence in an audit record that pruning never removes. Both functions take
+the journal's exclusive lock, so they fail while a server owns it. See the
+[operator procedure](../guides/remote-execution.md#recover-unreconciled-sessions).
+
 ## Scheduling and failover
 
 `RemoteBackend` reports the weakest state of each capability across reachable
@@ -156,8 +226,8 @@ environment before restoring. Transfers are bounded at 16 GiB.
 - Snapshots, pause and bind mounts are not carried; run them on the server
   host. A policy that requires them, or has `mounts`, is rejected with
   `SandboxCapabilityError`.
-- `Backend.reconcile` is implemented for Podman, Docker and Kubernetes. Sessions on
-  other server backends are reported as unreconciled after a crash.
+- `Backend.reconcile_recoverable` is implemented for Podman, Docker and Kubernetes.
+  Sessions on other server backends are reported as unreconciled after a crash.
 - A persistent adjacent lock file carries a nonblocking OS lock for the journal's
   lifetime. The lock is acquired before recovery and retained until owned work and
   journal closure finish. It is not a distributed lease or fencing token: all
@@ -167,11 +237,16 @@ environment before restoring. Transfers are bounded at 16 GiB.
   not cancel a blocked filesystem or SQLite operation, which can delay subsequent
   journal access even after a cleanup waiter times out.
 - Recovery depends on trusted engine or cluster ownership metadata. Kubernetes
-  workspace claim UIDs are not persisted across server restarts, while Docker and
-  Podman volumes are removed by name after label inspection. A same-labelled
-  replacement cannot always be distinguished from the original, and volume
-  inspection and removal are not atomic. Do not allow other principals to replace
-  or relabel resources in the server's ownership namespace.
+  persists the workspace claim UID and deletes with that UID as a precondition.
+  Docker and Podman volumes have no immutable identity, so a workspace volume still
+  present after a restart is left untouched and its session stays unreconciled.
+  Container, pod and Pod identities are persisted, but labels are mutable; do not
+  allow other principals to create, replace or relabel resources in the server's
+  ownership namespace.
+- Docker workspace transfer helpers and snapshot images are journaled only as
+  intents without an identity, and a present workspace volume is never deleted
+  after a restart. A crashed Docker session that used a workspace or snapshot
+  therefore always needs operator recovery.
 - The attach helper is a Python subprocess (`python -m isolattice.remote._attach`).
   On Windows, killing a virtual-environment launcher can leave the helper running
   until the server closes its WebSocket.

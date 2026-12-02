@@ -656,9 +656,6 @@ class DockerBackend(Backend):
         if policy.workspace:
             try:
                 await session._allocate_workspace()
-                if recovery is not None:
-                    assert session._volume is not None
-                    await recovery.record_resource(RecoveryResource("volume", session._volume))
             except BaseException as error:
                 await _cleanup_failed_preparation(
                     session, error, "Docker workspace allocation and cleanup failed"
@@ -673,8 +670,14 @@ class DockerBackend(Backend):
         self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
     ) -> tuple[TerminationReport, ...]:
         sandbox_id = reconcilable_id(sandbox_id)
-        if recovery is None or not recovery.ready or recovery.backend != _recovery_backend(self):
+        if recovery is None or recovery.backend != _recovery_backend(self):
             raise TerminationVerificationError("Docker recovery evidence is incomplete")
+        if not recovery.ready:
+            if recovery.boundaries:
+                raise TerminationVerificationError("Docker recovery evidence is inconsistent")
+            if all(item.kind == "docker-engine" for item in recovery.resources):
+                # Every allocation is preceded by a journaled intent, so none was requested.
+                return ()
         identities = [item for item in recovery.resources if item.kind == "docker-engine"]
         if (
             len(identities) != 1
@@ -688,14 +691,26 @@ class DockerBackend(Backend):
             raise TerminationVerificationError("Docker engine identity does not match")
         session = _DockerSession(engine, _Limits(), None, sandbox_id=sandbox_id)
         volume_name = f"isolattice-{sandbox_id}-workspace"
+        volume_intent = has_volume = False
         for item in recovery.resources:
             if item.kind == "docker-engine":
                 continue
-            if item.kind == "volume" and (
-                item.name == volume_name and item.identifier is None and item.owner_id is None
+            if (
+                item.kind in ("volume-intent", "volume")
+                and item.name == volume_name
+                and item.identifier is None
+                and item.owner_id is None
             ):
+                if item.kind == "volume":
+                    has_volume = True
+                else:
+                    volume_intent = True
                 continue
             raise TerminationVerificationError("Docker instance resource identity is ambiguous")
+        if volume_intent and not has_volume:
+            raise TerminationVerificationError(
+                "Docker workspace allocation remains uncertain without its original identity"
+            )
         session._volume = volume_name
         if await session._owned_volume():
             raise TerminationVerificationError(
@@ -1255,6 +1270,8 @@ class _DockerSession(BackendSession):
     async def _allocate_workspace(self) -> None:
         sandbox_id = self._owner()
         volume = f"isolattice-{sandbox_id}-workspace"
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("volume-intent", volume))
         self._volume = volume
         self._volume_pending = True
         labels = ["--label", f"{_OWNER_LABEL}={sandbox_id}"]
@@ -1282,6 +1299,8 @@ class _DockerSession(BackendSession):
                 self._volume_pending = False
             raise_unknown_allocation(_PRODUCT, f"workspace volume {volume}", error)
         self._volume_pending = False
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("volume", volume))
         if not await self._owned_volume():
             raise SandboxBackendError("Docker did not create the owned workspace volume")
         stdout, _ = await _invoke(
