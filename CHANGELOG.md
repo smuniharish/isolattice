@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- Advance the source version to `0.3.0`, distinct from the immutable
-  published `0.1.1` distributions, and adopt the Production/Stable classifier.
+- Release 0.3.0 with the Production/Stable classifier.
 - Enforce exclusive remote journal ownership with an OS file lock acquired
   before reconciliation and held until shutdown completes every owned cleanup.
 - Require private local journal storage, reject links and special files, and

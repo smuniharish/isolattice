@@ -21,8 +21,9 @@ can enforce each of them, or it refuses to start.
 
 !!! note "Documentation version"
 
-    These pages describe the current source checkout. The published PyPI
-    release predates some features; see [installation](getting-started/installation.md).
+    These pages describe the `main` branch. The latest PyPI release may lack
+    unreleased changes listed in the
+    [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
 
 !!! warning "Know the boundary"
 

@@ -57,11 +57,10 @@ and suppresses the exception, so telemetry never interrupts cleanup.
 
 ## OpenTelemetry metrics
 
-Install the optional extra from a source checkout and pass a meter from the
-application's provider:
+Install the optional extra and pass a meter from the application's provider:
 
 ```shell
-python -m pip install ".[otel]"
+python -m pip install "isolattice[otel]"
 ```
 
 ```python

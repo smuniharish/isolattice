@@ -1,7 +1,7 @@
 # Remote execution
 
-This optional module is available with the `remote` extra from a
-[source checkout](../getting-started/installation.md). See the
+This optional module is available with the `remote`
+[extra](../getting-started/installation.md). See the
 [remote execution guide](../guides/remote-execution.md) and the
 [remote backend protocol](../architecture/15-remote-backend-protocol.md).
 

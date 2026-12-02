@@ -6,7 +6,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue.svg" alt="Python 3.12 | 3.13 | 3.14 | 3.15">
-  <img src="https://img.shields.io/badge/status-beta-yellow.svg" alt="Development status: beta">
+  <img src="https://img.shields.io/badge/status-production%2Fstable-brightgreen.svg" alt="Development status: production/stable">
   <img src="https://img.shields.io/badge/typing-typed-blue.svg" alt="Typed">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen.svg" alt="No runtime dependencies">
   <a href="https://github.com/smuniharish/isolattice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
@@ -21,8 +21,7 @@ the owned execution boundary. The same API supports Podman, the Docker API,
 Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and Windows
 Job Objects.
 
-The source checkout is a development version and is not certified for hostile
-multi-tenant workloads.
+Isolattice is not certified for hostile multi-tenant workloads.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
@@ -113,23 +112,16 @@ page documents backend-specific restrictions.
 
 ## Installation
 
-Install from a local checkout:
+Install from PyPI:
 
 ```bash
-git clone https://github.com/smuniharish/isolattice.git
-cd isolattice
-python -m pip install .             # core, no runtime dependencies
-python -m pip install ".[s3]"       # S3 artifact storage
-python -m pip install ".[otel]"     # OpenTelemetry metrics and tracing
-python -m pip install ".[fastapi]"  # FastAPI example dependencies
-python -m pip install ".[signing]"  # Ed25519 artifact signing
-python -m pip install ".[remote]"   # Remote service and client
+python -m pip install isolattice              # core, no runtime dependencies
+python -m pip install "isolattice[s3]"        # S3 artifact storage
+python -m pip install "isolattice[otel]"      # OpenTelemetry metrics and tracing
+python -m pip install "isolattice[fastapi]"   # FastAPI example dependencies
+python -m pip install "isolattice[signing]"   # Ed25519 artifact signing
+python -m pip install "isolattice[remote]"    # Remote service and client
 ```
-
-The core is also available on PyPI with `python -m pip install isolattice`.
-PyPI 0.1.1 predates some features described here, including the native macOS
-backend and remote service, and retains its Beta classifier. Install from the
-source checkout for the features documented on this branch.
 
 Podman requires its client and an explicit connection; Docker requires its
 client and an API endpoint; Kubernetes requires `kubectl` and a kubeconfig. The
