@@ -72,7 +72,7 @@ def check_environment(*, s3: bool) -> bool:
     version = installed("isolattice")
     if version is None:
         return report(False, "isolattice is not installed: pip install isolattice")
-    report(release(version)[:2] == (0, 2), f"isolattice {version} (0.2 expected by this skill)")
+    report(release(version)[:2] == (0, 3), f"isolattice {version} (0.3 expected by this skill)")
     for distribution, (lowest, below) in S3.items():
         found = installed(distribution)
         compatible = found is not None and lowest <= release(found) < below

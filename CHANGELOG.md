@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Advance the source version to `0.2.0.dev0`, distinct from the immutable
+- Advance the source version to `0.3.0`, distinct from the immutable
   published `0.1.1` distributions, and adopt the Production/Stable classifier.
 - Enforce exclusive remote journal ownership with an OS file lock acquired
   before reconciliation and held until shutdown completes every owned cleanup.

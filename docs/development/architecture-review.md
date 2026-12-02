@@ -76,8 +76,8 @@ Lifecycle events never carry workload output, environment values or secrets.
 
 ## Release status and planned enhancements
 
-The unreleased source and the published PyPI 0.1.1 release use the Beta
-development-status classifier. This status does not certify every backend,
+The 0.3.0 source uses the Production/Stable development-status classifier; the
+published PyPI 0.1.1 release keeps Beta. This status does not certify every backend,
 configuration or workload. No backend is certified for hostile
 multi-tenant workloads, and an independent third-party security review has not
 been completed.
