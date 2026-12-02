@@ -178,25 +178,19 @@ stateDiagram-v2
     closed --> [*]
 ```
 
-### Journal schema and legacy sessions
+### Journal schema
 
-The journal records its schema in SQLite's `user_version`. Version 1 adds a
-per-session protocol marker and an audit table for operator resolutions. Opening an
-unversioned journal migrates it in one transaction, keeping all rows; a failed
-migration leaves the journal unchanged. A newer version is refused without changes.
-
-Sessions recorded before version 1 have no allocation intents, so an absent or
-incomplete preparation record proves nothing about them. They are marked legacy;
-those without completed evidence stay unreconciled without contacting the backend,
-and their detail states that operator recovery is required. Legacy sessions with
-completed evidence reconcile as before.
+The journal records its schema in SQLite's `user_version`. A new, empty file is
+initialized with the current schema. The server never migrates a journal: a file
+with any other version, or with tables but no version, is refused without changes,
+so configure a new journal file after an upgrade that changes the schema.
 
 With the server stopped, `unreconciled_sessions(journal)` lists unreconciled
 sessions, and `resolve_unreconciled_session(journal, sandbox_id, evidence=...)`
 closes one after an operator has independently verified that its resources are
 gone. Resolution never contacts or deletes backend resources. It requires 1 to 1024
-printable characters of evidence and keeps the previous state, detail, legacy flag
-and evidence in an audit record that pruning never removes. Both functions take
+printable characters of evidence and keeps the previous state, detail and evidence
+in an audit record that pruning never removes. Both functions take
 the journal's exclusive lock, so they fail while a server owns it. See the
 [operator procedure](../guides/remote-execution.md#recover-unreconciled-sessions).
 

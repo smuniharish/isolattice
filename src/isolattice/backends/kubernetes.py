@@ -77,9 +77,9 @@ _OWNER_LABEL = "io.isolattice.sandbox"
 _EXECUTION_LABEL = "io.isolattice.execution"
 _JOB_UID_LABEL = "batch.kubernetes.io/controller-uid"
 _JOB_NAME_LABEL = "batch.kubernetes.io/job-name"
-# The Job controller also sets the pre-1.27 unprefixed labels on its Pods.
-_LEGACY_JOB_UID_LABEL = "controller-uid"
-_LEGACY_JOB_NAME_LABEL = "job-name"
+# The Job controller also sets these unprefixed identity labels on its Pods.
+_UNPREFIXED_JOB_UID_LABEL = "controller-uid"
+_UNPREFIXED_JOB_NAME_LABEL = "job-name"
 _MIN_JOB_MINOR = 27
 _CONTAINER = "workload"
 _SCRATCH_VOLUME = "scratch"
@@ -1402,9 +1402,9 @@ class _KubernetesSession(BackendSession):
             # The Job controller adds exactly these identity labels to its Pods.
             allowed |= {
                 _JOB_UID_LABEL: boundary.boundary_id,
-                _LEGACY_JOB_UID_LABEL: boundary.boundary_id,
+                _UNPREFIXED_JOB_UID_LABEL: boundary.boundary_id,
                 _JOB_NAME_LABEL: boundary.name,
-                _LEGACY_JOB_NAME_LABEL: boundary.name,
+                _UNPREFIXED_JOB_NAME_LABEL: boundary.name,
             }
         if self._network is not None and any(
             allowed.get(key) != value for key, value in labels.items()

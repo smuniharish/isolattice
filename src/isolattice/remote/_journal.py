@@ -40,14 +40,12 @@ type SessionState = Literal[
     "preparing", "open", "closing", "cleanup_pending", "unreconciled", "released", "closed"
 ]
 
-# Version 1 added ``sessions.protocol`` and ``resolutions``. Sessions journaled before
-# it lack per-resource allocation intents, so ``protocol = 0`` marks them as legacy.
+# Journals are never migrated: a file with any other schema version is refused.
 _SCHEMA_VERSION = 1
-_PROTOCOL = 1
 _MAX_EVIDENCE = 1024
 
 _SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS operations (
+    """CREATE TABLE operations (
     owner TEXT NOT NULL,
     key TEXT NOT NULL,
     digest TEXT NOT NULL,
@@ -57,21 +55,20 @@ _SCHEMA = (
     created REAL NOT NULL,
     PRIMARY KEY (owner, key)
 )""",
-    """CREATE TABLE IF NOT EXISTS sessions (
+    """CREATE TABLE sessions (
     id TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
     state TEXT NOT NULL,
     detail TEXT,
-    updated REAL NOT NULL,
-    protocol INTEGER NOT NULL DEFAULT 0
+    updated REAL NOT NULL
 )""",
-    """CREATE TABLE IF NOT EXISTS recovery_sessions (
+    """CREATE TABLE recovery_sessions (
     session TEXT PRIMARY KEY,
     backend TEXT NOT NULL,
     allocation_token TEXT NOT NULL,
     ready INTEGER NOT NULL
 )""",
-    """CREATE TABLE IF NOT EXISTS recovery_resources (
+    """CREATE TABLE recovery_resources (
     session TEXT NOT NULL,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -79,7 +76,7 @@ _SCHEMA = (
     owner_id TEXT,
     PRIMARY KEY (session, kind, name)
 )""",
-    """CREATE TABLE IF NOT EXISTS recovery_boundaries (
+    """CREATE TABLE recovery_boundaries (
     session TEXT NOT NULL,
     execution TEXT NOT NULL,
     kind TEXT,
@@ -87,36 +84,32 @@ _SCHEMA = (
     identifier TEXT,
     PRIMARY KEY (session, execution)
 )""",
-    """CREATE TABLE IF NOT EXISTS resolutions (
+    """CREATE TABLE resolutions (
     session TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
     previous_state TEXT NOT NULL,
     previous_detail TEXT,
-    legacy INTEGER NOT NULL,
     evidence TEXT NOT NULL,
     resolved REAL NOT NULL
 )""",
 )
 
 
-def _migrate(connection: sqlite3.Connection) -> None:
+def _initialize(connection: sqlite3.Connection) -> None:
     with _transaction(connection):
         row = connection.execute("PRAGMA user_version").fetchone()
         version = row[0] if row is not None else None
-        if type(version) is not int or not 0 <= version <= _SCHEMA_VERSION:
-            raise SandboxBackendError("the remote journal uses an unsupported schema version")
         if version == _SCHEMA_VERSION:
             return
+        tables = connection.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
+        ).fetchone()
+        if version != 0 or tables != (0,):
+            raise SandboxBackendError(
+                "the remote journal uses an unsupported schema; configure a new journal file"
+            )
         for statement in _SCHEMA:
             connection.execute(statement)
-        columns = {
-            cast("str", column[1])
-            for column in connection.execute("PRAGMA table_info(sessions)").fetchall()
-        }
-        if "protocol" not in columns:
-            connection.execute(
-                "ALTER TABLE sessions ADD COLUMN protocol INTEGER NOT NULL DEFAULT 0"
-            )
         connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
 
@@ -254,19 +247,14 @@ class SessionRecord:
     owner: str
     state: SessionState
     detail: str | None
-    legacy: bool = False
 
 
 def _session_record(row: tuple[object, ...]) -> SessionRecord:
-    protocol = row[4]
-    if type(protocol) is not int or protocol < 0:
-        raise SandboxBackendError("the remote session journal record is invalid")
     return SessionRecord(
         cast("str", row[0]),
         cast("str", row[1]),
         cast("SessionState", row[2]),
         cast("str | None", row[3]),
-        protocol < _PROTOCOL,
     )
 
 
@@ -294,7 +282,7 @@ class Journal:
                 if connection.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
                     raise SandboxBackendError("the remote journal requires SQLite WAL mode")
                 connection.execute("PRAGMA synchronous=FULL")
-                _migrate(connection)
+                _initialize(connection)
             except BaseException as error:
                 try:
                     self._close_sync()
@@ -371,8 +359,8 @@ class Journal:
                     (owner, key, digest, session, now),
                 )
                 connection.execute(
-                    "INSERT INTO sessions VALUES (?, ?, 'preparing', NULL, ?, ?)",
-                    (session, owner, now, _PROTOCOL),
+                    "INSERT INTO sessions VALUES (?, ?, 'preparing', NULL, ?)",
+                    (session, owner, now),
                 )
                 return None
 
@@ -572,7 +560,7 @@ class Journal:
 
         def find(connection: sqlite3.Connection) -> SessionRecord | None:
             row = connection.execute(
-                "SELECT id, owner, state, detail, protocol FROM sessions WHERE id = ?",
+                "SELECT id, owner, state, detail FROM sessions WHERE id = ?",
                 (sandbox_id,),
             ).fetchone()
             return None if row is None else _session_record(row)
@@ -582,7 +570,7 @@ class Journal:
     async def unfinished_sessions(self) -> tuple[SessionRecord, ...]:
         def find(connection: sqlite3.Connection) -> tuple[SessionRecord, ...]:
             rows = connection.execute(
-                "SELECT id, owner, state, detail, protocol FROM sessions "
+                "SELECT id, owner, state, detail FROM sessions "
                 "WHERE state != 'closed' ORDER BY updated"
             ).fetchall()
             return tuple(_session_record(row) for row in rows)
@@ -592,7 +580,7 @@ class Journal:
     async def resolve(self, sandbox_id: str, evidence: str) -> None:
         """Close an unreconciled session after an operator verified its release.
 
-        The previous state, the legacy flag and the evidence are kept in an audit
+        The previous state, its detail and the evidence are kept in an audit
         record that pruning never removes. Backend resources are never touched.
         """
         if not evidence.strip() or len(evidence) > _MAX_EVIDENCE or not evidence.isprintable():
@@ -601,7 +589,7 @@ class Journal:
         def resolve(connection: sqlite3.Connection) -> None:
             with _transaction(connection):
                 row = connection.execute(
-                    "SELECT id, owner, state, detail, protocol FROM sessions WHERE id = ?",
+                    "SELECT id, owner, state, detail FROM sessions WHERE id = ?",
                     (sandbox_id,),
                 ).fetchone()
                 if row is None:
@@ -611,13 +599,12 @@ class Journal:
                     raise SandboxBackendError("only unreconciled remote sessions can be resolved")
                 now = time.time()
                 connection.execute(
-                    "INSERT INTO resolutions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO resolutions VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         record.sandbox_id,
                         record.owner,
                         record.state,
                         record.detail,
-                        int(record.legacy),
                         evidence,
                         now,
                     ),

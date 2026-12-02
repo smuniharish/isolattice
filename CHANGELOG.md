@@ -14,8 +14,8 @@
 - Journal an allocation intent before every Docker, Podman and Kubernetes resource
   request and its identity once returned, so interrupted preparations reconcile
   confirmed resources and keep uncertain allocations unreconciled.
-- Version the remote journal schema, migrate earlier journals in one transaction,
-  and hold sessions recorded before allocation intents for operator recovery.
+- Version the remote journal schema and refuse any journal with another schema
+  instead of migrating it; configure a new journal file after a schema change.
 - Add `unreconciled_sessions()` and `resolve_unreconciled_session()` for audited
   offline resolution after an operator verifies release; neither touches backend
   resources.
