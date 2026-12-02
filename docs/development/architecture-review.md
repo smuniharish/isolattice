@@ -76,7 +76,7 @@ Lifecycle events never carry workload output, environment values or secrets.
 
 ## Release status and planned enhancements
 
-Isolattice 0.3.0 uses the Production/Stable development-status classifier;
+Since 0.3.0, Isolattice uses the Production/Stable development-status classifier;
 earlier PyPI releases keep Beta. This status does not certify every backend,
 configuration or workload. No backend is certified for hostile
 multi-tenant workloads, and an independent third-party security review has not

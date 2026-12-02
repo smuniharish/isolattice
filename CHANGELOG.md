@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Show the Production/Stable status badge in the README published on PyPI.
+
 ## 0.3.0
 
 - Release 0.3.0 with the Production/Stable classifier.
