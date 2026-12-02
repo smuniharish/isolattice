@@ -17,7 +17,7 @@ compatibility: >-
   (pip install isolattice). The bundled script and templates run offline with pytest;
   a custom Backend needs its own host.
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
   documentation: "https://github.com/smuniharish/isolattice/tree/main/docs"
 ---
 
