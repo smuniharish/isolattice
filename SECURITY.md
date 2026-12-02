@@ -2,10 +2,8 @@
 
 ## Current status
 
-The current source checkout implements Podman, Docker, Kubernetes, Linux namespace,
-macOS Seatbelt, Windows AppContainer and Windows Job Object backends. The published
-PyPI 0.1.1 release predates some source features; see
-[installation](docs/getting-started/installation.md). Containers, Pods, namespaces
+Isolattice implements Podman, Docker, Kubernetes, Linux namespace, macOS Seatbelt,
+Windows AppContainer and Windows Job Object backends. Containers, Pods, namespaces
 and AppContainers share the host (or node) kernel, and Seatbelt runs as the calling
 user on the shared host kernel. Kernel, engine, runtime or cluster exploits are
 outside the threat model; the engine, cluster, image and host are trusted. No backend

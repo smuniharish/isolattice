@@ -22,7 +22,7 @@ remote = Sandbox(backend=backend, artifact_store=S3ArtifactStore(bucket="sandbox
 
 `S3ArtifactStore` needs the `s3` extra, and Ed25519 implementations need
 `signing`; see [installation](../getting-started/installation.md) for installing
-extras from the source checkout. An S3 endpoint must enforce `If-None-Match: *`
+extras. An S3 endpoint must enforce `If-None-Match: *`
 on writes and ETag `If-Match` on deletes. Test
 those conditions on the actual endpoint: a server that silently ignores
 conditional headers is not supported. RustFS is covered by the live S3 suite;

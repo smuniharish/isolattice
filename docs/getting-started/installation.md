@@ -1,27 +1,24 @@
 # Installation
 
 Isolattice needs Python 3.12 or later. The core has no runtime dependencies.
-These pages describe the current source checkout. The published PyPI 0.1.1
-release predates some features, including the native macOS backend and remote
-service. Install the source checkout to use the features documented here.
 
 === "pip"
 
     ```bash
-    python -m pip install .
-    python -m pip install ".[s3]"   # adds S3ArtifactStore
+    python -m pip install isolattice
+    python -m pip install "isolattice[s3]"   # adds S3ArtifactStore
     ```
 
 === "uv"
 
     ```bash
     uv venv
-    uv pip install .
-    uv pip install ".[s3]"         # adds S3ArtifactStore
+    uv pip install isolattice
+    uv pip install "isolattice[s3]"          # adds S3ArtifactStore
     ```
 
-For the published release, use `python -m pip install isolattice`. The extras
-below describe the source checkout; PyPI 0.1.1 offers only `s3` and `all`.
+To use unreleased changes from `main`, run `python -m pip install .` in a
+checkout instead.
 
 | Extra | Adds | Dependency |
 | --- | --- | --- |

@@ -13,8 +13,8 @@ description: >-
   does not involve isolattice.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with the isolattice 0.3 source installed
-  from a checkout. The bundled script and templates run offline with pytest;
+  Python 3.12 or newer with isolattice 0.3 installed
+  (pip install isolattice). The bundled script and templates run offline with pytest;
   a custom Backend needs its own host.
 metadata:
   version: "0.3.0"

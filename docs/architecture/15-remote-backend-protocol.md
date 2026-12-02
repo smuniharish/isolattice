@@ -4,7 +4,7 @@
 HTTP and a WebSocket. `RemoteServer` owns enforcement, sessions and cleanup;
 `RemoteBackend` is an ordinary `Backend`, so the client runtime keeps its policy
 validation, bounded streams, timeouts and verified-termination rules. Install the
-`remote` extra from a source checkout; see [installation](../getting-started/installation.md).
+`remote` extra; see [installation](../getting-started/installation.md).
 
 ## Trust model
 
