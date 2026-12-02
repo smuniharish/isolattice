@@ -4,14 +4,14 @@ build-backend = "uv_build"
 
 [project]
 name = "isolattice"
-version = "0.2.0.dev0"
+version = "0.3.0"
 description = "Asynchronous, cross-platform sandbox execution framework with explicit, verified backend capabilities."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
-  { name = "S. Muni Harish", email = "samamuniharish@gmail.com" },
+  { name = "S Muni Harish", email = "samamuniharish@gmail.com" },
 ]
 keywords = [
   "sandbox",

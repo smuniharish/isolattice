@@ -5,8 +5,8 @@
 | Property | Value |
 | --- | --- |
 | Distribution name | `isolattice` |
-| Source version | `0.2.0.dev0` (unreleased) |
-| Source development status | Beta |
+| Source version | `0.3.0` (unpublished) |
+| Source development status | Production/Stable |
 | Build backend | `uv_build>=0.13.10,<0.14` |
 | Source layout | `src/isolattice`, with `py.typed` |
 | Python | `>=3.12`; classifiers for 3.12, 3.13, 3.14 and 3.15 |
@@ -64,8 +64,7 @@ GitHub releases. CI may validate packages but does not publish to PyPI or use
 Trusted Publishing.
 
 1. Check out the intended release commit in a clean worktree. Select an
-   unpublished final version (the `.dev0` source version is not a release),
-   confirm it with `uv version --short`, reconcile it with the changelog, and
+   unpublished final version, confirm it with `uv version --short`, reconcile it with the changelog, and
    review existing CI and [security reporting requirements](../security/threat-model.md).
 2. With a fresh output directory, build both distributions and validate their
    package metadata and rendered README without executing a test suite:
