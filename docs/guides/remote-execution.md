@@ -154,6 +154,69 @@ Monitor ownership-conflict startup errors, `unreconciled` counts, repeated
 reconciliation warnings, cleanup still running and incomplete shutdown. Logs
 include exception types rather than arbitrary workload or authentication data.
 
+### Recover unreconciled sessions
+
+A session stays unreconciled when the server cannot prove its resources were
+released: an allocation whose outcome is unknown, a resource whose identity no
+longer matches the journal, a Docker or Podman workspace volume still present after
+a restart, an unavailable engine or cluster, or a legacy session recorded before
+the journal's allocation intents (its detail says that operator recovery is
+required). The server keeps retrying, keeps the session's capacity and never
+deletes anything it cannot attribute. See
+[preparation recovery](../architecture/15-remote-backend-protocol.md#preparation-recovery).
+
+```mermaid
+flowchart TD
+    A[Session unreconciled] --> B{Transient engine or cluster failure?}
+    B -- yes --> C[Fix it; the server retries automatically]
+    B -- no --> D[Stop the server]
+    D --> E[List sessions with unreconciled_sessions]
+    E --> F[Inventory resources labelled with the sandbox ID]
+    F --> G{Resource proven to be the session's own?}
+    G -- yes --> H[Delete it with the engine or cluster tools]
+    G -- no --> I[Leave it; investigate ownership]
+    H --> J[Verify that nothing labelled with the sandbox ID remains]
+    J --> K[resolve_unreconciled_session with the evidence]
+    K --> L[Restart the server]
+```
+
+1. Stop the server; the operator functions take the journal's exclusive lock and
+   fail while it is running.
+2. List the sessions:
+
+    ```python
+    import asyncio
+    from isolattice.remote import unreconciled_sessions
+
+    for session in asyncio.run(unreconciled_sessions("/srv/isolattice/journal.sqlite3")):
+        print(session.sandbox_id, session.owner, session.legacy, session.detail)
+    ```
+
+3. Inventory the backend by the sandbox label, for example
+   `docker ps -a --filter label=io.isolattice.sandbox=<id>` and the matching
+   `volume ls` and `image ls`, `podman ps -a`, `podman pod ls` and `podman volume ls`
+   with the same filter, or `kubectl get pods,jobs,networkpolicies,pvc -n <namespace>
+   -l io.isolattice.sandbox=<id>`. Delete only resources you have confirmed belong to
+   that session, then repeat the inventory until it is empty.
+4. Record how you verified the release:
+
+    ```python
+    from isolattice.remote import resolve_unreconciled_session
+
+    asyncio.run(
+        resolve_unreconciled_session(
+            "/srv/isolattice/journal.sqlite3",
+            "<sandbox id>",
+            evidence="2025-01-01 ops: docker ps/volume ls/image ls by sandbox label empty",
+        )
+    )
+    ```
+
+Resolution only closes the journal record; it never touches backend resources,
+and only an `unreconciled` session can be resolved. The previous state, detail,
+legacy flag and evidence remain in the journal's `resolutions` audit table. Do not
+put secrets in the evidence.
+
 ## Connect a client
 
 ```python
@@ -232,7 +295,7 @@ class NoNetwork(RemoteAdmission):
 | Client host disappears | Heartbeats stop; the server starts session cleanup when the lease expires |
 | Attach WebSocket drops | The execution fails with `SandboxBackendError` and the server owns boundary cleanup; it is never reported as a clean exit |
 | Cleanup exceeds the deadline | The waiter receives `TerminationVerificationError`; cleanup remains owned and can be joined or retried |
-| Server process crashes | The restarted server answers interrupted operations with HTTP 503 and reconciles open sessions by owned labels |
+| Server process crashes | The restarted server answers interrupted operations with HTTP 503 and reconciles unfinished sessions from journaled identities; sessions it cannot prove released stay unreconciled |
 | Termination cannot be verified | `TerminationVerificationError` with the server's report |
 
 ## Limitations
@@ -245,8 +308,9 @@ class NoNetwork(RemoteAdmission):
   `restore(key)` in a session on another; the receiving server refuses an
   incompatible recorded environment. Established TCP connections are closed with
   crun and make the checkpoint fail with runc (see [checkpoints](checkpoints.md)).
-- Crash reconciliation needs `Backend.reconcile`, implemented for Podman, Docker and
-  Kubernetes. Other server backends report such sessions as unreconciled.
+- Crash reconciliation needs `Backend.reconcile_recoverable`, implemented for
+  Podman, Docker and Kubernetes. Other server backends report such sessions as
+  unreconciled.
 - The journal requires exclusive server ownership. Recovery also depends on trusted
   engine or cluster ownership metadata, including the identity limitations in the
   [protocol](../architecture/15-remote-backend-protocol.md#limitations).

@@ -135,14 +135,22 @@ Snapshots are cold filesystem state, never process memory. A root snapshot exclu
 - Only containers carrying both `io.isolattice.sandbox` and `io.isolattice.execution`
   labels, and volumes and images carrying the `io.isolattice.sandbox` label, are
   removed.
-- Use a dedicated engine or restrict its API to the Isolattice operator. During
-  restart recovery the original container IDs and volume identities are not
-  persisted. Docker volumes are inspected and removed by name; labels are mutable
-  and inspection and deletion are not atomic. A same-labelled replacement can be
-  mistaken for the original. Do not let another principal create, relabel, replace
-  or delete Isolattice resources, and resolve ambiguous resources manually before
-  restarting recovery. A present volume with missing or wrong owner labels fails
-  cleanup rather than being treated as absent.
+- Use a dedicated engine or restrict its API to the Isolattice operator. Labels are
+  mutable, so do not let another principal create, relabel, replace or delete
+  Isolattice resources.
+- In-process cleanup removes the workspace volume by name after checking its owner
+  and per-session allocation labels; inspection and removal are not atomic. A
+  present volume with missing or wrong labels fails cleanup rather than being
+  treated as absent.
+- Restart recovery through the [remote service](remote.md) uses only journaled
+  evidence: the engine's daemon ID and each execution's container ID, checked
+  against the container's labels. Docker has no immutable volume identity, so a
+  workspace volume still present after a restart is left untouched, as is any
+  owned volume or image the journal does not record. Workspace transfer helpers
+  and snapshot images are journaled without an identity, so a crashed session that
+  used them is never reconciled automatically. Such sessions stay unreconciled
+  until an operator verifies and removes the resources and
+  [resolves the session](../guides/remote-execution.md#recover-unreconciled-sessions).
 
 ## Live testing
 

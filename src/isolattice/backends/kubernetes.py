@@ -693,8 +693,14 @@ class KubernetesBackend(Backend):
         self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
     ) -> tuple[TerminationReport, ...]:
         sandbox_id = reconcilable_id(sandbox_id)
-        if recovery is None or not recovery.ready or recovery.backend != _recovery_backend(self):
+        if recovery is None or recovery.backend != _recovery_backend(self):
             raise TerminationVerificationError("Kubernetes recovery evidence is incomplete")
+        if not recovery.ready:
+            if recovery.boundaries:
+                raise TerminationVerificationError("Kubernetes recovery evidence is inconsistent")
+            if all(resource.kind == "namespace" for resource in recovery.resources):
+                # Every allocation is preceded by a journaled intent, so none was requested.
+                return ()
         cluster = await self._probe()
         namespaces = [resource for resource in recovery.resources if resource.kind == "namespace"]
         if (
@@ -724,9 +730,20 @@ class KubernetesBackend(Backend):
                 item.identifier, item.name, sandbox_id, item.execution_id, start_requested=True
             )
         claim: RecoveryResource | None = None
+        claim_intent = False
         network_intents: dict[str, str] = {}
         for resource in recovery.resources:
             if resource.kind == "namespace":
+                continue
+            if resource.kind == "pvc-intent":
+                if (
+                    claim_intent
+                    or resource.name != _claim_name(sandbox_id)
+                    or resource.identifier is not None
+                    or resource.owner_id is not None
+                ):
+                    raise TerminationVerificationError("Kubernetes workspace intent is invalid")
+                claim_intent = True
                 continue
             if resource.kind == "networkpolicy-intent":
                 boundary = boundaries.get(resource.owner_id or "")
@@ -775,6 +792,10 @@ class KubernetesBackend(Backend):
             raise TerminationVerificationError("Kubernetes Job Pod identity is incomplete")
         if set(network_intents) != set(session._network_uids):
             raise TerminationVerificationError("Kubernetes NetworkPolicy identity is incomplete")
+        if claim_intent and claim is None:
+            raise TerminationVerificationError(
+                "Kubernetes workspace allocation remains uncertain without its original UID"
+            )
 
         # Inspect every recorded object before deleting anything. Name-only or
         # owner-labelled objects without an original UID never become evidence.
@@ -910,6 +931,8 @@ class _KubernetesSession(BackendSession):
         }
         if storage_class is not None:
             spec["storageClassName"] = storage_class
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("pvc-intent", name))
         manifest = {
             "apiVersion": "v1",
             "kind": "PersistentVolumeClaim",
@@ -944,6 +967,8 @@ class _KubernetesSession(BackendSession):
             raise_unknown_allocation(_PRODUCT, f"PersistentVolumeClaim {name}", error)
         self._claim_uid = uid
         self._claim_pending = False
+        if self._recovery is not None:
+            await self._recovery.record_resource(RecoveryResource("pvc", name, uid))
         labels = mapping(metadata.get("labels"), _PRODUCT, "PersistentVolumeClaim labels")
         applied = mapping(claim.get("spec"), _PRODUCT, "PersistentVolumeClaim spec")
         resources = mapping(applied.get("resources"), _PRODUCT, "claim resources")
@@ -964,8 +989,6 @@ class _KubernetesSession(BackendSession):
             raise SandboxCapabilityError(
                 "Kubernetes did not admit the requested owned workspace claim"
             )
-        if self._recovery is not None:
-            await self._recovery.record_resource(RecoveryResource("pvc", name, uid))
         self._claim_ready = True
 
     @override

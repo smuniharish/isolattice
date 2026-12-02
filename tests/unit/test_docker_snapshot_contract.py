@@ -23,7 +23,7 @@ from isolattice import (
     SandboxPolicy,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, RecoveryContext, RecoveryResource
 from isolattice.backends import _cli, docker
 from isolattice.commands import SubprocessRunner
 
@@ -236,6 +236,46 @@ def _boundary() -> Boundary:
 
 def _verbs(fake: FakeDocker) -> list[str]:
     return [fake._verb(call) for call in fake.calls]
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_workspace_allocation_journals_intent_before_and_identity_after_creation(
+    monkeypatch: pytest.MonkeyPatch, uncertain: bool
+) -> None:
+    fake = FakeDocker()
+    if uncertain:
+        fake.failing.add("volume create")
+    monkeypatch.setattr(docker, "_invoke", fake.invoke)
+    events: list[tuple[str, int]] = []
+
+    async def record(resource: RecoveryResource) -> None:
+        events.append((resource.kind, len(fake.calls)))
+
+    context = RecoveryContext("ab" * 32, record)
+    fake.volume_labels = {
+        _OWNER: _SANDBOX,
+        docker._ALLOCATION_LABEL: context.resource_token("volume", _VOLUME),
+    }
+    session = docker._DockerSession(
+        _engine(),
+        docker._Limits(),
+        None,
+        sandbox_id=_SANDBOX,
+        recovery=context,
+    )
+    if uncertain:
+        with pytest.raises(TerminationVerificationError, match="without its original identity"):
+            asyncio.run(session._allocate_workspace())
+        assert events == [("volume-intent", 0)]
+        return
+    asyncio.run(session._allocate_workspace())
+    create = next(
+        index for index, call in enumerate(fake.calls) if call[:2] == ("volume", "create")
+    )
+    helper = next(index for index, call in enumerate(fake.calls) if call[0] == "create")
+    assert events[0] == ("volume-intent", 0)
+    assert events[1][0] == "volume"
+    assert create < events[1][1] <= helper
 
 
 def test_workspace_allocation_seeds_ownership_through_a_hardened_helper(

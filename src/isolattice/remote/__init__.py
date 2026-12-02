@@ -14,7 +14,15 @@ from ._placement import (
     RoundRobinPlacement,
 )
 from .client import RemoteBackend, RemoteEndpoint
-from .server import Authenticator, RemoteAdmission, RemoteServer, TokenAuthenticator
+from .server import (
+    Authenticator,
+    RemoteAdmission,
+    RemoteServer,
+    TokenAuthenticator,
+    UnreconciledSession,
+    resolve_unreconciled_session,
+    unreconciled_sessions,
+)
 
 __all__ = [
     "Authenticator",
@@ -29,4 +37,7 @@ __all__ = [
     "RemoteServer",
     "RoundRobinPlacement",
     "TokenAuthenticator",
+    "UnreconciledSession",
+    "resolve_unreconciled_session",
+    "unreconciled_sessions",
 ]
