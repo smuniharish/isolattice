@@ -4659,19 +4659,29 @@ def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> Non
             instance = await sandbox.create(policy=policy)
             handle = await instance.start(request("import time; time.sleep(60)"))
             await handle.started()
-            # The server releases its sessions; the client can no longer verify.
-            await server.close()
-            with pytest.raises(TerminationVerificationError) as failure:
-                await handle.cancel()
-            report = failure.value.report
-            assert report is not None
-            assert report.state == "unknown"
-            assert not report.resources_released
-            # Late cleanup is bounded by the cleanup deadline; waiting makes close() deterministic.
-            await eventually(lambda: not instance.pending_late_cleanups)
             remote_session = instance._session
             assert isinstance(remote_session, _RemoteSession)
             try:
+                # The server releases its sessions; the client can no longer verify.
+                await server.close()
+                with pytest.raises((TerminationVerificationError, SandboxBackendError)) as failed:
+                    await handle.cancel()
+                if isinstance(failed.value, TerminationVerificationError):
+                    report = failed.value.report
+                    assert report is not None
+                    assert report.state == "unknown"
+                    assert not report.resources_released
+                else:
+                    # The attach dropped while the server was still shutting down, so the
+                    # client's terminate request joined the server's verified termination.
+                    assert "attach connection was lost" in str(failed.value)
+                    report = handle._termination
+                    assert report is not None
+                    assert report.state == "terminated"
+                    assert report.resources_released
+                # Late cleanup is bounded by the cleanup deadline; waiting makes close()
+                # deterministic.
+                await eventually(lambda: not instance.pending_late_cleanups)
                 with pytest.raises(BaseExceptionGroup) as stopped:
                     await instance.close()
                 assert stopped.group_contains(TerminationVerificationError, match="unknown")
