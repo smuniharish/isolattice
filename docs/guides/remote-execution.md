@@ -159,9 +159,8 @@ include exception types rather than arbitrary workload or authentication data.
 A session stays unreconciled when the server cannot prove its resources were
 released: an allocation whose outcome is unknown, a resource whose identity no
 longer matches the journal, a Docker or Podman workspace volume still present after
-a restart, an unavailable engine or cluster, or a legacy session recorded before
-the journal's allocation intents (its detail says that operator recovery is
-required). The server keeps retrying, keeps the session's capacity and never
+a restart, or an unavailable engine or cluster. The server keeps retrying, keeps
+the session's capacity and never
 deletes anything it cannot attribute. See
 [preparation recovery](../architecture/15-remote-backend-protocol.md#preparation-recovery).
 
@@ -189,7 +188,7 @@ flowchart TD
     from isolattice.remote import unreconciled_sessions
 
     for session in asyncio.run(unreconciled_sessions("/srv/isolattice/journal.sqlite3")):
-        print(session.sandbox_id, session.owner, session.legacy, session.detail)
+        print(session.sandbox_id, session.owner, session.detail)
     ```
 
 3. Inventory the backend by the sandbox label, for example
@@ -213,8 +212,8 @@ flowchart TD
     ```
 
 Resolution only closes the journal record; it never touches backend resources,
-and only an `unreconciled` session can be resolved. The previous state, detail,
-legacy flag and evidence remain in the journal's `resolutions` audit table. Do not
+and only an `unreconciled` session can be resolved. The previous state, detail
+and evidence remain in the journal's `resolutions` audit table. Do not
 put secrets in the evidence.
 
 ## Connect a client

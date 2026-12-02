@@ -152,9 +152,9 @@ def test_incompatible_contract_fails_at_class_definition() -> None:
 
 
 @pytest.mark.parametrize("base", [Backend, BackendSession, ResourceController])
-def test_legacy_cleanup_contract_is_rejected(base: type[ExtensionPoint]) -> None:
+def test_outdated_cleanup_contract_is_rejected(base: type[ExtensionPoint]) -> None:
     with pytest.raises(TypeError, match="contract 1"):
-        type("Legacy", (base,), {"contract_version": 1})
+        type("Outdated", (base,), {"contract_version": 1})
 
 
 @pytest.mark.parametrize("version", [None, 0, -1, True, 1.0, "1"])

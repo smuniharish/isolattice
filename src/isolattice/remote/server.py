@@ -1772,17 +1772,10 @@ class RemoteServer:
                     del self._tickets[key]
         raise_combined("remote session cleanup failed", *failures)
 
-    async def _reconcile_lost(self) -> None:
-        await asyncio.shield(self._start_reconciliation())
-
     async def _reconcile_record(self, record: SessionRecord) -> None:
         if record.state != "released":
             try:
                 evidence = await self._journal.recovery(record.sandbox_id)
-                if record.legacy and (evidence is None or not evidence.ready):
-                    raise TerminationVerificationError(
-                        "the session predates allocation intents; operator recovery is required"
-                    )
                 if evidence is not None and evidence.backend != _recovery_backend(self._backend):
                     raise TerminationVerificationError(
                         "remote recovery evidence belongs to a different backend"
@@ -1798,8 +1791,6 @@ class RemoteServer:
                     _require_terminated(report, report.boundary_id)
             except Exception as error:
                 reason = f"reconciliation failed: {type(error).__name__}"
-                if record.legacy:
-                    reason += "; legacy session requires operator recovery"
                 self._unreconciled[record.sandbox_id] = reason
                 try:
                     await self._journal.set_session(record.sandbox_id, "unreconciled", reason)
@@ -1933,14 +1924,11 @@ class UnreconciledSession:
         sandbox_id: The remote session identifier, also used in backend resource names.
         owner: The authenticated owner the session belongs to.
         detail: The recorded reason; exception types only, never workload data.
-        legacy: ``True`` when the session predates per-resource allocation intents,
-            so automatic recovery cannot prove what it allocated.
     """
 
     sandbox_id: str
     owner: str
     detail: str | None
-    legacy: bool
 
 
 async def _with_journal[T](
@@ -1980,7 +1968,7 @@ async def unreconciled_sessions(
 
     async def find(store: Journal) -> tuple[UnreconciledSession, ...]:
         return tuple(
-            UnreconciledSession(record.sandbox_id, record.owner, record.detail, record.legacy)
+            UnreconciledSession(record.sandbox_id, record.owner, record.detail)
             for record in await store.unfinished_sessions()
             if record.state == "unreconciled"
         )
@@ -1994,7 +1982,7 @@ async def resolve_unreconciled_session(
     """Close an unreconciled session after independently verifying its release.
 
     This only updates the journal; it never contacts or deletes backend resources.
-    The previous state, legacy flag and ``evidence`` are kept in a permanent audit
+    The previous state, its detail and ``evidence`` are kept in a permanent audit
     record. Opening the journal takes its exclusive ownership lock, so stop the
     server first.
 

@@ -1075,9 +1075,9 @@ def job_pod(
                 kubernetes._OWNER_LABEL: SANDBOX,
                 kubernetes._EXECUTION_LABEL: EXECUTION,
                 kubernetes._JOB_UID_LABEL: POD_UID,
-                kubernetes._LEGACY_JOB_UID_LABEL: POD_UID,
+                kubernetes._UNPREFIXED_JOB_UID_LABEL: POD_UID,
                 kubernetes._JOB_NAME_LABEL: NAME,
-                kubernetes._LEGACY_JOB_NAME_LABEL: NAME,
+                kubernetes._UNPREFIXED_JOB_NAME_LABEL: NAME,
             },
             "ownerReferences": owner
             if owner is not None
@@ -1233,7 +1233,7 @@ def test_weakened_job_pod_admission_is_rejected(
     "labels",
     [
         {kubernetes._JOB_UID_LABEL: "ffffffff-0b0a-4908-8706-050403020100"},
-        {kubernetes._LEGACY_JOB_NAME_LABEL: "other"},
+        {kubernetes._UNPREFIXED_JOB_NAME_LABEL: "other"},
         {"app": "web"},
     ],
 )

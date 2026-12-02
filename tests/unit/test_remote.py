@@ -736,42 +736,19 @@ def test_journal_crash_does_not_commit_partial_allocation_evidence(
     asyncio.run(check())
 
 
-_PRE_RECOVERY_SCHEMA = (
-    "CREATE TABLE operations (owner TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, "
-    "state TEXT NOT NULL, response TEXT, session TEXT, created REAL NOT NULL, "
-    "PRIMARY KEY (owner, key))",
-    "CREATE TABLE sessions (id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, "
-    "detail TEXT, updated REAL NOT NULL)",
-)
-_UNVERSIONED_RECOVERY_SCHEMA = (
-    *_PRE_RECOVERY_SCHEMA,
-    "CREATE TABLE recovery_sessions (session TEXT PRIMARY KEY, backend TEXT NOT NULL, "
-    "allocation_token TEXT NOT NULL, ready INTEGER NOT NULL)",
-    "CREATE TABLE recovery_resources (session TEXT NOT NULL, kind TEXT NOT NULL, "
-    "name TEXT NOT NULL, identifier TEXT, owner_id TEXT, PRIMARY KEY (session, kind, name))",
-    "CREATE TABLE recovery_boundaries (session TEXT NOT NULL, execution TEXT NOT NULL, "
-    "kind TEXT, name TEXT, identifier TEXT, PRIMARY KEY (session, execution))",
-)
-
-
-def _previous_journal(
-    path: Path, schema: Sequence[str], *statements: str | tuple[str, tuple[str, ...]]
-) -> None:
-    """Write a journal exactly as an earlier, unversioned release left it."""
+def _foreign_journal(path: Path, *statements: str) -> None:
+    """Write a journal that this release did not create."""
     os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     connection = sqlite3.connect(path)
     try:
         with connection:
-            for statement in (*schema, *statements):
-                if isinstance(statement, str):
-                    connection.execute(statement)
-                else:
-                    connection.execute(*statement)
+            for statement in statements:
+                connection.execute(statement)
     finally:
         connection.close()
 
 
-def _schema_state(path: Path) -> tuple[int, set[str], set[str]]:
+def _schema_state(path: Path) -> tuple[int, set[str]]:
     connection = sqlite3.connect(path)
     try:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -779,10 +756,9 @@ def _schema_state(path: Path) -> tuple[int, set[str], set[str]]:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(sessions)")}
     finally:
         connection.close()
-    return version, tables, columns
+    return version, tables
 
 
 def test_fresh_journal_uses_the_current_schema(tmp_path: Path) -> None:
@@ -790,18 +766,18 @@ def test_fresh_journal_uses_the_current_schema(tmp_path: Path) -> None:
         path = tmp_path / "fresh.sqlite3"
         journal = Journal(path)
         await journal.open()
-        try:
-            sandbox_id = uuid.uuid4().hex
-            await journal.begin_operation("alice", "key", "digest", sandbox_id)
-            record = await journal.session(sandbox_id)
-            assert record is not None
-            assert not record.legacy
-        finally:
-            await journal.close()
-        version, tables, columns = _schema_state(path)
-        assert version == 1
-        assert {"resolutions", "recovery_sessions"} <= tables
-        assert "protocol" in columns
+        await journal.close()
+        assert _schema_state(path) == (
+            1,
+            {
+                "operations",
+                "sessions",
+                "recovery_sessions",
+                "recovery_resources",
+                "recovery_boundaries",
+                "resolutions",
+            },
+        )
         reopened = Journal(path)
         await reopened.open()
         await reopened.close()
@@ -811,97 +787,26 @@ def test_fresh_journal_uses_the_current_schema(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "schema", [_PRE_RECOVERY_SCHEMA, _UNVERSIONED_RECOVERY_SCHEMA], ids=["pre-recovery", "recovery"]
+    "statements",
+    [
+        ("CREATE TABLE sessions (id TEXT PRIMARY KEY)",),
+        ("CREATE TABLE sessions (id TEXT PRIMARY KEY)", "PRAGMA user_version = 2"),
+        ("PRAGMA user_version = 2",),
+    ],
+    ids=["unversioned", "newer", "newer-empty"],
 )
-def test_journal_migration_preserves_history_and_marks_unfinished_sessions_legacy(
-    tmp_path: Path, schema: Sequence[str]
+def test_journal_refuses_other_schemas_without_modifying_them(
+    tmp_path: Path, statements: tuple[str, ...]
 ) -> None:
     async def check() -> None:
-        path = tmp_path / "previous.sqlite3"
-        _previous_journal(
-            path,
-            schema,
-            "INSERT INTO operations VALUES ('alice', 'k1', 'd', 'completed', '{}', 'old-open', 1)",
-            "INSERT INTO operations VALUES ('alice', 'k2', 'd', 'completed', '{}', 'old-done', 1)",
-            "INSERT INTO sessions VALUES ('old-open', 'alice', 'open', NULL, 1)",
-            "INSERT INTO sessions VALUES ('old-done', 'alice', 'closed', 'released', 1)",
-        )
-        journal = Journal(path)
-        await journal.open()
-        try:
-            [unfinished] = await journal.unfinished_sessions()
-            assert (unfinished.sandbox_id, unfinished.state, unfinished.legacy) == (
-                "old-open",
-                "open",
-                True,
-            )
-            closed = await journal.session("old-done")
-            assert closed is not None
-            assert (closed.state, closed.detail, closed.legacy) == ("closed", "released", True)
-            assert await journal.recovery("old-open") is None
-            operation = await journal.operation("alice", "k2")
-            assert operation is not None
-            assert operation.state == "completed"
-            current = uuid.uuid4().hex
-            await journal.begin_operation("alice", "k3", "d", current)
-            record = await journal.session(current)
-            assert record is not None
-            assert not record.legacy
-        finally:
-            await journal.close()
-        version, tables, columns = _schema_state(path)
-        assert version == 1
-        assert {"resolutions", "recovery_boundaries"} <= tables
-        assert "protocol" in columns
-
-    asyncio.run(check())
-
-
-def test_failed_journal_migration_rolls_back_and_releases_ownership(tmp_path: Path) -> None:
-    async def check() -> None:
-        path = tmp_path / "conflicting.sqlite3"
-        # An index occupies the name of a table the migration creates.
-        _previous_journal(
-            path,
-            _PRE_RECOVERY_SCHEMA,
-            "INSERT INTO sessions VALUES ('old-open', 'alice', 'open', NULL, 1)",
-            "CREATE INDEX resolutions ON sessions(owner)",
-        )
-        journal = Journal(path)
-        with pytest.raises(sqlite3.OperationalError, match="resolutions"):
-            await journal.open()
-        version, tables, columns = _schema_state(path)
-        assert version == 0
-        assert tables == {"operations", "sessions"}
-        assert "protocol" not in columns
-        connection = sqlite3.connect(path)
-        try:
-            connection.execute("DROP INDEX resolutions")
-            connection.commit()
-        finally:
-            connection.close()
-        await journal.open()
-        try:
-            [record] = await journal.unfinished_sessions()
-            assert (record.sandbox_id, record.legacy) == ("old-open", True)
-        finally:
-            await journal.close()
-
-    asyncio.run(check())
-
-
-def test_journal_refuses_a_newer_schema_without_modifying_it(tmp_path: Path) -> None:
-    async def check() -> None:
-        path = tmp_path / "newer.sqlite3"
-        _previous_journal(path, _UNVERSIONED_RECOVERY_SCHEMA, "PRAGMA user_version = 2")
+        path = tmp_path / "foreign.sqlite3"
+        _foreign_journal(path, *statements)
+        before = _schema_state(path)
         for _ in range(2):
             # The second attempt proves that the refused open released ownership.
-            with pytest.raises(SandboxBackendError, match="unsupported schema version"):
+            with pytest.raises(SandboxBackendError, match="unsupported schema"):
                 await Journal(path).open()
-        version, tables, columns = _schema_state(path)
-        assert version == 2
-        assert "resolutions" not in tables
-        assert "protocol" not in columns
+        assert _schema_state(path) == before
 
     asyncio.run(check())
 
@@ -909,50 +814,40 @@ def test_journal_refuses_a_newer_schema_without_modifying_it(tmp_path: Path) -> 
 def test_journal_resolution_requires_evidence_and_keeps_an_audit_record(tmp_path: Path) -> None:
     async def check() -> None:
         path = tmp_path / "resolution.sqlite3"
-        _previous_journal(
-            path,
-            _PRE_RECOVERY_SCHEMA,
-            "INSERT INTO sessions VALUES ('old-open', 'alice', 'unreconciled', 'lost', 1)",
-        )
         journal = Journal(path)
         await journal.open()
         try:
+            lost = uuid.uuid4().hex
+            await journal.begin_operation("alice", "lost", "digest", lost)
+            await journal.set_session(lost, "unreconciled", "lost")
             current = uuid.uuid4().hex
             await journal.begin_operation("alice", "key", "digest", current)
             for evidence in ("", "   ", "x" * 1025, "line\nbreak"):
                 with pytest.raises(ValueError, match="evidence"):
-                    await journal.resolve("old-open", evidence)
+                    await journal.resolve(lost, evidence)
             with pytest.raises(SandboxBackendError, match="only unreconciled"):
                 await journal.resolve(current, "inventory checked")
             with pytest.raises(SandboxBackendError, match="missing"):
                 await journal.resolve(uuid.uuid4().hex, "inventory checked")
-            await journal.resolve("old-open", "podman ps -a --filter label=... was empty")
-            record = await journal.session("old-open")
+            await journal.resolve(lost, "podman ps -a --filter label=... was empty")
+            record = await journal.session(lost)
             assert record is not None
             assert (record.state, record.detail) == ("closed", "operator resolved")
             with pytest.raises(SandboxBackendError, match="only unreconciled"):
-                await journal.resolve("old-open", "again")
+                await journal.resolve(lost, "again")
             await journal.prune(float("inf"))
-            assert await journal.session("old-open") is None
+            assert await journal.session(lost) is None
         finally:
             await journal.close()
         connection = sqlite3.connect(path)
         try:
             audit = connection.execute(
-                "SELECT session, owner, previous_state, previous_detail, legacy, evidence "
-                "FROM resolutions"
+                "SELECT session, owner, previous_state, previous_detail, evidence FROM resolutions"
             ).fetchall()
         finally:
             connection.close()
         assert audit == [
-            (
-                "old-open",
-                "alice",
-                "unreconciled",
-                "lost",
-                1,
-                "podman ps -a --filter label=... was empty",
-            )
+            (lost, "alice", "unreconciled", "lost", "podman ps -a --filter label=... was empty")
         ]
 
     asyncio.run(check())
@@ -967,61 +862,41 @@ async def _exit_retaining_server(server: RemoteServer, path: Path) -> None:
     await server._journal.close()
 
 
-def test_legacy_sessions_require_operator_resolution_without_backend_contact(
+def test_operator_resolves_unreconciled_sessions_only_while_the_server_is_stopped(
     tmp_path: Path,
 ) -> None:
     async def check() -> None:
-        path = tmp_path / "legacy.sqlite3"
-        backend_name = f"{ServedBackend.__module__}:{ServedBackend.__qualname__}"
-        _previous_journal(
-            path,
-            _UNVERSIONED_RECOVERY_SCHEMA,
-            "INSERT INTO sessions VALUES ('no-evidence', 'alice', 'open', NULL, 1)",
-            "INSERT INTO sessions VALUES ('interrupted', 'alice', 'preparing', NULL, 2)",
-            ("INSERT INTO recovery_sessions VALUES ('interrupted', ?, 't', 0)", (backend_name,)),
-            "INSERT INTO recovery_resources VALUES ('interrupted', 'pvc', 'c', 'uid', NULL)",
-            "INSERT INTO sessions VALUES ('prepared', 'alice', 'open', NULL, 3)",
-            ("INSERT INTO recovery_sessions VALUES ('prepared', ?, 't', 1)", (backend_name,)),
-        )
+        path = tmp_path / "operator.sqlite3"
+        journal = Journal(path)
+        await journal.open()
+        sandbox_id = uuid.uuid4().hex
+        try:
+            await journal_session(journal, ServedBackend, "k" * 16, "d", sandbox_id)
+            await journal.set_session(sandbox_id, "open")
+        finally:
+            await journal.close()
         backend = ServedBackend()
-        for attempt in range(2):
-            server = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
-            await server.start()
-            with pytest.raises(TerminationVerificationError, match="remain unreconciled"):
-                await server.close()
-            await _exit_retaining_server(server, path)
-            # Repeated recovery never contacts the backend for unprovable sessions.
-            assert backend.reconciled == ["prepared"], attempt
-        unreconciled = await unreconciled_sessions(path)
-        assert {session.sandbox_id for session in unreconciled} == {"no-evidence", "interrupted"}
-        assert all(
-            isinstance(session, UnreconciledSession)
-            and session.legacy
-            and session.owner == "alice"
-            and session.detail is not None
-            and "operator recovery" in session.detail
-            for session in unreconciled
-        )
-        with pytest.raises(TypeError, match="evidence"):
-            await resolve_unreconciled_session(path, "interrupted", evidence=None)  # type: ignore[arg-type]
-        await resolve_unreconciled_session(
-            path, "interrupted", evidence="kubectl get pvc c reported NotFound"
-        )
-        assert [session.sandbox_id for session in await unreconciled_sessions(path)] == [
-            "no-evidence"
-        ]
+        backend.reconcile_error = SandboxBackendError("sensitive engine detail")
         server = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
         await server.start()
         try:
             with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
-                await unreconciled_sessions(path)
-            with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
-                await resolve_unreconciled_session(path, "no-evidence", evidence="checked")
+                await resolve_unreconciled_session(path, sandbox_id, evidence="checked")
         finally:
             with pytest.raises(TerminationVerificationError, match="remain unreconciled"):
                 await server.close()
             await _exit_retaining_server(server, path)
-        assert backend.reconciled == ["prepared"]
+        assert await unreconciled_sessions(path) == (
+            UnreconciledSession(sandbox_id, "alice", "reconciliation failed: SandboxBackendError"),
+        )
+        with pytest.raises(TypeError, match="evidence"):
+            await resolve_unreconciled_session(path, sandbox_id, evidence=None)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="sandbox_id"):
+            await resolve_unreconciled_session(path, "", evidence="checked")
+        await resolve_unreconciled_session(
+            path, sandbox_id, evidence="podman ps -a --filter label=... was empty"
+        )
+        assert await unreconciled_sessions(path) == ()
 
     asyncio.run(check())
 
@@ -1143,7 +1018,7 @@ def test_process_death_during_preparation_recovers_only_durable_allocation_evide
                 await server.close()
             await _exit_retaining_server(server, path)
             [unreconciled] = await unreconciled_sessions(path)
-            assert (unreconciled.sandbox_id, unreconciled.legacy) == (sandbox_id, False)
+            assert unreconciled.sandbox_id == sandbox_id
         # Shutdown retries an unreconciled session; every attempt sees the same evidence.
         evidence = backend.evidence[0]
         assert len(backend.evidence) == (1 if stage == "confirmed" else 2)
@@ -1797,7 +1672,7 @@ def test_nested_uncertain_preparation_never_fails_over(
             assert "sensitive cancellation detail" not in caplog.text
             with pytest.raises(TerminationVerificationError):
                 await remote.reconcile(sandbox_id, QUICK)
-            await first._reconcile_lost()
+            await first._start_reconciliation()
             await remote.reconcile(sandbox_id, QUICK)
             assert len(uncertain.reconciled) == 1
 
@@ -2633,7 +2508,7 @@ def test_preparation_preserves_failure_when_journal_update_fails(
                 assert sandbox_id in server.unreconciled
             finally:
                 journal_fails = False
-            await server._reconcile_lost()
+            await server._start_reconciliation()
             assert sandbox_id not in server.unreconciled
 
     asyncio.run(check())
@@ -4066,7 +3941,7 @@ def test_verified_reconciliation_survives_journal_failure_and_restart(
         try:
             try:
                 with pytest.raises(OSError, match="finalization"):
-                    await server._reconcile_lost()
+                    await server._start_reconciliation()
                 assert backend.reconciled == [sandbox_id]
                 assert sandbox_id in server.unreconciled
                 record = await server._journal.session(sandbox_id)
@@ -4074,7 +3949,7 @@ def test_verified_reconciliation_survives_journal_failure_and_restart(
                 assert record.state == "released"
             finally:
                 fail_finalization = False
-            await server._reconcile_lost()
+            await server._start_reconciliation()
             assert backend.reconciled == [sandbox_id]
             assert sandbox_id not in server.unreconciled
         finally:
@@ -4124,7 +3999,7 @@ def test_reconciliation_retains_journal_failures(
             monkeypatch.setattr(server._journal, "set_session", fail_journal)
             try:
                 with pytest.raises((OSError, ExceptionGroup)) as caught:
-                    await server._reconcile_lost()
+                    await server._start_reconciliation()
                 errors = exceptions(caught.value)
                 assert any(isinstance(item, OSError) for item in errors)
                 if backend_failure:
@@ -4134,7 +4009,7 @@ def test_reconciliation_retains_journal_failures(
             finally:
                 journal_fails = False
                 backend.reconcile_error = None
-            await server._reconcile_lost()
+            await server._start_reconciliation()
             assert sandbox_id not in server.unreconciled
             record = await server._journal.session(sandbox_id)
             assert record is not None
