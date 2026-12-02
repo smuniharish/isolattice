@@ -2797,6 +2797,9 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
             record = await server._journal.session(sandbox_id)
             assert record is not None
             assert (record.owner, record.state) == ("alice", "preparing")
+            # The short deadline only bounds the first close; the late session's own
+            # cleanup must not race it on a slow host.
+            server._termination = TerminationPolicy(cleanup_deadline=5)
             backend.release.set()
             assert (await creating)[0] == 409
         finally:
