@@ -57,7 +57,7 @@ fastapi = [
   "httpx2>=2.17.0,<3",
 ]
 signing = [
-  "cryptography>=50.0.2,<51.0.0",
+  "cryptography>=50.0.2,<52.0.0",
 ]
 remote = [
   "aiohttp>=3.14.5,<4",
