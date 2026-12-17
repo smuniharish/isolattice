@@ -26,13 +26,15 @@ def create_signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     verifier = Ed25519ArtifactVerifier(
         Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
-    return Sandbox(SandboxConfiguration(
-        backend=backend,
-        artifact_store=store,
-        artifact_signer=signer,
-        trusted_artifact_verifiers={verifier.key_id: verifier},
-        require_signed_artifacts=True,
-    ))
+    return Sandbox(
+        SandboxConfiguration(
+            backend=backend,
+            artifact_store=store,
+            artifact_signer=signer,
+            trusted_artifact_verifiers={verifier.key_id: verifier},
+            require_signed_artifacts=True,
+        )
+    )
 ```
 
 `require_signed_artifacts` defaults to `False`. When enabled, unsigned artifacts are

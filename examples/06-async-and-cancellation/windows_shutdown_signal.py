@@ -23,6 +23,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
     shutdown_on_signals,
 )
 
@@ -51,7 +52,7 @@ def _process_exited(pid: int) -> bool:
 
 
 async def main(python: str, working_directory: Path) -> int:
-    backend = WindowsJobBackend(working_directory=working_directory)
+    backend = WindowsJobBackend(WindowsJobBackendConfiguration(working_directory=working_directory))
     policy = SandboxPolicy(network=NetworkAccess.ENABLED, read_only_root=False)
     pids: list[int] = []
     async with (

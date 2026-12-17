@@ -13,6 +13,7 @@ from isolattice import (
     Capability,
     CapabilityState,
     LinuxNamespaceBackend,
+    LinuxNamespaceBackendConfiguration,
     NetworkAccess,
     ResourceBudget,
     SandboxCapabilityError,
@@ -85,7 +86,7 @@ def test_constructor_rejects_unsafe_configuration(
     kwargs: dict[str, Any], error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        LinuxNamespaceBackend(**kwargs)
+        LinuxNamespaceBackend(LinuxNamespaceBackendConfiguration(**kwargs))
 
 
 def test_unavailable_host_reports_nothing_as_supported() -> None:
@@ -128,7 +129,7 @@ def _prepare(policy: SandboxPolicy, host: _Host, monkeypatch: pytest.MonkeyPatch
         raise AssertionError("prepare must reject before probing")
 
     monkeypatch.setattr(LinuxNamespaceBackend, "_probe", no_probe)
-    backend = LinuxNamespaceBackend(cgroup_root=CGROUP)
+    backend = LinuxNamespaceBackend(LinuxNamespaceBackendConfiguration(cgroup_root=CGROUP))
     asyncio.run(backend.prepare(PreparationRequest(policy, "sandbox")))
 
 

@@ -506,44 +506,61 @@ def _instance_evidence(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PodmanBackendConfiguration:
+    """Settings for one named Podman connection.
+
+    ``connection`` is passed to Podman as ``--connection``, so the default
+    connection and ambient ``CONTAINER_HOST`` are never consulted. ``image`` must
+    already be present on the engine. A rootful engine is refused unless
+    ``allow_rootful`` is true. ``runner`` replaces the subprocess runner that
+    starts the Podman CLI, and ``helper_interpreter`` is the Python interpreter
+    that runs the trusted workspace helper; it defaults to ``sys.executable``.
+    """
+
+    connection: str
+    image: str
+    executable: str | None = None
+    command_timeout: float = 15.0
+    allow_rootful: bool = False
+    transfer_timeout: float = 300.0
+    runner: CommandRunner | None = None
+    helper_interpreter: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (("connection", self.connection), ("image", self.image)):
+            if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
+                raise ValueError(f"{name} must be a nonempty explicit value")
+        if self.executable is not None and (
+            not isinstance(self.executable, str) or not self.executable
+        ):
+            raise ValueError("executable must be a nonempty path or command")
+        _positive_number(self.command_timeout, "command_timeout")
+        _positive_number(self.transfer_timeout, "transfer_timeout")
+        if type(self.allow_rootful) is not bool:
+            raise TypeError("allow_rootful must be a bool")
+        if self.runner is not None and not isinstance(self.runner, CommandRunner):
+            raise TypeError("runner must be a CommandRunner")
+        if self.helper_interpreter is not None and (
+            not isinstance(self.helper_interpreter, str) or not self.helper_interpreter
+        ):
+            raise ValueError("helper_interpreter must be a nonempty interpreter path")
+
+
 class PodmanBackend(Backend):
     """Use one named Podman connection; rootful engines require explicit opt-in."""
 
-    def __init__(
-        self,
-        *,
-        connection: str,
-        image: str,
-        executable: str | None = None,
-        command_timeout: float = 15.0,
-        allow_rootful: bool = False,
-        transfer_timeout: float = 300.0,
-        runner: CommandRunner | None = None,
-        helper_interpreter: str | None = None,
-    ) -> None:
-        for name, value in (("connection", connection), ("image", image)):
-            if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
-                raise ValueError(f"{name} must be a nonempty explicit value")
-        if executable is not None and (not isinstance(executable, str) or not executable):
-            raise ValueError("executable must be a nonempty path or command")
-        _positive_number(command_timeout, "command_timeout")
-        _positive_number(transfer_timeout, "transfer_timeout")
-        if type(allow_rootful) is not bool:
-            raise TypeError("allow_rootful must be a bool")
-        self._connection = connection
-        self._image = image
-        self._executable = executable
-        self._command_timeout = command_timeout
-        self._allow_rootful = allow_rootful
-        self._transfer_timeout = transfer_timeout
-        if runner is not None and not isinstance(runner, CommandRunner):
-            raise TypeError("runner must be a CommandRunner")
-        if helper_interpreter is not None and (
-            not isinstance(helper_interpreter, str) or not helper_interpreter
-        ):
-            raise ValueError("helper_interpreter must be a nonempty interpreter path")
-        self._runner = runner if runner is not None else _DEFAULT_RUNNER
-        self._helper_interpreter = helper_interpreter or sys.executable
+    def __init__(self, configuration: PodmanBackendConfiguration, /) -> None:
+        if not isinstance(configuration, PodmanBackendConfiguration):
+            raise TypeError("configuration must be a PodmanBackendConfiguration")
+        self._connection = configuration.connection
+        self._image = configuration.image
+        self._executable = configuration.executable
+        self._command_timeout = configuration.command_timeout
+        self._allow_rootful = configuration.allow_rootful
+        self._transfer_timeout = configuration.transfer_timeout
+        self._runner = configuration.runner or _DEFAULT_RUNNER
+        self._helper_interpreter = configuration.helper_interpreter or sys.executable
 
     async def _probe(self) -> _Engine:
         executable = self._executable or shutil.which("podman")

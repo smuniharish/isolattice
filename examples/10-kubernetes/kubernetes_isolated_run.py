@@ -7,6 +7,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
@@ -33,11 +34,13 @@ async def main(
     kubeconfig: str, context: str, namespace: str, image: str, executable: str | None
 ) -> None:
     backend = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

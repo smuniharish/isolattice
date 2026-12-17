@@ -21,6 +21,7 @@ from isolattice import (
     Backend,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     PythonExecutionRequest,
     Sandbox,
     SandboxConfiguration,
@@ -80,7 +81,7 @@ def create_app(backend: Backend, python: str, *, concurrency: int = 2) -> Starle
 
 
 def main(connection: str, image: str, python: str) -> None:
-    backend = PodmanBackend(connection=connection, image=image)
+    backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
     with TestClient(create_app(backend, python)) as client:
         primes = client.post("/jobs/primes")
         fibonacci = client.post("/jobs/fibonacci")

@@ -7,6 +7,7 @@ import tempfile
 from isolattice import (
     Capability,
     DockerBackend,
+    DockerBackendConfiguration,
     ExecutionRequest,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
@@ -27,7 +28,9 @@ async def main(
     host: str, image: str, executable: str | None = None, allow_rootful: bool = False
 ) -> None:
     backend = DockerBackend(
-        host=host, image=image, executable=executable, allow_rootful=allow_rootful
+        DockerBackendConfiguration(
+            host=host, image=image, executable=executable, allow_rootful=allow_rootful
+        )
     )
     policy = SandboxPolicy(
         workspace=True,

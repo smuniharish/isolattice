@@ -12,7 +12,7 @@ Native OS backends that run workloads without a container engine.
 | [`linux_namespaces.py`](https://github.com/smuniharish/isolattice/blob/main/examples/08-native-backends/linux_namespaces.py) | `LinuxNamespaceBackend` | Linux with a delegated cgroup v2 subtree |
 | [`macos_seatbelt.py`](https://github.com/smuniharish/isolattice/blob/main/examples/08-native-backends/macos_seatbelt.py) | `MacOSSeatbeltBackend` | macOS |
 | [`windows_appcontainer.py`](https://github.com/smuniharish/isolattice/blob/main/examples/08-native-backends/windows_appcontainer.py) | `WindowsAppContainerBackend` | Windows 10 1703 or later |
-| [`windows_restricted_token.py`](https://github.com/smuniharish/isolattice/blob/main/examples/08-native-backends/windows_restricted_token.py) | `WindowsJobBackend(restricted_token=True)` | Windows |
+| [`windows_restricted_token.py`](https://github.com/smuniharish/isolattice/blob/main/examples/08-native-backends/windows_restricted_token.py) | `WindowsJobBackendConfiguration(restricted_token=True)` | Windows |
 
 More `WindowsJobBackend` scripts are in
 [04 Resource management](../04-resource-management/README.md) and

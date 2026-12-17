@@ -15,6 +15,7 @@ from isolattice import (
     Capability,
     CapabilityState,
     DockerBackend,
+    DockerBackendConfiguration,
     ExecutionRequest,
     ResourceBudget,
     SandboxBackendError,
@@ -114,7 +115,7 @@ def test_instance_cleanup_retries_after_a_transient_engine_failure(
 def test_durable_recovery_refuses_ambiguous_docker_resources(
     monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
-    target = DockerBackend(host="unix:///configured", image="image")
+    target = DockerBackend(DockerBackendConfiguration(host="unix:///configured", image="image"))
     identifier = "d" * 64
     replacement = "e" * 64
     name = f"isolattice-{SANDBOX}-{EXECUTION}"
@@ -214,7 +215,7 @@ def test_durable_recovery_refuses_ambiguous_docker_resources(
 def test_unprepared_docker_recovery_reconciles_only_confirmed_evidence(
     monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
-    target = DockerBackend(host="unix:///configured", image="image")
+    target = DockerBackend(DockerBackendConfiguration(host="unix:///configured", image="image"))
     volume = f"isolattice-{SANDBOX}-workspace"
     resources = [RecoveryResource("docker-engine", target._endpoint_fingerprint(), "engine-id")]
     if problem != "no-allocation":
@@ -327,7 +328,7 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     monkeypatch.setattr(docker, "_invoke", invoke)
     monkeypatch.setattr(docker._DockerSession, "terminate", terminate)
-    target = DockerBackend(host="h", image="i")
+    target = DockerBackend(DockerBackendConfiguration(host="h", image="i"))
     evidence = RecoveryState(
         f"{type(target).__module__}:{type(target).__qualname__}",
         "ab" * 32,
@@ -406,12 +407,12 @@ def test_tiny_cpu_budgets_are_rejected(cores: float) -> None:
 def test_constructor_requires_explicit_values(field: str, value: str) -> None:
     arguments = {"host": "unix:///run/docker.sock", "image": "alpine:3.22", field: value}
     with pytest.raises(ValueError, match=f"{field} must be a nonempty explicit value"):
-        DockerBackend(host=arguments["host"], image=arguments["image"])
+        DockerBackend(DockerBackendConfiguration(host=arguments["host"], image=arguments["image"]))
 
 
 def test_allow_rootful_must_be_a_bool() -> None:
     with pytest.raises(TypeError):
-        DockerBackend(host="h", image="i", allow_rootful=1)  # pyrefly: ignore[bad-argument-type]
+        DockerBackend(DockerBackendConfiguration(host="h", image="i", allow_rootful=1))  # pyrefly: ignore[bad-argument-type]
 
 
 @pytest.mark.parametrize(
@@ -430,7 +431,9 @@ def test_unsupported_policies_are_rejected_before_contacting_the_engine(
         raise AssertionError("the engine must not be contacted")
 
     monkeypatch.setattr(DockerBackend, "_probe", forbidden)
-    backend = DockerBackend(host="unix:///run/docker.sock", image="alpine:3.22")
+    backend = DockerBackend(
+        DockerBackendConfiguration(host="unix:///run/docker.sock", image="alpine:3.22")
+    )
     with pytest.raises(SandboxCapabilityError):
         asyncio.run(backend.prepare(PreparationRequest(policy, SANDBOX)))
 
@@ -452,7 +455,11 @@ def test_required_limited_capabilities_fail_closed(
         required_capabilities=(capability,),
     )
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, SANDBOX)))
+        asyncio.run(
+            DockerBackend(DockerBackendConfiguration(host="h", image="i")).prepare(
+                PreparationRequest(policy, SANDBOX)
+            )
+        )
 
 
 @pytest.mark.parametrize("podman", [True, False])
@@ -464,7 +471,9 @@ def test_inode_caps_are_rejected_on_podmans_docker_api(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     policy = SandboxPolicy(scratch_bytes=1024 * 1024, scratch_inodes=16)
-    prepare = DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, SANDBOX))
+    prepare = DockerBackend(DockerBackendConfiguration(host="h", image="i")).prepare(
+        PreparationRequest(policy, SANDBOX)
+    )
     if podman:
         with pytest.raises(SandboxCapabilityError, match="inode count"):
             asyncio.run(prepare)

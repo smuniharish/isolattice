@@ -30,6 +30,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -37,11 +38,10 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
 )
-from isolattice.backend import RecoverablePreparationRequest
 from isolattice.remote import RemoteBackend, RemoteEndpoint, RemoteServer, TokenAuthenticator, _wire
 
 if TYPE_CHECKING:
-    from isolattice.backend import BackendSession
+    from isolattice.backend import BackendSession, RecoverablePreparationRequest
 
 pytestmark = pytest.mark.podman
 
@@ -51,13 +51,13 @@ TERMINATION = TerminationPolicy(
 )
 SERVER = """
 import asyncio, sys
-from isolattice import PodmanBackend, TerminationPolicy
+from isolattice import PodmanBackend, PodmanBackendConfiguration, TerminationPolicy
 from isolattice.remote import RemoteServer, TokenAuthenticator
 
 async def main() -> None:
     connection, image, journal, token = sys.argv[1:5]
     server = RemoteServer(
-        PodmanBackend(connection=connection, image=image),
+        PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
         TokenAuthenticator({token: "tester"}),
         journal=journal,
         lease_seconds=3600,
@@ -73,21 +73,16 @@ asyncio.run(main())
 class RecordingPodman(PodmanBackend):
     """Records the server-side sandbox IDs so the test can inspect the engine."""
 
-    def __init__(self, connection: str, image: str, *, allow_rootful: bool = False) -> None:
-        super().__init__(connection=connection, image=image, allow_rootful=allow_rootful)
+    def __init__(self, configuration: PodmanBackendConfiguration, /) -> None:
+        super().__init__(configuration)
         self.prepared: list[str] = []
 
     @override
     async def prepare_recoverable(
         self, preparation: RecoverablePreparationRequest, /
     ) -> BackendSession:
-        policy = preparation.policy
-        sandbox_id = preparation.sandbox_id
-        recovery = preparation.recovery
-        self.prepared.append(sandbox_id)
-        return await super().prepare_recoverable(
-            RecoverablePreparationRequest(policy, sandbox_id, recovery)
-        )
+        self.prepared.append(preparation.sandbox_id)
+        return await super().prepare_recoverable(preparation)
 
 
 async def owned_containers(connection: str, sandbox_id: str) -> list[str]:
@@ -123,7 +118,7 @@ def test_remote_podman_execution_streams_and_releases_containers(
     connection, image = podman_config
 
     async def check() -> None:
-        backend = RecordingPodman(connection, image)
+        backend = RecordingPodman(PodmanBackendConfiguration(connection=connection, image=image))
         server = RemoteServer(
             backend,
             TokenAuthenticator({TOKEN: "tester"}),
@@ -163,7 +158,7 @@ def test_lease_expiry_removes_an_abandoned_session(
 
     async def check() -> None:
         server = RemoteServer(
-            PodmanBackend(connection=connection, image=image),
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
             TokenAuthenticator({TOKEN: "tester"}),
             journal=tmp_path / "journal.sqlite3",
             lease_seconds=3,
@@ -234,7 +229,7 @@ def test_restarted_server_reconciles_containers_of_a_killed_server(
         # The killed server could not clean up, so the container is orphaned.
         assert len(await owned_containers(connection, sandbox_id)) == 1
         server = RemoteServer(
-            PodmanBackend(connection=connection, image=image),
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
             TokenAuthenticator({TOKEN: "tester"}),
             journal=journal,
             termination=TERMINATION,
@@ -266,8 +261,12 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
     connection, image = podman_checkpoint_config
 
     async def check() -> None:
-        source_backend = RecordingPodman(connection, image, allow_rootful=True)
-        target_backend = RecordingPodman(connection, image, allow_rootful=True)
+        source_backend = RecordingPodman(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
+        target_backend = RecordingPodman(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         policy = SandboxPolicy(
             required_capabilities=(Capability.CHECKPOINTS,),

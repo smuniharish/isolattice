@@ -19,6 +19,7 @@ from pathlib import Path
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -49,7 +50,7 @@ async def main(connection: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
         servers = {
             name: RemoteServer(
-                PodmanBackend(connection=connection, image=image),
+                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
                 TokenAuthenticator({token: "service"}),
                 journal=Path(directory) / f"{name}.sqlite3",
             )

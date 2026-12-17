@@ -16,6 +16,7 @@ import json
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     PythonExecutionRequest,
     Sandbox,
     SandboxConfiguration,
@@ -77,7 +78,7 @@ async def ask(port: int, line: str) -> dict[str, object]:
 
 
 async def main(connection: str, image: str, python: str) -> None:
-    backend = PodmanBackend(connection=connection, image=image)
+    backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
     async with (
         Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(

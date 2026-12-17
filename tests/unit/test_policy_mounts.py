@@ -19,6 +19,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    PodmanBackendConfiguration,
     SandboxCapabilityError,
     SandboxPolicy,
 )
@@ -402,7 +403,9 @@ def test_podman_selects_an_explicit_enabled_network(
     rootless: bool, command: str, expected: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
-        backend = PodmanBackend(connection="explicit", image="local", allow_rootful=True)
+        backend = PodmanBackend(
+            PodmanBackendConfiguration(connection="explicit", image="local", allow_rootful=True)
+        )
 
         async def probe() -> podman._Engine:
             return replace(engine(), rootless=rootless, rootless_network=command)
@@ -426,7 +429,9 @@ def test_podman_selects_an_explicit_enabled_network(
 
 def test_podman_refuses_allowlists_and_checkpointed_mounts(tmp_path: Path) -> None:
     async def check() -> None:
-        backend = PodmanBackend(connection="not-contacted", image="not-contacted")
+        backend = PodmanBackend(
+            PodmanBackendConfiguration(connection="not-contacted", image="not-contacted")
+        )
         with pytest.raises(SandboxCapabilityError, match="allowlist"):
             await backend.prepare(
                 PreparationRequest(

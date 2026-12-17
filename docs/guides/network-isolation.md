@@ -105,7 +105,7 @@ policy = SandboxPolicy(
 
 ## Kubernetes allowlists
 
-Configure `KubernetesBackend(network_probe_image=...)` with a node-local image
+Configure `KubernetesBackendConfiguration(network_probe_image=...)` with a node-local image
 providing `/bin/sh` and `nc`, then pass CIDR rules:
 
 ```python

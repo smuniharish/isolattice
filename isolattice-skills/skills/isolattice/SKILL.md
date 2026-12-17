@@ -62,6 +62,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -73,7 +74,9 @@ policy = SandboxPolicy(
     process_limit=64,
     required_capabilities=(Capability.NETWORK_ISOLATION, Capability.MEMORY_LIMIT),
 )
-backend = PodmanBackend(connection="podman-machine-default", image="python:3.14-slim")
+backend = PodmanBackend(
+    PodmanBackendConfiguration(connection="podman-machine-default", image="python:3.14-slim")
+)
 async with (
     Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
     await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,

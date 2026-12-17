@@ -33,7 +33,7 @@ Each backend accepts only the combinations it can enforce. Anything else raises
 | Windows AppContainer | must be `True` | rejected | yes | rejected | `/workspace` (a host directory) |
 | Podman | `True` or `False` | yes | yes | yes (tmpfs volume) | `/workspace` (a named volume) |
 | Docker API | `True`, or `False` on Docker Engine | yes | yes on Docker Engine | rejected | `/workspace` (a named volume) |
-| Kubernetes | must be `True` | yes (memory-backed `emptyDir`) | with `KubernetesBackend(workspace_bytes=...)` | rejected; size the claim on the backend | `/workspace` (a PersistentVolumeClaim) |
+| Kubernetes | must be `True` | yes (memory-backed `emptyDir`) | with `KubernetesBackendConfiguration(workspace_bytes=...)` | rejected; size the claim on the backend | `/workspace` (a PersistentVolumeClaim) |
 | macOS Seatbelt | must be `True` | rejected | yes | rejected | `/workspace` (a private host directory) |
 
 `Capability.FILESYSTEM_ISOLATION` is SUPPORTED by the Linux namespace backend and
@@ -54,6 +54,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -62,7 +63,11 @@ from isolattice import (
 
 
 async def main() -> None:
-    backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="localhost/tools:latest"
+        )
+    )
     policy = SandboxPolicy(
         scratch_bytes=16 * 1024 * 1024,
         required_capabilities=(Capability.DISK_LIMIT,),
@@ -149,17 +154,17 @@ That layer has no disk quota, so Podman rejects it together with a required
 
 The native backends build a filesystem view from host paths you choose:
 
-- `LinuxNamespaceBackend(read_only_paths=...)` lists the host directories bound
+- `LinuxNamespaceBackendConfiguration(read_only_paths=...)` lists the host directories bound
   read-only into the new mount namespace. The default is
   `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32` and `/etc`.
-- `MacOSSeatbeltBackend(read_only_paths=...)` lists the host paths the Seatbelt profile
+- `MacOSSeatbeltBackendConfiguration(read_only_paths=...)` lists the host paths the Seatbelt profile
   lets workloads read and execute; everything else is denied except the execution's
   scratch directory and the workspace. Add `sys.base_prefix` to run Python.
-- `WindowsAppContainerBackend(read_only_paths=...)` grants the AppContainer
+- `WindowsAppContainerBackendConfiguration(read_only_paths=...)` grants the AppContainer
   read access to the listed host paths; the default grants none. Executables must
   be readable by the AppContainer. A grant rewrites the access control list of every
   file in the tree, which is slow for large trees.
-- `WindowsJobBackend(working_directory=...)` runs workloads under that directory;
+- `WindowsJobBackendConfiguration(working_directory=...)` runs workloads under that directory;
   `ExecutionRequest.cwd` maps below it. Nothing else is restricted unless
   `restricted_token=True`; see [restricted tokens](../backends/windows.md#restricted-low-integrity-tokens).
 

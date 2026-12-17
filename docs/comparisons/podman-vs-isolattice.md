@@ -35,9 +35,13 @@ podman run --rm --network none --read-only --memory 64m --pids-limit 32 \
 ```
 
 ```python
-from isolattice import Capability, PodmanBackend, SandboxPolicy
+from isolattice import Capability, PodmanBackend, PodmanBackendConfiguration, SandboxPolicy
 
-backend = PodmanBackend(connection="podman-machine-default", image="docker.io/library/alpine:3.22")
+backend = PodmanBackend(
+    PodmanBackendConfiguration(
+        connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+    )
+)
 policy = SandboxPolicy(
     memory_bytes=64 * 1024 * 1024,
     process_limit=32,

@@ -16,6 +16,7 @@ from isolattice import (
     EventKind,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     RecordingEventSink,
     RestartPolicy,
     Sandbox,
@@ -42,7 +43,8 @@ async def main(connection: str, image: str) -> None:
     policy = SandboxPolicy(execution_timeout=120)
     async with Sandbox(
         SandboxConfiguration(
-            backend=PodmanBackend(connection=connection, image=image), event_sink=events
+            backend=PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+            event_sink=events,
         )
     ) as sandbox:
         requests = [

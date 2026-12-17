@@ -16,6 +16,7 @@ from isolattice import (
     ExecutionRequest,
     FanOutEventSink,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -58,7 +59,9 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
             OpenTelemetryMetricsEventSink(meter_provider.get_meter("isolattice.example")),
         )
     )
-    backend = PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=allow_rootful)
+    )
     try:
         async with (
             Sandbox(SandboxConfiguration(backend=backend, event_sink=sink)) as sandbox,

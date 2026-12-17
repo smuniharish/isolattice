@@ -28,7 +28,7 @@ import asyncio
 import os
 import ssl
 
-from isolattice import PodmanBackend
+from isolattice import PodmanBackend, PodmanBackendConfiguration
 from isolattice.remote import RemoteServer, TokenAuthenticator
 
 
@@ -39,7 +39,11 @@ async def serve() -> None:
     context.verify_mode = ssl.CERT_REQUIRED  # mutual TLS
 
     server = RemoteServer(
-        PodmanBackend(connection="podman-rootless", image="docker.io/library/alpine:3.22"),
+        PodmanBackend(
+            PodmanBackendConfiguration(
+                connection="podman-rootless", image="docker.io/library/alpine:3.22"
+            )
+        ),
         TokenAuthenticator({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"}),
         journal="/var/lib/isolattice/remote.sqlite3",
         host="0.0.0.0",
@@ -219,7 +223,13 @@ put secrets in the evidence.
 ## Connect a client
 
 ```python
-from isolattice import ExecutionRequest, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 from isolattice.remote import RemoteBackend, RemoteEndpoint
 
 endpoint = RemoteEndpoint(

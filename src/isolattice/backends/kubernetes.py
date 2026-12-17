@@ -15,8 +15,9 @@ import math
 import re
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Literal, override
 
 from .._async import raise_combined, settle
@@ -387,8 +388,9 @@ def _status_error(stderr: bytes) -> str | None:
     return None
 
 
-class KubernetesBackend(Backend):
-    """Run each execution as an owned Pod in one explicit namespace.
+@dataclass(frozen=True, slots=True)
+class KubernetesBackendConfiguration:
+    """Settings for one explicit Kubernetes namespace.
 
     ``kubeconfig``, ``context`` and ``namespace`` are always passed to
     ``kubectl`` so ambient configuration is never consulted. ``image`` must be
@@ -422,88 +424,106 @@ class KubernetesBackend(Backend):
     claim with a UID precondition and waits until the API server no longer
     reports it. The StorageClass decides whether the size is enforced and
     whether the bound volume is deleted (use ``reclaimPolicy: Delete``).
+
+    ``node_selector`` is frozen into a read-only mapping when the configuration
+    is built, and ``runner`` replaces the subprocess runner that starts ``kubectl``.
     """
 
-    def __init__(
-        self,
-        *,
-        kubeconfig: str,
-        context: str,
-        namespace: str,
-        image: str,
-        executable: str | None = None,
-        command_timeout: float = 15.0,
-        startup_timeout: float = 60.0,
-        network_probe_image: str | None = None,
-        service_account: str | None = None,
-        node_selector: Mapping[str, str] | None = None,
-        runner: CommandRunner | None = None,
-        workload: Literal["pod", "job"] = "pod",
-        workspace_bytes: int | None = None,
-        workspace_storage_class: str | None = None,
-    ) -> None:
-        if workload not in ("pod", "job"):
+    kubeconfig: str
+    context: str
+    namespace: str
+    image: str
+    executable: str | None = None
+    command_timeout: float = 15.0
+    startup_timeout: float = 60.0
+    network_probe_image: str | None = None
+    service_account: str | None = None
+    node_selector: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    runner: CommandRunner | None = None
+    workload: Literal["pod", "job"] = "pod"
+    workspace_bytes: int | None = None
+    workspace_storage_class: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.workload not in ("pod", "job"):
             raise ValueError("workload must be 'pod' or 'job'")
+        workspace_bytes = self.workspace_bytes
         if workspace_bytes is not None and (
             type(workspace_bytes) is not int or not 0 < workspace_bytes < 2**63
         ):
             raise ValueError("workspace_bytes must be a positive integer below 2^63")
-        if workspace_storage_class is not None and (
+        storage_class = self.workspace_storage_class
+        if storage_class is not None and (
             workspace_bytes is None
-            or not isinstance(workspace_storage_class, str)
-            or len(workspace_storage_class) > 253
-            or _DNS_SUBDOMAIN.fullmatch(workspace_storage_class) is None
+            or not isinstance(storage_class, str)
+            or len(storage_class) > 253
+            or _DNS_SUBDOMAIN.fullmatch(storage_class) is None
         ):
             raise ValueError(
                 "workspace_storage_class must be a DNS-1123 subdomain and needs workspace_bytes"
             )
-        self._workspace_bytes = workspace_bytes
-        self._workspace_storage_class = workspace_storage_class
-        self._jobs = workload == "job"
+        if self.network_probe_image is not None and (
+            not isinstance(self.network_probe_image, str) or not self.network_probe_image
+        ):
+            raise ValueError("network_probe_image must be a nonempty image reference")
         for name, value in (
-            ("kubeconfig", kubeconfig),
-            ("context", context),
-            ("namespace", namespace),
-            ("image", image),
-            *((("network_probe_image", network_probe_image),) if network_probe_image else ()),
+            ("kubeconfig", self.kubeconfig),
+            ("context", self.context),
+            ("namespace", self.namespace),
+            ("image", self.image),
+            *(
+                (("network_probe_image", self.network_probe_image),)
+                if self.network_probe_image
+                else ()
+            ),
         ):
             if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
                 raise ValueError(f"{name} must be a nonempty explicit value")
-        if _DNS_LABEL.fullmatch(namespace) is None:
+        if _DNS_LABEL.fullmatch(self.namespace) is None:
             raise ValueError("namespace must be a DNS-1123 label")
-        if executable is not None and (not isinstance(executable, str) or not executable):
+        if self.executable is not None and (
+            not isinstance(self.executable, str) or not self.executable
+        ):
             raise ValueError("executable must be a nonempty path or command")
-        _positive_number(command_timeout, "command_timeout")
-        _positive_number(startup_timeout, "startup_timeout")
-        if network_probe_image is not None and not isinstance(network_probe_image, str):
-            raise ValueError("network_probe_image must be a nonempty image reference")
-        if network_probe_image == "":
-            raise ValueError("network_probe_image must be a nonempty image reference")
-        if service_account is not None and (
-            not isinstance(service_account, str)
-            or len(service_account) > 253
-            or _DNS_SUBDOMAIN.fullmatch(service_account) is None
+        _positive_number(self.command_timeout, "command_timeout")
+        _positive_number(self.startup_timeout, "startup_timeout")
+        if self.service_account is not None and (
+            not isinstance(self.service_account, str)
+            or len(self.service_account) > 253
+            or _DNS_SUBDOMAIN.fullmatch(self.service_account) is None
         ):
             raise ValueError("service_account must be a DNS-1123 subdomain")
-        if node_selector is not None and not isinstance(node_selector, Mapping):
+        if not isinstance(self.node_selector, Mapping):
             raise TypeError("node_selector must be a mapping of label keys to values")
-        selector = tuple(sorted(dict(node_selector or {}).items()))
-        for key, value in selector:
+        selector = dict(sorted(dict(self.node_selector).items()))
+        for key, value in selector.items():
             if not _label_key(key) or not _label_value(value):
                 raise ValueError("node_selector entries must be valid Kubernetes labels")
-        self._service_account = service_account
-        self._node_selector = selector
-        self._network_probe_image = network_probe_image
-        self._kubeconfig = kubeconfig
-        self._context = context
-        self._namespace = namespace
-        self._image = image
-        self._executable = executable
-        self._command_timeout = command_timeout
-        self._startup_timeout = startup_timeout
-        if runner is not None and not isinstance(runner, CommandRunner):
+        object.__setattr__(self, "node_selector", MappingProxyType(selector))
+        if self.runner is not None and not isinstance(self.runner, CommandRunner):
             raise TypeError("runner must be a CommandRunner")
-        self._runner = runner if runner is not None else _DEFAULT_RUNNER
+
+
+class KubernetesBackend(Backend):
+    """Run each execution as an owned Pod in one explicit namespace."""
+
+    def __init__(self, configuration: KubernetesBackendConfiguration, /) -> None:
+        if not isinstance(configuration, KubernetesBackendConfiguration):
+            raise TypeError("configuration must be a KubernetesBackendConfiguration")
+        self._workspace_bytes = configuration.workspace_bytes
+        self._workspace_storage_class = configuration.workspace_storage_class
+        self._jobs = configuration.workload == "job"
+        self._service_account = configuration.service_account
+        self._node_selector = tuple(configuration.node_selector.items())
+        self._network_probe_image = configuration.network_probe_image
+        self._kubeconfig = configuration.kubeconfig
+        self._context = configuration.context
+        self._namespace = configuration.namespace
+        self._image = configuration.image
+        self._executable = configuration.executable
+        self._command_timeout = configuration.command_timeout
+        self._startup_timeout = configuration.startup_timeout
+        self._runner = configuration.runner or _DEFAULT_RUNNER
 
     async def _probe(self) -> _Cluster:
         executable = self._executable or shutil.which("kubectl")

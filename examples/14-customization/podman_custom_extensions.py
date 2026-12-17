@@ -27,6 +27,7 @@ from isolattice import (
     CommandRunner,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxConfiguration,
@@ -163,7 +164,9 @@ class CountingRunner(CommandRunner):
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
     runner = CountingRunner()
     backend = PodmanBackend(
-        connection=connection, image=image, allow_rootful=allow_rootful, runner=runner
+        PodmanBackendConfiguration(
+            connection=connection, image=image, allow_rootful=allow_rootful, runner=runner
+        )
     )
     policy = SandboxPolicy(
         workspace=True,

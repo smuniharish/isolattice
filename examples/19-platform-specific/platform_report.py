@@ -15,7 +15,13 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from isolattice import Backend, BackendReport, CapabilityState
+from isolattice import (
+    Backend,
+    BackendReport,
+    CapabilityState,
+    LinuxNamespaceBackendConfiguration,
+    WindowsJobBackendConfiguration,
+)
 
 
 def native_backends(working_directory: Path, cgroup_root: str | None) -> dict[str, Backend | str]:
@@ -24,7 +30,9 @@ def native_backends(working_directory: Path, cgroup_root: str | None) -> dict[st
         from isolattice import WindowsAppContainerBackend, WindowsJobBackend
 
         return {
-            "windows-job": WindowsJobBackend(working_directory=working_directory),
+            "windows-job": WindowsJobBackend(
+                WindowsJobBackendConfiguration(working_directory=working_directory)
+            ),
             "windows-appcontainer": WindowsAppContainerBackend(),
         }
     if sys.platform == "darwin":
@@ -39,7 +47,11 @@ def native_backends(working_directory: Path, cgroup_root: str | None) -> dict[st
             }
         from isolattice import LinuxNamespaceBackend
 
-        return {"linux-namespaces": LinuxNamespaceBackend(cgroup_root=cgroup_root)}
+        return {
+            "linux-namespaces": LinuxNamespaceBackend(
+                LinuxNamespaceBackendConfiguration(cgroup_root=cgroup_root)
+            )
+        }
     return {}
 
 

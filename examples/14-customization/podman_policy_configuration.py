@@ -25,6 +25,7 @@ from isolattice import (
     ExecutionRequest,
     PluginLoadRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     PolicyValidator,
     Sandbox,
     SandboxCapabilityError,
@@ -88,8 +89,10 @@ async def main(connection: str, image: str) -> None:
         )
     )
 
-    missing = PodmanBackend(connection="isolattice-example-missing-connection", image=image)
-    real = PodmanBackend(connection=connection, image=image)
+    missing = PodmanBackend(
+        PodmanBackendConfiguration(connection="isolattice-example-missing-connection", image=image)
+    )
+    real = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
     backend = await select_backend(BackendSelectionRequest(untrusted, [missing, real]))
     print(f"Selected the reachable backend: {backend is real}")
 

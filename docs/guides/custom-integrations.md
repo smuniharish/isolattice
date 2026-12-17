@@ -181,10 +181,15 @@ contain container names, labels and file paths:
 ```python
 import asyncio
 import logging
-from collections.abc import Sequence
 from pathlib import PurePath
 
-from isolattice import CommandRequest, CommandRunner, PodmanBackend, SubprocessRunner
+from isolattice import (
+    CommandRequest,
+    CommandRunner,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    SubprocessRunner,
+)
 
 audit = logging.getLogger("myapp.engine-audit")
 
@@ -200,9 +205,11 @@ class AuditingRunner(CommandRunner):
 
 
 backend = PodmanBackend(
-    connection="podman-machine-default",
-    image="localhost/tools:latest",
-    runner=AuditingRunner(),
+    PodmanBackendConfiguration(
+        connection="podman-machine-default",
+        image="localhost/tools:latest",
+        runner=AuditingRunner(),
+    )
 )
 ```
 
@@ -220,14 +227,21 @@ created under `SandboxConfiguration(staging_directory=...)` (the system temporar
 default) and removed afterwards.
 
 ```python
-from isolattice import LocalArtifactStore, LocalArtifactStoreConfiguration, Sandbox, SandboxConfiguration
+from isolattice import (
+    LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+)
 
 store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
-sandbox = Sandbox(SandboxConfiguration(
-    backend=backend,
-    artifact_store=store,
-    staging_directory="/srv/isolattice/staging",
-))
+sandbox = Sandbox(
+    SandboxConfiguration(
+        backend=backend,
+        artifact_store=store,
+        staging_directory="/srv/isolattice/staging",
+    )
+)
 ```
 
 Choose a directory that is:

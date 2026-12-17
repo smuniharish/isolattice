@@ -37,6 +37,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxConfiguration,
@@ -47,10 +48,12 @@ from isolattice import (
 
 async def main() -> None:
     backend = KubernetesBackend(
-        kubeconfig="/home/me/.kube/config",
-        context="kind-isolattice",
-        namespace="isolattice-test",
-        image="docker.io/library/alpine:3.22",
+        KubernetesBackendConfiguration(
+            kubeconfig="/home/me/.kube/config",
+            context="kind-isolattice",
+            namespace="isolattice-test",
+            image="docker.io/library/alpine:3.22",
+        )
     )
     policy = SandboxPolicy(
         network=NetworkAccess.ENABLED,

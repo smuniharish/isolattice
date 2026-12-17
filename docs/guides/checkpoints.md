@@ -30,7 +30,7 @@ For files only, use [snapshots](snapshots.md) instead; they work on more backend
   `checkpoint` and `restore` from any other user, even against a rootful engine.
   Without root, discovery reports `CHECKPOINTS` unsupported and policies that require
   it fail closed. Windows and macOS clients have no such restriction.
-- `PodmanBackend(..., allow_rootful=True)`.
+- `PodmanBackendConfiguration(..., allow_rootful=True)`.
 - An artifact store: `SandboxConfiguration(artifact_store=...)`.
 - A policy that requires `Capability.CHECKPOINTS`. At `Sandbox.create()` the backend
   then checkpoints a throwaway hardened probe container to prove CRIU works, and fails
@@ -49,6 +49,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -66,9 +67,11 @@ policy = SandboxPolicy(
 
 async def checkpoint_and_resume() -> bytes:
     backend = PodmanBackend(
-        connection="podman-machine-default-root",
-        image="localhost/tools:latest",
-        allow_rootful=True,
+        PodmanBackendConfiguration(
+            connection="podman-machine-default-root",
+            image="localhost/tools:latest",
+            allow_rootful=True,
+        )
     )
     store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
     async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
@@ -114,7 +117,7 @@ What happens:
    architecture, OCI runtime, image or Podman major version, or an older kernel or
    OCI runtime. It then restores the container and returns an `ExecutionHandle`.
 4. Output from the resumed workload starts after the checkpoint; earlier log lines are
-   filtered by a helper that runs with `PodmanBackend(helper_interpreter=...)`.
+   filtered by a helper that runs with `PodmanBackendConfiguration(helper_interpreter=...)`.
 
 The resumed execution counts against `max_concurrent_executions` and ends through the
 normal [termination path](process-tree-termination.md). A checkpoint from another
@@ -185,7 +188,7 @@ between servers; archives up to 16 GiB are transferred and digest-checked.
 
 ## Sizing and time
 
-Checkpoints of large processes take time and space. `PodmanBackend(transfer_timeout=...)`
+Checkpoints of large processes take time and space. `PodmanBackendConfiguration(transfer_timeout=...)`
 (default 300 seconds) bounds checkpoint export and restore import. Archives are
 staged in `SandboxConfiguration(staging_directory=...)`: put it on storage that is private to the
 service, because staged checkpoints hold workload memory.

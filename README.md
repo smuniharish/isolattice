@@ -143,6 +143,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -152,7 +153,9 @@ from isolattice import (
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        )
     )
     policy = SandboxPolicy(
         memory_bytes=128 * 1024 * 1024,

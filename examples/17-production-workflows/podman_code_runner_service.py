@@ -22,6 +22,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
@@ -78,7 +79,7 @@ async def main(connection: str, image: str) -> None:
     alice, mallory = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     with tempfile.TemporaryDirectory() as directory:
         server = RemoteServer(
-            PodmanBackend(connection=connection, image=image),
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
             TokenAuthenticator({alice: "alice", mallory: "mallory"}),
             journal=Path(directory) / "journal.sqlite3",
             admission=UntrustedCodeAdmission(frozenset({"alice"})),

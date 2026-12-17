@@ -10,6 +10,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxCapabilityError,
     SandboxConfiguration,
@@ -169,7 +170,9 @@ def test_request_copies_mutable_inputs() -> None:
 def test_unsupported_policy_is_rejected_before_backend_access(policy: SandboxPolicy) -> None:
     import asyncio
 
-    backend = PodmanBackend(connection="not-contacted", image="not-contacted")
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(connection="not-contacted", image="not-contacted")
+    )
 
     async def check() -> None:
         async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
@@ -183,7 +186,11 @@ def test_capability_report_is_immutable() -> None:
     import asyncio
 
     async def check() -> None:
-        backend = PodmanBackend(connection="missing", image="missing", executable="missing-podman")
+        backend = PodmanBackend(
+            PodmanBackendConfiguration(
+                connection="missing", image="missing", executable="missing-podman"
+            )
+        )
         report = await backend.discover()
         assert not report.available
         assert report.error

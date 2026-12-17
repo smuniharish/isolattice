@@ -14,11 +14,12 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
 )
 
 
 async def main(working_directory: Path) -> None:
-    backend = WindowsJobBackend(working_directory=working_directory)
+    backend = WindowsJobBackend(WindowsJobBackendConfiguration(working_directory=working_directory))
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         print(f"Backend: {report.name} (available: {report.available})")

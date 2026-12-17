@@ -49,6 +49,7 @@ import os
 from isolattice import (
     ExecutionRequest,
     LinuxNamespaceBackend,
+    LinuxNamespaceBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -57,7 +58,9 @@ from isolattice import (
 
 
 async def main() -> None:
-    backend = LinuxNamespaceBackend(cgroup_root=os.environ["ISOLATTICE_LINUX_CGROUP_ROOT"])
+    backend = LinuxNamespaceBackend(
+        LinuxNamespaceBackendConfiguration(cgroup_root=os.environ["ISOLATTICE_LINUX_CGROUP_ROOT"])
+    )
     policy = SandboxPolicy(
         memory_bytes=64 * 1024**2,
         process_limit=16,

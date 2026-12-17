@@ -21,11 +21,23 @@ executions, input, environment, working directory and concurrency.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
-    backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="localhost/tools:latest"
+        )
+    )
     policy = SandboxPolicy()
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:

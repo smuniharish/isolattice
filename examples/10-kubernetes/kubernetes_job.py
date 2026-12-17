@@ -9,6 +9,7 @@ import shutil
 from isolattice import (
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxConfiguration,
@@ -48,12 +49,14 @@ async def main(
         f"--namespace={namespace}",
     )
     backend = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        workload="job",
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            workload="job",
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

@@ -32,9 +32,16 @@ capability discovery and verified termination.
 ## Example
 
 ```python
-from isolattice import LinuxNamespaceBackend, SandboxPolicy, WindowsAppContainerBackend
+from isolattice import (
+    LinuxNamespaceBackend,
+    LinuxNamespaceBackendConfiguration,
+    SandboxPolicy,
+    WindowsAppContainerBackend,
+)
 
-linux = LinuxNamespaceBackend(cgroup_root="/sys/fs/cgroup/user.slice/isolattice")
+linux = LinuxNamespaceBackend(
+    LinuxNamespaceBackendConfiguration(cgroup_root="/sys/fs/cgroup/user.slice/isolattice")
+)
 windows = WindowsAppContainerBackend()
 policy = SandboxPolicy(memory_bytes=256 * 1024 * 1024)
 ```

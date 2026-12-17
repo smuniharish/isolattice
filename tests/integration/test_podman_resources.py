@@ -10,6 +10,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxCapabilityError,
     SandboxConfiguration,
@@ -25,7 +26,9 @@ pytestmark = pytest.mark.podman
 
 def backend(config: tuple[str, str, bool]) -> PodmanBackend:
     connection, image, allow_rootful = config
-    return PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
+    return PodmanBackend(
+        PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=allow_rootful)
+    )
 
 
 def policy() -> SandboxPolicy:

@@ -20,6 +20,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
@@ -151,7 +152,7 @@ def test_rootless_container_snapshot_restores(
     connection, image = podman_config
     asyncio.run(
         _check_round_trip(
-            PodmanBackend(connection=connection, image=image),
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
             connection,
             LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
         )
@@ -164,7 +165,9 @@ def test_rootful_container_snapshot_restores(
     connection, image = podman_rootful_config
     asyncio.run(
         _check_round_trip(
-            PodmanBackend(connection=connection, image=image, allow_rootful=True),
+            PodmanBackend(
+                PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+            ),
             connection,
             LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
         )
@@ -179,7 +182,7 @@ def test_tampered_container_snapshot_is_rejected_before_import(
     store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         async with Sandbox(
             SandboxConfiguration(backend=configured, artifact_store=store)
         ) as sandbox:
@@ -212,7 +215,7 @@ def test_container_snapshot_requires_running_execution(
     connection, image = podman_config
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         async with Sandbox(
             SandboxConfiguration(backend=configured, artifact_store=store)

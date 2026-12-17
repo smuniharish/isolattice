@@ -19,6 +19,7 @@ from isolattice import (
     ExecutionRequest,
     FanOutEventSink,
     PodmanBackend,
+    PodmanBackendConfiguration,
     RecordingEventSink,
     Sandbox,
     SandboxConfiguration,
@@ -42,7 +43,9 @@ async def main(connection: str, image: str) -> None:
             AuditLogEventSink(AuditLogConfiguration(path, key=key)) as audit,
             Sandbox(
                 SandboxConfiguration(
-                    backend=PodmanBackend(connection=connection, image=image),
+                    backend=PodmanBackend(
+                        PodmanBackendConfiguration(connection=connection, image=image)
+                    ),
                     event_sink=FanOutEventSink((audit, recent)),
                 )
             ) as sandbox,

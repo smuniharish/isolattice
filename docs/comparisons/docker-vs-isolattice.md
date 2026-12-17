@@ -35,9 +35,13 @@ docker run --rm --network none --read-only --memory 128m --pids-limit 32 \
 ```
 
 ```python
-from isolattice import DockerBackend, SandboxPolicy
+from isolattice import DockerBackend, DockerBackendConfiguration, SandboxPolicy
 
-backend = DockerBackend(host="unix:///var/run/docker.sock", image="docker.io/library/alpine:3.22")
+backend = DockerBackend(
+    DockerBackendConfiguration(
+        host="unix:///var/run/docker.sock", image="docker.io/library/alpine:3.22"
+    )
+)
 policy = SandboxPolicy(
     memory_bytes=128 * 1024 * 1024,
     process_limit=32,

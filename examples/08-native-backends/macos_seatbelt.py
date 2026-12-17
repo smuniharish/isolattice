@@ -21,6 +21,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     MacOSSeatbeltBackend,
+    MacOSSeatbeltBackendConfiguration,
     Sandbox,
     SandboxCapabilityError,
     SandboxConfiguration,
@@ -53,7 +54,9 @@ print("fork denied" if denied(os.fork) else "fork allowed")
 
 
 async def main(home: str) -> None:
-    backend = MacOSSeatbeltBackend(read_only_paths=(*DEFAULT_READ_ONLY_PATHS, _PREFIX))
+    backend = MacOSSeatbeltBackend(
+        MacOSSeatbeltBackendConfiguration(read_only_paths=(*DEFAULT_READ_ONLY_PATHS, _PREFIX))
+    )
     report = await backend.discover()
     print(f"Backend: {report.name} (available: {report.available})")
     if not report.available:

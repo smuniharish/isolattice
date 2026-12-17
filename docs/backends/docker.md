@@ -45,13 +45,23 @@ reported as Podman, not as Docker Engine.
 ```python
 import asyncio
 
-from isolattice import DockerBackend, ExecutionRequest, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    DockerBackend,
+    DockerBackendConfiguration,
+    ExecutionRequest,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
     backend = DockerBackend(
-        host="npipe:////./pipe/docker_engine",
-        image="docker.io/library/alpine:3.22",
+        DockerBackendConfiguration(
+            host="npipe:////./pipe/docker_engine",
+            image="docker.io/library/alpine:3.22",
+        )
     )
     policy = SandboxPolicy(memory_bytes=64 * 1024**2)
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:

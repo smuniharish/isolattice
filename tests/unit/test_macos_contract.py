@@ -16,6 +16,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     MacOSSeatbeltBackend,
+    MacOSSeatbeltBackendConfiguration,
     NetworkAccess,
     SandboxCapabilityError,
     SandboxExecutionError,
@@ -107,7 +108,7 @@ def test_unavailable_report_supports_nothing(host: _Host, error: str | None) -> 
 )
 def test_constructor_validation(options: dict[str, Any], error: type[Exception]) -> None:
     with pytest.raises(error):
-        MacOSSeatbeltBackend(**options)
+        MacOSSeatbeltBackend(MacOSSeatbeltBackendConfiguration(**options))
 
 
 def test_read_only_paths_are_normalised() -> None:

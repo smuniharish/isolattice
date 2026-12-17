@@ -16,6 +16,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
@@ -207,7 +208,7 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
     monkeypatch.setattr(podman, "_invoke", invoke)
     monkeypatch.setattr(podman._PodmanSession, "terminate", terminate)
     monkeypatch.setattr(podman._PodmanSession, "close", close)
-    target = PodmanBackend(connection="test", image="image")
+    target = PodmanBackend(PodmanBackendConfiguration(connection="test", image="image"))
     evidence = RecoveryState(
         f"{type(target).__module__}:{type(target).__qualname__}",
         "ab" * 32,
@@ -264,7 +265,7 @@ def test_durable_podman_recovery_rejects_ambiguous_identity(
     name = f"isolattice-{sandbox_id}-{execution_id}"
     pod_name = f"isolattice-{sandbox_id}"
     volume = f"isolattice-{sandbox_id}-workspace"
-    target = PodmanBackend(connection="test", image="image")
+    target = PodmanBackend(PodmanBackendConfiguration(connection="test", image="image"))
     resources = [RecoveryResource("podman-connection", target._connection_fingerprint())]
     if problem == "pod-replaced":
         resources.append(RecoveryResource("pod", pod_name, pod_id))
@@ -403,7 +404,7 @@ def test_unprepared_podman_recovery_reconciles_only_confirmed_evidence(
     pod_id, probe_id, replacement = "e" * 64, "f" * 64, "d" * 64
     pod_name = f"isolattice-{sandbox_id}"
     probe_name = f"isolattice-{sandbox_id}-criu-probe"
-    target = PodmanBackend(connection="test", image="image")
+    target = PodmanBackend(PodmanBackendConfiguration(connection="test", image="image"))
     resources = [RecoveryResource("podman-connection", target._connection_fingerprint())]
     if problem.startswith("pod"):
         resources.append(RecoveryResource("pod-intent", pod_name))
@@ -1126,7 +1127,7 @@ def test_missing_controller_rejects_resource_policy(
     missing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
-        backend = PodmanBackend(connection="explicit", image="local")
+        backend = PodmanBackend(PodmanBackendConfiguration(connection="explicit", image="local"))
 
         async def probe() -> podman._Engine:
             return replace(
@@ -1157,10 +1158,12 @@ def test_rootful_engine_requires_explicit_opt_in(
 ) -> None:
     async def check() -> None:
         backend = PodmanBackend(
-            connection="explicit",
-            image="local",
-            allow_rootful=allow_rootful,
-            executable="podman",
+            PodmanBackendConfiguration(
+                connection="explicit",
+                image="local",
+                allow_rootful=allow_rootful,
+                executable="podman",
+            )
         )
 
         async def invoke(

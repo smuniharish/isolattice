@@ -28,6 +28,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    PodmanBackendConfiguration,
     QuotaConfiguration,
     QuotaResourceController,
     Sandbox,
@@ -131,7 +132,9 @@ async def main(connection: str, image: str, root: Path) -> None:
         AuditLogEventSink(AuditLogConfiguration(audit_path, key=key)) as audit,
         Sandbox(
             SandboxConfiguration(
-                backend=PodmanBackend(connection=connection, image=image),
+                backend=PodmanBackend(
+                    PodmanBackendConfiguration(connection=connection, image=image)
+                ),
                 event_sink=audit,
                 policy_validators=(baseline,),
                 resource_controller=quotas,

@@ -31,7 +31,7 @@ architectural contract.
 | Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `PluginLoadRequest`, `load_trusted_plugin` |
 | Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest`, `CheckpointRequest`, `CheckpointRestoreRequest`, `EnvironmentInheritanceRequest`, `inherit_environment`, `TransportProtocol`, `DISABLEABLE_CAPABILITIES` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
-| Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
+| Backends | `PodmanBackend`, `PodmanBackendConfiguration`, `DockerBackend`, `DockerBackendConfiguration`, `KubernetesBackend`, `KubernetesBackendConfiguration`, `LinuxNamespaceBackend`, `LinuxNamespaceBackendConfiguration`, `MacOSSeatbeltBackend`, `MacOSSeatbeltBackendConfiguration`, `WindowsJobBackend`, `WindowsJobBackendConfiguration`, `WindowsAppContainerBackend`, `WindowsAppContainerBackendConfiguration` |
 | Backend extension | `Backend`, `BackendSession`, `Boundary`, `PreparationRequest`, `RecoverablePreparationRequest`, `ReconciliationRequest`, `RecoverableReconciliationRequest`, `BoundaryCreationRequest`, `BoundaryStartRequest`, `ExitCodeRequest`, `BoundaryTerminationRequest`, `BoundaryRestoreRequest`, `BoundaryCheckpointRequest`, `BoundarySnapshotRequest`, `RecoveryContext`, `RecoveryState`, `RecoveryBoundary`, `RecoveryResource` |
 | Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `DriverTerminationRequest`, `TerminationProgress`, `terminate_boundary` |
 | Command extension | `CommandRunner`, `CommandRequest`, `SubprocessRunner` |
@@ -160,6 +160,25 @@ unsigned manifests and publication requires `artifact_signer`. Any manifest that
 contains a signature always requires a matching explicitly trusted verifier.
 Private-key storage and trusted-key distribution remain caller responsibilities.
 
+## Built-in backends
+
+```text
+PodmanBackend(configuration: PodmanBackendConfiguration, /)
+DockerBackend(configuration: DockerBackendConfiguration, /)
+KubernetesBackend(configuration: KubernetesBackendConfiguration, /)
+LinuxNamespaceBackend(configuration: LinuxNamespaceBackendConfiguration, /)
+MacOSSeatbeltBackend(configuration: MacOSSeatbeltBackendConfiguration | None = None, /)
+WindowsJobBackend(configuration: WindowsJobBackendConfiguration, /)
+WindowsAppContainerBackend(configuration: WindowsAppContainerBackendConfiguration | None = None, /)
+```
+
+Each configuration is a frozen dataclass that validates its fields when it is
+built, raising `TypeError` for a wrong type and `ValueError` for an invalid value,
+and normalizes collections (read-only paths to tuples, the Kubernetes
+`node_selector` to a read-only mapping). The backend rejects any other argument
+type with `TypeError`. Host probing happens only in `discover()` and `prepare()`,
+never at construction. The [backend reference](../api/backends.md) documents every field.
+
 ## Models
 
 ```text
@@ -242,11 +261,23 @@ ArtifactSignature(algorithm, key_id, value)
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
-    backend = PodmanBackend(connection="isolattice-rootless", image="docker.io/library/alpine:3.22")
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(
+            connection="isolattice-rootless", image="docker.io/library/alpine:3.22"
+        )
+    )
     policy = SandboxPolicy()
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:

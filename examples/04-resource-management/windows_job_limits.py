@@ -20,6 +20,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxTimeoutError,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
 )
 
 _SPAWN_TREE = """
@@ -60,7 +61,7 @@ def _process_exited(pid: int) -> bool:
 
 
 async def main(python: str, working_directory: Path) -> None:
-    backend = WindowsJobBackend(working_directory=working_directory)
+    backend = WindowsJobBackend(WindowsJobBackendConfiguration(working_directory=working_directory))
     policy = SandboxPolicy(
         network=NetworkAccess.ENABLED,
         read_only_root=False,

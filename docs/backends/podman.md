@@ -39,13 +39,23 @@ instance budgets and CRIU checkpoints.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default",
-        image="docker.io/library/alpine:3.22",
+        PodmanBackendConfiguration(
+            connection="podman-machine-default",
+            image="docker.io/library/alpine:3.22",
+        )
     )
     policy = SandboxPolicy(scratch_bytes=16 * 1024**2)
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
@@ -76,16 +86,22 @@ UID, so an escape lands as that user. A **rootful** engine runs as host root, wh
 makes an escape far more damaging. Isolattice refuses rootful engines unless you opt in.
 
 ```python
-from isolattice import PodmanBackend, SandboxPolicy
+from isolattice import PodmanBackend, PodmanBackendConfiguration, SandboxPolicy
 
 image = "docker.io/library/alpine:3.22"
 
 # Rootless connection with delegated controllers: per-execution limits.
-rootless = PodmanBackend(connection="podman-machine-default-isolattice", image=image)
+rootless = PodmanBackend(
+    PodmanBackendConfiguration(connection="podman-machine-default-isolattice", image=image)
+)
 limited = SandboxPolicy(memory_bytes=64 * 1024**2, process_limit=32)
 
 # Rootful connection: pod instance budgets and CRIU checkpoints.
-rootful = PodmanBackend(connection="podman-machine-default-root", image=image, allow_rootful=True)
+rootful = PodmanBackend(
+    PodmanBackendConfiguration(
+        connection="podman-machine-default-root", image=image, allow_rootful=True
+    )
+)
 ```
 
 | Feature | Rootless | Rootless, delegated controllers | Rootful |
@@ -216,7 +232,7 @@ policy = SandboxPolicy(required_capabilities=(Capability.CHECKPOINTS,))
 
 
 async def move(sandbox: Sandbox) -> None:
-    # sandbox uses a rootful PodmanBackend(allow_rootful=True) and an artifact store.
+    # sandbox uses a rootful PodmanBackendConfiguration(allow_rootful=True) and an artifact store.
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
         handle = await source.start(ExecutionRequest(argv=("/bin/sleep", "60")))
         await handle.checkpoint(CheckpointRequest("jobs/sleeper.ckpt"))

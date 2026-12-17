@@ -14,6 +14,7 @@ from isolattice import (
     EventKind,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     RecordingEventSink,
     Sandbox,
     SandboxConfiguration,
@@ -32,7 +33,10 @@ async def main(connection: str, image: str) -> None:
     async with (
         Sandbox(
             SandboxConfiguration(
-                backend=PodmanBackend(connection=connection, image=image), event_sink=events
+                backend=PodmanBackend(
+                    PodmanBackendConfiguration(connection=connection, image=image)
+                ),
+                event_sink=events,
             )
         ) as sandbox,
         await sandbox.create(

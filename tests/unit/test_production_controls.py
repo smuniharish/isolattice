@@ -1232,3 +1232,41 @@ def test_single_object_requests_normalize_mutable_input() -> None:
     plugin = PluginLoadRequest("a.b:C", base=EventSink, trusted=trusted)
     trusted.append("x.y:Z")
     assert plugin.trusted == frozenset({"a.b:C"})
+
+
+def test_backend_configurations_freeze_mutable_input() -> None:
+    from isolattice import KubernetesBackendConfiguration, LinuxNamespaceBackendConfiguration
+
+    selector = {"zone": "a", "arch": "amd64"}
+    kubernetes = KubernetesBackendConfiguration(
+        kubeconfig="config", context="ctx", namespace="ns", image="img", node_selector=selector
+    )
+    selector["zone"] = "b"
+    assert dict(kubernetes.node_selector) == {"arch": "amd64", "zone": "a"}
+    with pytest.raises(TypeError):
+        kubernetes.node_selector["zone"] = "c"  # pyrefly: ignore[unsupported-operation]
+    paths = ["/usr", "/etc"]
+    linux = LinuxNamespaceBackendConfiguration(
+        cgroup_root="/sys/fs/cgroup/x", read_only_paths=paths
+    )
+    paths.append("/tmp")
+    assert linux.read_only_paths == ("/usr", "/etc")
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "DockerBackend",
+        "PodmanBackend",
+        "KubernetesBackend",
+        "LinuxNamespaceBackend",
+        "MacOSSeatbeltBackend",
+        "WindowsJobBackend",
+        "WindowsAppContainerBackend",
+    ],
+)
+def test_backends_require_their_configuration_model(backend: str) -> None:
+    import isolattice
+
+    with pytest.raises(TypeError, match="configuration must be"):
+        getattr(isolattice, backend)(object())

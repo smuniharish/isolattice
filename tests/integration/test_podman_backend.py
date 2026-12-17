@@ -19,6 +19,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
@@ -81,7 +82,7 @@ def test_real_restricted_execution_io_and_cleanup(
     monkeypatch.setenv("ISOLATTICE_HOST_SECRET", f"host-only-{uuid.uuid4().hex}")
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
         script = (
             'printf "USER=%s\\n" "$(id -u)"; '
@@ -143,7 +144,7 @@ def test_real_concurrent_execution_and_bounded_capture(podman_config: tuple[str,
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(
             execution_timeout=60,
             stdout_limit=128,
@@ -191,7 +192,7 @@ def test_real_forced_termination_of_parent_and_child(podman_config: tuple[str, s
     machine = os.environ.get("ISOLATTICE_TEST_PODMAN_MACHINE")
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
@@ -247,7 +248,7 @@ def test_real_timeout_reports_verified_cleanup(podman_config: tuple[str, str]) -
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(execution_timeout=12, termination=fast_termination())
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
@@ -286,7 +287,7 @@ def test_real_detached_and_respawning_descendants_are_removed(
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
@@ -325,7 +326,11 @@ def test_unavailable_explicit_connection_does_not_fall_back(podman_config: tuple
     _, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=f"isolattice-missing-{uuid.uuid4().hex}", image=image)
+        backend = PodmanBackend(
+            PodmanBackendConfiguration(
+                connection=f"isolattice-missing-{uuid.uuid4().hex}", image=image
+            )
+        )
         report = await backend.discover()
         assert not report.available
         assert report.error
@@ -876,7 +881,11 @@ def test_cancel_after_real_allocation_leaves_an_unproven_container_untouched(
         try:
             async with (
                 Sandbox(
-                    SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+                    SandboxConfiguration(
+                        backend=PodmanBackend(
+                            PodmanBackendConfiguration(connection=connection, image=image)
+                        )
+                    )
                 ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(
@@ -923,7 +932,7 @@ def test_resource_policy_matches_live_delegation(podman_config: tuple[str, str])
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         report = await backend.discover()
         async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             requested = SandboxPolicy(memory_bytes=67108864, execution_timeout=60)
@@ -980,7 +989,7 @@ def test_real_bind_mounts_enforce_read_only_and_noexec(
     output = writable_directory(mount_root / "output")
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(
             mounts=(
                 BindMount(str(shared), "/data"),
@@ -1023,7 +1032,7 @@ def test_real_missing_mount_source_fails_before_allocation(
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(mounts=(BindMount(str(tmp_path / "missing"), "/data"),))
         async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="does not exist"):
@@ -1042,7 +1051,7 @@ def test_real_devices_are_denied(podman_config: tuple[str, str]) -> None:
     )
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(
             scratch_bytes=1048576, execution_timeout=60, termination=fast_termination()
         )
@@ -1070,7 +1079,7 @@ def test_real_usage_reads_the_container_cgroup(podman_config: tuple[str, str]) -
     )
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(
             scratch_bytes=64 * 1048576, execution_timeout=120, termination=fast_termination()
         )
@@ -1106,7 +1115,7 @@ def test_real_enabled_network_has_egress_and_no_published_ports(
     connection, image = podman_config
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         policy = SandboxPolicy(
             network=NetworkAccess.ENABLED,
             execution_timeout=60,
@@ -1138,7 +1147,7 @@ def test_real_combined_policy(podman_config: tuple[str, str], mount_root: Path) 
     output = writable_directory(mount_root / "output")
 
     async def check() -> None:
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         report = await backend.discover()
         limited = report.capabilities[Capability.MEMORY_LIMIT].state is CapabilityState.SUPPORTED
         policy = SandboxPolicy(

@@ -19,6 +19,7 @@ from isolattice import (
     EgressRule,
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     ResourceBudget,
     SandboxBackendError,
@@ -66,7 +67,12 @@ def cluster() -> kubernetes._Cluster:
 
 def backend() -> KubernetesBackend:
     return KubernetesBackend(
-        kubeconfig="kubeconfig", context="kind-test", namespace="isolattice-test", image="alpine"
+        KubernetesBackendConfiguration(
+            kubeconfig="kubeconfig",
+            context="kind-test",
+            namespace="isolattice-test",
+            image="alpine",
+        )
     )
 
 
@@ -593,10 +599,12 @@ def test_constructor_requires_explicit_values(field: str, value: str) -> None:
     }
     with pytest.raises(ValueError, match=f"^{field} must be "):
         KubernetesBackend(
-            kubeconfig=arguments["kubeconfig"],
-            context=arguments["context"],
-            namespace=arguments["namespace"],
-            image=arguments["image"],
+            KubernetesBackendConfiguration(
+                kubeconfig=arguments["kubeconfig"],
+                context=arguments["context"],
+                namespace=arguments["namespace"],
+                image=arguments["image"],
+            )
         )
 
 
@@ -843,18 +851,26 @@ def test_service_account_and_node_selector_are_requested_and_verified() -> None:
 def test_invalid_placement_configuration_is_rejected(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=r"service_account|node_selector"):
         KubernetesBackend(
-            kubeconfig="kubeconfig", context="kind-test", namespace="ns", image="alpine", **kwargs
+            KubernetesBackendConfiguration(
+                kubeconfig="kubeconfig",
+                context="kind-test",
+                namespace="ns",
+                image="alpine",
+                **kwargs,
+            )
         )
 
 
 def test_node_selector_must_be_a_mapping() -> None:
     with pytest.raises(TypeError):
         KubernetesBackend(
-            kubeconfig="k",
-            context="c",
-            namespace="ns",
-            image="alpine",
-            node_selector=[("pool", "x")],  # pyrefly: ignore[bad-argument-type]
+            KubernetesBackendConfiguration(
+                kubeconfig="k",
+                context="c",
+                namespace="ns",
+                image="alpine",
+                node_selector=[("pool", "x")],  # pyrefly: ignore[bad-argument-type]
+            )
         )
 
 
@@ -1112,11 +1128,13 @@ def job_pod(
 def test_workload_must_be_pod_or_job() -> None:
     with pytest.raises(ValueError, match="workload"):
         KubernetesBackend(
-            kubeconfig="kubeconfig",
-            context="kind-test",
-            namespace="isolattice-test",
-            image="alpine",
-            workload="deployment",  # pyrefly: ignore[bad-argument-type]
+            KubernetesBackendConfiguration(
+                kubeconfig="kubeconfig",
+                context="kind-test",
+                namespace="isolattice-test",
+                image="alpine",
+                workload="deployment",  # pyrefly: ignore[bad-argument-type]
+            )
         )
 
 
@@ -1134,12 +1152,14 @@ def test_job_mode_requires_job_identity_labels(
 
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     jobs = KubernetesBackend(
-        kubeconfig="kubeconfig",
-        context="kind-test",
-        namespace="isolattice-test",
-        image="alpine",
-        executable="kubectl",
-        workload="job",
+        KubernetesBackendConfiguration(
+            kubeconfig="kubeconfig",
+            context="kind-test",
+            namespace="isolattice-test",
+            image="alpine",
+            executable="kubectl",
+            workload="job",
+        )
     )
     report = asyncio.run(jobs.discover())
     assert report.available is available
@@ -1545,12 +1565,14 @@ GIB = 2**30
 
 def workspace_backend(**kwargs: Any) -> KubernetesBackend:
     return KubernetesBackend(
-        kubeconfig="kubeconfig",
-        context="kind-test",
-        namespace="isolattice-test",
-        image="alpine",
-        workspace_bytes=GIB,
-        **kwargs,
+        KubernetesBackendConfiguration(
+            kubeconfig="kubeconfig",
+            context="kind-test",
+            namespace="isolattice-test",
+            image="alpine",
+            workspace_bytes=GIB,
+            **kwargs,
+        )
     )
 
 
@@ -1585,7 +1607,11 @@ def test_workspace_evidence_follows_configuration() -> None:
 )
 def test_invalid_workspace_configuration_is_rejected(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="workspace_"):
-        KubernetesBackend(kubeconfig="k", context="c", namespace="ns", image="alpine", **kwargs)
+        KubernetesBackend(
+            KubernetesBackendConfiguration(
+                kubeconfig="k", context="c", namespace="ns", image="alpine", **kwargs
+            )
+        )
 
 
 def test_workspace_cannot_require_a_disk_limit(monkeypatch: pytest.MonkeyPatch) -> None:

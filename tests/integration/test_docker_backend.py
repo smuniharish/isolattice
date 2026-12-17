@@ -13,6 +13,7 @@ from isolattice import (
     Capability,
     CapabilityState,
     DockerBackend,
+    DockerBackendConfiguration,
     ExecutionRequest,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
@@ -50,7 +51,9 @@ def fast_termination() -> TerminationPolicy:
 def backend_for(config: DockerConfig) -> DockerBackend:
     host, image, executable, rootful = config
     return DockerBackend(
-        host=host, image=image, executable=executable, allow_rootful=rootful, command_timeout=60
+        DockerBackendConfiguration(
+            host=host, image=image, executable=executable, allow_rootful=rootful, command_timeout=60
+        )
     )
 
 
@@ -467,7 +470,9 @@ def test_rootful_engine_requires_explicit_opt_in(docker_config: DockerConfig) ->
         pytest.skip("the configured Docker endpoint is rootless")
 
     async def check() -> None:
-        backend = DockerBackend(host=host, image=image, executable=executable)
+        backend = DockerBackend(
+            DockerBackendConfiguration(host=host, image=image, executable=executable)
+        )
         report = await backend.discover()
         assert not report.available
         assert report.error is not None
@@ -486,11 +491,13 @@ def test_missing_endpoint_does_not_fall_back(docker_config: DockerConfig) -> Non
 
     async def check() -> None:
         backend = DockerBackend(
-            host=missing,
-            image=image,
-            executable=executable,
-            allow_rootful=rootful,
-            command_timeout=30,
+            DockerBackendConfiguration(
+                host=missing,
+                image=image,
+                executable=executable,
+                allow_rootful=rootful,
+                command_timeout=30,
+            )
         )
         report = await backend.discover()
         assert not report.available

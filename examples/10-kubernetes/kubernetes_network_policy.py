@@ -8,6 +8,7 @@ from isolattice import (
     EgressRule,
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxConfiguration,
@@ -39,13 +40,15 @@ async def main(
     kubeconfig: str, context: str, namespace: str, image: str, executable: str | None
 ) -> None:
     backend = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        # Any image on the node with /bin/sh and nc; Alpine's BusyBox provides both.
-        network_probe_image=image,
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            # Any image on the node with /bin/sh and nc; Alpine's BusyBox provides both.
+            network_probe_image=image,
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

@@ -22,6 +22,7 @@ from isolattice import (
     EgressRule,
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
@@ -65,13 +66,15 @@ def fast_termination() -> TerminationPolicy:
 def backend_for(config: KubernetesConfig, **kwargs: Any) -> KubernetesBackend:
     kubeconfig, context, namespace, image, executable = config
     return KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        command_timeout=30,
-        **kwargs,
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            command_timeout=30,
+            **kwargs,
+        )
     )
 
 
@@ -437,14 +440,16 @@ def test_real_service_account_and_node_pinning(
         try:
             kubeconfig, context, namespace, image, executable = kubernetes_config
             pinned = KubernetesBackend(
-                kubeconfig=kubeconfig,
-                context=context,
-                namespace=namespace,
-                image=image,
-                executable=executable,
-                command_timeout=30,
-                service_account=account,
-                node_selector={"kubernetes.io/hostname": target},
+                KubernetesBackendConfiguration(
+                    kubeconfig=kubeconfig,
+                    context=context,
+                    namespace=namespace,
+                    image=image,
+                    executable=executable,
+                    command_timeout=30,
+                    service_account=account,
+                    node_selector={"kubernetes.io/hostname": target},
+                )
             )
             async with (
                 Sandbox(SandboxConfiguration(backend=pinned)) as sandbox,
@@ -485,14 +490,16 @@ def test_real_unsatisfiable_node_selector_fails_closed(
 ) -> None:
     kubeconfig, context, namespace, image, executable = kubernetes_config
     pinned = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        command_timeout=30,
-        startup_timeout=10,
-        node_selector={"isolattice.io/no-such-pool": "absent"},
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            command_timeout=30,
+            startup_timeout=10,
+            node_selector={"isolattice.io/no-such-pool": "absent"},
+        )
     )
 
     async def check() -> None:
@@ -511,12 +518,14 @@ def test_real_unsatisfiable_node_selector_fails_closed(
 def test_real_missing_service_account_is_rejected(kubernetes_config: KubernetesConfig) -> None:
     kubeconfig, context, namespace, image, executable = kubernetes_config
     missing = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        service_account=f"absent-{uuid.uuid4().hex[:8]}",
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            service_account=f"absent-{uuid.uuid4().hex[:8]}",
+        )
     )
 
     async def check() -> None:

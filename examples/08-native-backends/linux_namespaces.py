@@ -20,6 +20,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LinuxNamespaceBackend,
+    LinuxNamespaceBackendConfiguration,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     ResourceBudget,
@@ -43,7 +44,7 @@ python3 -c 'import socket; socket.create_connection(("1.1.1.1", 53), 2)' 2>/dev/
 
 
 async def main(cgroup_root: str, home: str) -> None:
-    backend = LinuxNamespaceBackend(cgroup_root=cgroup_root)
+    backend = LinuxNamespaceBackend(LinuxNamespaceBackendConfiguration(cgroup_root=cgroup_root))
     report = await backend.discover()
     print(f"Backend: {report.name} (available: {report.available})")
     if not report.available:

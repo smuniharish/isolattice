@@ -17,6 +17,7 @@ from isolattice import (
     Capability,
     CapabilityState,
     PodmanBackend,
+    PodmanBackendConfiguration,
     ResourceBudget,
     SandboxArtifactError,
     SandboxCapabilityError,
@@ -312,7 +313,9 @@ def test_budget_rejects_aggregate_process_limit() -> None:
 def test_unsupported_instance_policies_fail_before_engine_access(
     policy: SandboxPolicy, message: str
 ) -> None:
-    backend = PodmanBackend(connection="not-contacted", image="not-contacted")
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(connection="not-contacted", image="not-contacted")
+    )
 
     async def check() -> None:
         with pytest.raises(SandboxCapabilityError, match=message):
@@ -569,7 +572,11 @@ def test_non_root_linux_client_rejects_checkpoint_policies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(podman, "_client_refuses_checkpoints", lambda: True)
-    backend = PodmanBackend(connection="not-contacted", image="not-contacted", allow_rootful=True)
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(
+            connection="not-contacted", image="not-contacted", allow_rootful=True
+        )
+    )
 
     async def check() -> None:
         with pytest.raises(SandboxCapabilityError, match="runs as root"):

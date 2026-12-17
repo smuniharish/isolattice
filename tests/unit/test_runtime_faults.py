@@ -21,8 +21,10 @@ from isolattice import (
     EventSink,
     ExecutionHandle,
     ExecutionRequest,
+    LinuxNamespaceBackendConfiguration,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
+    MacOSSeatbeltBackendConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxBackendError,
@@ -35,6 +37,7 @@ from isolattice import (
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
+    WindowsAppContainerBackendConfiguration,
 )
 from isolattice import _artifacts as artifact_module
 from isolattice import _async as async_module
@@ -145,18 +148,26 @@ def test_cancelled_native_preparation_waits_for_allocation_before_cleanup(
             monkeypatch.setattr(linux, "_inspect_host", lambda _: linux._Host(None, 6, frozenset()))
             monkeypatch.setattr(linux.LinuxNamespaceBackend, "_probe", probe)
             target = linux._LinuxSession
-            backend = linux.LinuxNamespaceBackend(cgroup_root="/sys/fs/cgroup/user.slice/delegated")
+            backend = linux.LinuxNamespaceBackend(
+                LinuxNamespaceBackendConfiguration(
+                    cgroup_root="/sys/fs/cgroup/user.slice/delegated"
+                )
+            )
         elif platform == "macos":
             monkeypatch.setattr(macos, "_inspect_host", lambda: macos._Host(None, "15.0"))
             monkeypatch.setattr(macos.MacOSSeatbeltBackend, "_probe", probe)
             monkeypatch.setattr(macos.MacOSSeatbeltBackend, "_new_state", lambda *_: tmp_path)
             target = macos._SeatbeltSession
-            backend = macos.MacOSSeatbeltBackend(read_only_paths=())
+            backend = macos.MacOSSeatbeltBackend(
+                MacOSSeatbeltBackendConfiguration(read_only_paths=())
+            )
         else:
             monkeypatch.setattr(windows_appcontainer, "_supported_host", lambda: None)
             monkeypatch.setattr(windows_appcontainer.WindowsAppContainerBackend, "_probe", probe)
             target = windows_appcontainer._AppContainerSession
-            backend = windows_appcontainer.WindowsAppContainerBackend(read_only_paths=())
+            backend = windows_appcontainer.WindowsAppContainerBackend(
+                WindowsAppContainerBackendConfiguration(read_only_paths=())
+            )
         monkeypatch.setattr(target, "allocate", allocate)
         monkeypatch.setattr(target, "close", close)
         task = asyncio.create_task(backend.prepare(PreparationRequest(SandboxPolicy(), "a" * 32)))

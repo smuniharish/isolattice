@@ -3,11 +3,13 @@
 import argparse
 import asyncio
 
-from isolattice import PodmanBackend
+from isolattice import PodmanBackend, PodmanBackendConfiguration
 
 
 async def main(connection: str, image: str) -> None:
-    report = await PodmanBackend(connection=connection, image=image).discover()
+    report = await PodmanBackend(
+        PodmanBackendConfiguration(connection=connection, image=image)
+    ).discover()
     if not report.available:
         raise RuntimeError(f"configured backend is unavailable: {report.error}")
     print("Backend:", report.name)

@@ -18,23 +18,28 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     RestartPolicy,
     Sandbox,
     SandboxConfiguration,
     SandboxPolicy,
     SandboxPool,
     SandboxPoolConfiguration,
-    run_supervised,
     SupervisedExecutionRequest,
+    run_supervised,
 )
 
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
-        async with SandboxPool(SandboxPoolConfiguration(sandbox, size=2, policy=SandboxPolicy())) as pool:
+        async with SandboxPool(
+            SandboxPoolConfiguration(sandbox, size=2, policy=SandboxPolicy())
+        ) as pool:
             requests = [ExecutionRequest(argv=("echo", str(n))) for n in range(4)]
             results = await pool.map(requests)
             supervised = await run_supervised(

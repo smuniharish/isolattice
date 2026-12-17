@@ -25,6 +25,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     MacOSSeatbeltBackend,
+    MacOSSeatbeltBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
@@ -88,7 +89,9 @@ def state(tmp_path: Path) -> Path:
 @pytest.fixture
 def backend(state: Path) -> MacOSSeatbeltBackend:
     return MacOSSeatbeltBackend(
-        read_only_paths=(*DEFAULT_READ_ONLY_PATHS, PREFIX), state_directory=state
+        MacOSSeatbeltBackendConfiguration(
+            read_only_paths=(*DEFAULT_READ_ONLY_PATHS, PREFIX), state_directory=state
+        )
     )
 
 
@@ -310,15 +313,16 @@ def test_caller_crash_kills_the_workload(state: Path) -> None:
         f"""
         import asyncio
         from isolattice import (
-            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxConfiguration,
+            ExecutionRequest, MacOSSeatbeltBackend, MacOSSeatbeltBackendConfiguration, Sandbox,
+            SandboxConfiguration,
             SandboxCreateRequest,
         )
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
         async def main():
-            backend = MacOSSeatbeltBackend(
+            backend = MacOSSeatbeltBackend(MacOSSeatbeltBackendConfiguration(
                 read_only_paths=(*DEFAULT_READ_ONLY_PATHS, {PREFIX!r}),
                 state_directory={str(state)!r},
-            )
+            ))
             sandbox = Sandbox(SandboxConfiguration(backend=backend))
             instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(ExecutionRequest(argv=(
@@ -352,16 +356,17 @@ def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
         f"""
         import asyncio, signal
         from isolattice import (
-            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxConfiguration,
+            ExecutionRequest, MacOSSeatbeltBackend, MacOSSeatbeltBackendConfiguration, Sandbox,
+            SandboxConfiguration,
             SandboxCreateRequest,
             shutdown_on_signals,
         )
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
         async def main():
-            backend = MacOSSeatbeltBackend(
+            backend = MacOSSeatbeltBackend(MacOSSeatbeltBackendConfiguration(
                 read_only_paths=(*DEFAULT_READ_ONLY_PATHS, {PREFIX!r}),
                 state_directory={str(state)!r},
-            )
+            ))
             async with (
                 shutdown_on_signals() as shutdown,
                 Sandbox(SandboxConfiguration(backend=backend)) as sandbox,

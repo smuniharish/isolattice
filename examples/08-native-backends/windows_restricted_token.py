@@ -28,6 +28,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxTimeoutError,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
 )
 
 _PROBE = r"""
@@ -105,7 +106,9 @@ def _process_exited(pid: int) -> bool:
 
 
 async def main(python: str, working_directory: Path) -> None:
-    backend = WindowsJobBackend(working_directory=working_directory, restricted_token=True)
+    backend = WindowsJobBackend(
+        WindowsJobBackendConfiguration(working_directory=working_directory, restricted_token=True)
+    )
     report = await backend.discover()
     print(f"Backend: {report.name} (available: {report.available})")
     if not report.available:

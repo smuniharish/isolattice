@@ -1,8 +1,9 @@
 # Configuration reference
 
 Isolattice has no configuration file and reads no environment variables at run time.
-Everything is passed explicitly to constructors. This page lists every constructor
-argument; per-sandbox behaviour lives in the [policy reference](policies.md).
+Everything is passed explicitly, as one validated, immutable configuration object per
+constructor. This page lists every configuration field; per-sandbox behaviour lives
+in the [policy reference](policies.md).
 
 ## Sandbox
 
@@ -18,14 +19,15 @@ see the [Sandbox API](../api/sandbox.md).
 
 ## Backends
 
-Select a built-in backend by constructing it and passing it to
-`SandboxConfiguration(backend=...)`. Container, namespace and AppContainer backends share the
+Construct a built-in backend from its configuration model, for example
+`PodmanBackend(PodmanBackendConfiguration(connection=..., image=...))`, and pass it to
+`SandboxConfiguration(backend=...)`. Each model validates its fields when it is built. Container, namespace and AppContainer backends share the
 host or node kernel; the Windows Job Object backend is not a security boundary.
 See the [backends API](../api/backends.md).
 
-### PodmanBackend
+### PodmanBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `connection` | required | Named Podman connection passed to every command |
 | `image` | required | Local image; resolved to its immutable ID and never pulled |
@@ -36,9 +38,9 @@ See the [backends API](../api/backends.md).
 | `runner` | `None` | [`CommandRunner`](../guides/custom-integrations.md#custom-command-runner); `None` uses `SubprocessRunner` |
 | `helper_interpreter` | `None` | Python that filters restored checkpoint logs; `None` uses the running interpreter |
 
-### DockerBackend
+### DockerBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `host` | required | Docker API endpoint passed as `--host`, for example `unix:///run/user/1000/docker.sock`; `DOCKER_HOST` and CLI contexts are ignored |
 | `image` | required | Local image; never pulled |
@@ -46,10 +48,11 @@ See the [backends API](../api/backends.md).
 | `command_timeout` | `15.0` | Seconds per engine command |
 | `allow_rootful` | `False` | Permit a rootful engine |
 | `runner` | `None` | `CommandRunner`; `None` uses `SubprocessRunner` |
+| `transfer_timeout` | `300.0` | Seconds for workspace and snapshot transfers |
 
-### KubernetesBackend
+### KubernetesBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `kubeconfig` | required | Kubeconfig file passed to every `kubectl` call |
 | `context` | required | Context name; the current context is never used |
@@ -59,11 +62,16 @@ See the [backends API](../api/backends.md).
 | `command_timeout` | `15.0` | Seconds per `kubectl` call |
 | `startup_timeout` | `60.0` | Seconds a Pod may take to start running |
 | `network_probe_image` | `None` | Node-local `/bin/sh` and `nc` image for verified NetworkPolicy startup |
+| `service_account` | `None` | Existing ServiceAccount each Pod runs as; its API token is never mounted |
+| `node_selector` | empty | Node labels every Pod must match; frozen into a read-only mapping |
 | `runner` | `None` | `CommandRunner`; `None` uses `SubprocessRunner` |
+| `workload` | `"pod"` | `"job"` wraps each Pod in a `batch/v1` Job (Kubernetes 1.27 or newer) |
+| `workspace_bytes` | `None` | Size of the owned PersistentVolumeClaim that enables `workspace=True` |
+| `workspace_storage_class` | `None` | StorageClass of the workspace claim; needs `workspace_bytes` |
 
-### LinuxNamespaceBackend
+### LinuxNamespaceBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `cgroup_root` | required | Absolute path of a delegated cgroup v2 directory you own |
 | `read_only_paths` | `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/etc` | Host paths bound read-only into the sandbox; absolute, not `/` |
@@ -71,27 +79,27 @@ See the [backends API](../api/backends.md).
 | `startup_timeout` | `15.0` | Seconds for the namespace helper to start |
 | `helper_interpreter` | `None` | Absolute Python path for the helper; `None` uses the running interpreter |
 
-### MacOSSeatbeltBackend
+### MacOSSeatbeltBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `read_only_paths` | `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, `/private/etc`, `/private/var/db/dyld`, `/private/var/select` | Host paths workloads may read and execute; absolute, not `/` |
 | `state_directory` | `None` | Absolute parent of per-instance state directories; must not overlap a read-only path |
 | `startup_timeout` | `15.0` | Seconds for the launcher to apply the profile |
 | `helper_interpreter` | `None` | Python for the launcher; `None` uses the running interpreter |
 
-### WindowsJobBackend
+### WindowsJobBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `working_directory` | required | Existing absolute directory that workloads run under; `ExecutionRequest.cwd` maps below it |
 | `restricted_token` | `False` | Launch under a restricted, low-integrity token; see [Windows](../backends/windows.md#restricted-low-integrity-tokens) |
 | `startup_timeout` | `30.0` | Seconds for the restricted launcher to start the workload |
 | `helper_interpreter` | `None` | Python for the launcher; `None` uses the base interpreter |
 
-### WindowsAppContainerBackend
+### WindowsAppContainerBackendConfiguration
 
-| Argument | Default | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
 | `read_only_paths` | `()` | Host paths the AppContainer may read |
 | `state_directory` | `None` | Parent of per-instance directories; `None` uses the temporary directory |

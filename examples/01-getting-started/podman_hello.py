@@ -6,6 +6,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -14,7 +15,7 @@ from isolattice import (
 
 
 async def main(connection: str, image: str) -> None:
-    backend = PodmanBackend(connection=connection, image=image)
+    backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
     policy = SandboxPolicy()
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

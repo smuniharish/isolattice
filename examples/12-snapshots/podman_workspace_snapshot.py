@@ -10,6 +10,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -18,7 +19,9 @@ from isolattice import (
 
 
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
-    backend = PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=allow_rootful)
+    )
     policy = SandboxPolicy(
         workspace=True,
         required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),

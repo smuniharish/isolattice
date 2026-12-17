@@ -33,17 +33,20 @@ import asyncio
 from isolattice import (
     Capability,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
+    SandboxCapabilityError,
     SandboxConfiguration,
     SandboxCreateRequest,
-    SandboxCapabilityError,
     SandboxPolicy,
 )
 
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        )
     )
     policy = SandboxPolicy(
         required_capabilities=(Capability.NETWORK_ISOLATION,),

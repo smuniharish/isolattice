@@ -25,9 +25,11 @@ podman system connection add --identity ~/.ssh/id_ed25519 build-host \
 ```
 
 ```python
-from isolattice import PodmanBackend
+from isolattice import PodmanBackend, PodmanBackendConfiguration
 
-backend = PodmanBackend(connection="build-host", image="docker.io/library/alpine:3.22")
+backend = PodmanBackend(
+    PodmanBackendConfiguration(connection="build-host", image="docker.io/library/alpine:3.22")
+)
 ```
 
 The Isolattice runtime and its termination verification stay on the client host. If

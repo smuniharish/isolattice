@@ -24,6 +24,7 @@ from typing import override
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxBackendError,
     SandboxConfiguration,
@@ -86,7 +87,7 @@ async def main(connection: str, image: str) -> None:
     print("Authenticator conformance: passed")
     with tempfile.TemporaryDirectory() as directory:
         server = RemoteServer(
-            PodmanBackend(connection=connection, image=image),
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
             authenticator,
             journal=Path(directory) / "remote-journal.sqlite3",
         )

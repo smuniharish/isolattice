@@ -9,6 +9,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxConfiguration,
@@ -55,13 +56,15 @@ async def main(
         f"--namespace={namespace}",
     )
     backend = KubernetesBackend(
-        kubeconfig=kubeconfig,
-        context=context,
-        namespace=namespace,
-        image=image,
-        executable=executable,
-        workspace_bytes=WORKSPACE_BYTES,
-        workspace_storage_class=storage_class,
+        KubernetesBackendConfiguration(
+            kubeconfig=kubeconfig,
+            context=context,
+            namespace=namespace,
+            image=image,
+            executable=executable,
+            workspace_bytes=WORKSPACE_BYTES,
+            workspace_storage_class=storage_class,
+        )
     )
     policy = SandboxPolicy(
         network=NetworkAccess.ENABLED,

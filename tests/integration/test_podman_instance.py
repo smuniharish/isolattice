@@ -23,6 +23,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     ResourceBudget,
     Sandbox,
     SandboxBackendError,
@@ -70,7 +71,7 @@ def test_scratch_tmpfs_is_size_capped(podman_config: tuple[str, str]) -> None:
     connection, image = podman_config
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         report = await configured.discover()
         assert report.capabilities[Capability.DISK_LIMIT].state is CapabilityState.SUPPORTED
         policy = SandboxPolicy(
@@ -117,7 +118,7 @@ def test_workspace_persists_and_snapshot_restores(
     async def check() -> None:
         key = "workspace.tar"
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         async with Sandbox(
             SandboxConfiguration(backend=configured, artifact_store=store)
         ) as sandbox:
@@ -172,7 +173,7 @@ def test_rootless_instance_budget_is_rejected(
         pytest.skip("the resource connection is rootful")
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         report = await configured.discover()
         evidence = report.capabilities[Capability.INSTANCE_LIMITS]
         assert evidence.state is CapabilityState.UNSUPPORTED
@@ -194,7 +195,7 @@ def test_rootless_checkpoints_are_rejected(podman_config: tuple[str, str]) -> No
     connection, image = podman_config
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         report = await configured.discover()
         assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.UNSUPPORTED
         async with Sandbox(SandboxConfiguration(backend=configured)) as sandbox:
@@ -216,7 +217,9 @@ def test_rootful_pod_budget_is_shared_by_executions(
     connection, image = podman_rootful_config
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         report = await configured.discover()
         assert report.capabilities[Capability.INSTANCE_LIMITS].state is CapabilityState.SUPPORTED
         policy = SandboxPolicy(
@@ -274,7 +277,9 @@ def test_rootful_checkpoint_restores_into_new_instance(
 
     async def check() -> None:
         key = "execution.ckpt"
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         report = await configured.discover()
         assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.LIMITED
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
@@ -397,7 +402,9 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
     )
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         async with Sandbox(
             SandboxConfiguration(
                 backend=configured,
@@ -526,7 +533,9 @@ def test_restore_rejects_foreign_archive(
         store_root.mkdir()
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(store_root))
         await store.publish(ArtifactPublication(key, archive, manifest))
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         async with Sandbox(
             SandboxConfiguration(backend=configured, artifact_store=store)
         ) as sandbox:
@@ -570,7 +579,7 @@ def test_capped_workspace_is_enforced_persisted_and_snapshotted(
 
     async def check() -> None:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
-        configured = PodmanBackend(connection=connection, image=image)
+        configured = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         async with Sandbox(
             SandboxConfiguration(backend=configured, artifact_store=store)
         ) as sandbox:
@@ -626,7 +635,9 @@ def test_restore_can_keep_established_connections(
     )
 
     async def check() -> None:
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         async with Sandbox(
             SandboxConfiguration(
                 backend=configured,
@@ -708,7 +719,9 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
     async def check() -> None:
         from isolattice import SandboxArtifactError
 
-        configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
+        configured = PodmanBackend(
+            PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=True)
+        )
         async with Sandbox(
             SandboxConfiguration(
                 backend=configured,

@@ -441,27 +441,34 @@ async def _spawn_helper(
     raise SandboxExecutionError("the Linux namespace backend requires Linux")
 
 
-class LinuxNamespaceBackend(Backend):
-    """Run workloads in unprivileged Linux namespaces under a delegated cgroup subtree."""
+@dataclass(frozen=True, slots=True)
+class LinuxNamespaceBackendConfiguration:
+    """Settings for the Linux namespace backend.
 
-    def __init__(
-        self,
-        *,
-        cgroup_root: str | os.PathLike[str],
-        read_only_paths: Sequence[str] = DEFAULT_READ_ONLY_PATHS,
-        state_directory: str | os.PathLike[str] | None = None,
-        startup_timeout: float = 15.0,
-        helper_interpreter: str | os.PathLike[str] | None = None,
-    ) -> None:
-        if not isinstance(cgroup_root, (str, os.PathLike)):
+    ``cgroup_root`` is the absolute delegated cgroup v2 subtree that holds every
+    instance. ``read_only_paths`` are absolute host paths bind-mounted read-only
+    into each workload root; they are normalized to a tuple. ``state_directory``
+    is the absolute parent of per-instance state and defaults to the temporary
+    directory. ``startup_timeout`` bounds launcher setup, and
+    ``helper_interpreter`` is the absolute Python interpreter that runs the
+    trusted launcher; it defaults to ``sys.executable``.
+    """
+
+    cgroup_root: str | os.PathLike[str]
+    read_only_paths: Sequence[str] = DEFAULT_READ_ONLY_PATHS
+    state_directory: str | os.PathLike[str] | None = None
+    startup_timeout: float = 15.0
+    helper_interpreter: str | os.PathLike[str] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cgroup_root, (str, os.PathLike)):
             raise TypeError("cgroup_root must be a path")
-        root = Path(cgroup_root)
-        if not PurePosixPath(os.fspath(cgroup_root)).is_absolute():
+        if not PurePosixPath(os.fspath(self.cgroup_root)).is_absolute():
             raise ValueError("cgroup_root must be absolute")
-        if isinstance(read_only_paths, str):
+        if isinstance(self.read_only_paths, str):
             raise TypeError("read_only_paths must be a sequence of paths")
         paths: list[str] = []
-        for item in read_only_paths:
+        for item in self.read_only_paths:
             if not isinstance(item, str):
                 raise TypeError("read_only_paths must contain strings")
             path = PurePosixPath(item)
@@ -473,17 +480,32 @@ class LinuxNamespaceBackend(Backend):
             ):
                 raise ValueError(f"read-only path {item!r} overlaps a sandbox-managed path")
             paths.append(str(path))
-        if state_directory is not None and not Path(state_directory).is_absolute():
-            raise ValueError("state_directory must be absolute")
-        if isinstance(startup_timeout, bool) or not isinstance(startup_timeout, (int, float)):
+        object.__setattr__(self, "read_only_paths", tuple(paths))
+        if self.state_directory is not None:
+            if not isinstance(self.state_directory, (str, os.PathLike)):
+                raise TypeError("state_directory must be a path")
+            if not Path(self.state_directory).is_absolute():
+                raise ValueError("state_directory must be absolute")
+        timeout = self.startup_timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
             raise TypeError("startup_timeout must be a number")
-        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("startup_timeout must be finite and positive")
-        self._cgroup_root = root
-        self._read_only_paths = tuple(paths)
+        resolve_interpreter(self.helper_interpreter)
+
+
+class LinuxNamespaceBackend(Backend):
+    """Run workloads in unprivileged Linux namespaces under a delegated cgroup subtree."""
+
+    def __init__(self, configuration: LinuxNamespaceBackendConfiguration, /) -> None:
+        if not isinstance(configuration, LinuxNamespaceBackendConfiguration):
+            raise TypeError("configuration must be a LinuxNamespaceBackendConfiguration")
+        state_directory = configuration.state_directory
+        self._cgroup_root = Path(configuration.cgroup_root)
+        self._read_only_paths = tuple(configuration.read_only_paths)
         self._state_directory = None if state_directory is None else Path(state_directory)
-        self._startup_timeout = float(startup_timeout)
-        self._helper_interpreter = resolve_interpreter(helper_interpreter)
+        self._startup_timeout = float(configuration.startup_timeout)
+        self._helper_interpreter = resolve_interpreter(configuration.helper_interpreter)
 
     def _exposed_paths(self) -> list[str]:
         return [path for path in self._read_only_paths if os.path.lexists(path)]

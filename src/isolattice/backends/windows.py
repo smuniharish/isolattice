@@ -648,41 +648,55 @@ def _reject_unimplemented(policy: SandboxPolicy) -> None:
         raise SandboxCapabilityError("persistent instance workspaces are not implemented")
 
 
-class WindowsJobBackend(Backend):
-    """Run workloads on this Windows host inside per-execution Job Objects.
+@dataclass(frozen=True, slots=True)
+class WindowsJobBackendConfiguration:
+    """Settings for the Windows Job Object backend.
 
+    ``working_directory`` is the absolute parent of per-instance working
+    directories.
     With ``restricted_token=True`` each workload is started through an
     out-of-process launcher under a restricted, low-integrity version of the
     calling user's token; see the Windows backend guide for what that does and
     does not prevent.
+
+    ``startup_timeout`` bounds launcher setup, and ``helper_interpreter`` is the
+    absolute Windows interpreter that runs the launcher; it defaults to the base
+    interpreter, because a virtual environment redirector adds an untracked process.
     """
 
-    def __init__(
-        self,
-        *,
-        working_directory: str | os.PathLike[str],
-        restricted_token: bool = False,
-        startup_timeout: float = 30.0,
-        helper_interpreter: str | os.PathLike[str] | None = None,
-    ) -> None:
-        if not isinstance(working_directory, (str, os.PathLike)):
+    working_directory: str | os.PathLike[str]
+    restricted_token: bool = False
+    startup_timeout: float = 30.0
+    helper_interpreter: str | os.PathLike[str] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.working_directory, (str, os.PathLike)):
             raise TypeError("working_directory must be a path")
-        if not isinstance(restricted_token, bool):
+        if not isinstance(self.restricted_token, bool):
             raise TypeError("restricted_token must be a bool")
+        timeout = self.startup_timeout
         if (
-            isinstance(startup_timeout, bool)
-            or not isinstance(startup_timeout, (int, float))
-            or not math.isfinite(startup_timeout)
-            or startup_timeout <= 0
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
         ):
             raise ValueError("startup_timeout must be a positive finite number")
-        root = Path(working_directory)
-        if not root.is_absolute():
+        if not Path(self.working_directory).is_absolute():
             raise ValueError("working_directory must be absolute")
-        self._root = root
-        self._restricted_token = restricted_token
-        self._startup_timeout = float(startup_timeout)
-        self._helper_interpreter = _helper_path(helper_interpreter)
+        _helper_path(self.helper_interpreter)
+
+
+class WindowsJobBackend(Backend):
+    """Run workloads on this Windows host inside per-execution Job Objects."""
+
+    def __init__(self, configuration: WindowsJobBackendConfiguration, /) -> None:
+        if not isinstance(configuration, WindowsJobBackendConfiguration):
+            raise TypeError("configuration must be a WindowsJobBackendConfiguration")
+        self._root = Path(configuration.working_directory)
+        self._restricted_token = configuration.restricted_token
+        self._startup_timeout = float(configuration.startup_timeout)
+        self._helper_interpreter = _helper_path(configuration.helper_interpreter)
 
     @override
     async def discover(self) -> BackendReport:

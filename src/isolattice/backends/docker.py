@@ -475,43 +475,55 @@ def _strip_workspace(exported: Path, destination: Path) -> None:
         raise SandboxBackendError("Docker returned an invalid workspace archive") from error
 
 
-class DockerBackend(Backend):
-    """Use one explicit Docker API endpoint; rootful engines require explicit opt-in.
+@dataclass(frozen=True, slots=True)
+class DockerBackendConfiguration:
+    """Settings for one explicit Docker API endpoint.
 
     ``host`` is passed to the Docker CLI as ``--host`` (for example
     ``unix:///run/user/1000/docker.sock`` or ``npipe:////./pipe/docker_engine``),
-    so ambient ``DOCKER_HOST`` and CLI contexts are never consulted.
+    so ambient ``DOCKER_HOST`` and CLI contexts are never consulted. ``image`` must
+    already be present on the engine. A rootful engine is refused unless
+    ``allow_rootful`` is true. ``runner`` replaces the subprocess runner that
+    starts the Docker CLI.
     """
 
-    def __init__(
-        self,
-        *,
-        host: str,
-        image: str,
-        executable: str | None = None,
-        command_timeout: float = 15.0,
-        allow_rootful: bool = False,
-        runner: CommandRunner | None = None,
-        transfer_timeout: float = 300.0,
-    ) -> None:
-        for name, value in (("host", host), ("image", image)):
+    host: str
+    image: str
+    executable: str | None = None
+    command_timeout: float = 15.0
+    allow_rootful: bool = False
+    runner: CommandRunner | None = None
+    transfer_timeout: float = 300.0
+
+    def __post_init__(self) -> None:
+        for name, value in (("host", self.host), ("image", self.image)):
             if not isinstance(value, str) or not value or value.startswith("-") or "\0" in value:
                 raise ValueError(f"{name} must be a nonempty explicit value")
-        if executable is not None and (not isinstance(executable, str) or not executable):
+        if self.executable is not None and (
+            not isinstance(self.executable, str) or not self.executable
+        ):
             raise ValueError("executable must be a nonempty path or command")
-        _positive_number(command_timeout, "command_timeout")
-        _positive_number(transfer_timeout, "transfer_timeout")
-        if type(allow_rootful) is not bool:
+        _positive_number(self.command_timeout, "command_timeout")
+        _positive_number(self.transfer_timeout, "transfer_timeout")
+        if type(self.allow_rootful) is not bool:
             raise TypeError("allow_rootful must be a bool")
-        self._host = host
-        self._image = image
-        self._executable = executable
-        self._command_timeout = command_timeout
-        self._transfer_timeout = transfer_timeout
-        self._allow_rootful = allow_rootful
-        if runner is not None and not isinstance(runner, CommandRunner):
+        if self.runner is not None and not isinstance(self.runner, CommandRunner):
             raise TypeError("runner must be a CommandRunner")
-        self._runner = runner if runner is not None else _DEFAULT_RUNNER
+
+
+class DockerBackend(Backend):
+    """Use one explicit Docker API endpoint; rootful engines require explicit opt-in."""
+
+    def __init__(self, configuration: DockerBackendConfiguration, /) -> None:
+        if not isinstance(configuration, DockerBackendConfiguration):
+            raise TypeError("configuration must be a DockerBackendConfiguration")
+        self._host = configuration.host
+        self._image = configuration.image
+        self._executable = configuration.executable
+        self._command_timeout = configuration.command_timeout
+        self._transfer_timeout = configuration.transfer_timeout
+        self._allow_rootful = configuration.allow_rootful
+        self._runner = configuration.runner or _DEFAULT_RUNNER
 
     async def _probe(self) -> _Engine:
         executable = self._executable or shutil.which("docker")

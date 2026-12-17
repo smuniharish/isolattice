@@ -6,6 +6,7 @@ import asyncio
 from isolattice import (
     Capability,
     DockerBackend,
+    DockerBackendConfiguration,
     ExecutionRequest,
     Sandbox,
     SandboxCapabilityError,
@@ -27,7 +28,9 @@ PROBE = (
 
 async def main(host: str, image: str, executable: str | None, allow_rootful: bool) -> None:
     backend = DockerBackend(
-        host=host, image=image, executable=executable, allow_rootful=allow_rootful
+        DockerBackendConfiguration(
+            host=host, image=image, executable=executable, allow_rootful=allow_rootful
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

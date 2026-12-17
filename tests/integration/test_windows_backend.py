@@ -29,6 +29,7 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
     inherit_environment,
 )
 
@@ -85,7 +86,9 @@ SPAWN_TREE = (
 
 
 def test_discovery_reports_evidence_without_isolation_claims(tmp_path: Path) -> None:
-    report = asyncio.run(WindowsJobBackend(working_directory=tmp_path).discover())
+    report = asyncio.run(
+        WindowsJobBackend(WindowsJobBackendConfiguration(working_directory=tmp_path)).discover()
+    )
     assert report.available, report.error
     for capability in (
         Capability.FILESYSTEM_ISOLATION,
@@ -101,7 +104,11 @@ def test_discovery_reports_evidence_without_isolation_claims(tmp_path: Path) -> 
 def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
     async def check() -> None:
         async with Sandbox(
-            SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+            SandboxConfiguration(
+                backend=WindowsJobBackend(
+                    WindowsJobBackendConfiguration(working_directory=tmp_path)
+                )
+            )
         ) as sandbox:
             # Containment-only: a policy that waives isolation is honoured as requested.
             unisolated = SandboxPolicy(network=NetworkAccess.ENABLED, read_only_root=False)
@@ -115,7 +122,9 @@ def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
             ):
                 with pytest.raises(SandboxCapabilityError):
                     await sandbox.create(SandboxCreateRequest(policy=rejected))
-        missing = WindowsJobBackend(working_directory=tmp_path / "missing")
+        missing = WindowsJobBackend(
+            WindowsJobBackendConfiguration(working_directory=tmp_path / "missing")
+        )
         assert not (await missing.discover()).available
 
     asyncio.run(check())
@@ -128,7 +137,11 @@ def test_io_environment_and_working_directory(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=policy(stdout_limit=4096))
@@ -166,7 +179,11 @@ def test_output_is_truncated_at_the_policy_limit(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=policy(stdout_limit=8, stderr_limit=4))
@@ -192,7 +209,11 @@ def test_python_script_request_and_explicit_inheritance(tmp_path: Path) -> None:
         )
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -223,7 +244,11 @@ def test_relative_executable_and_missing_cwd_are_rejected(tmp_path: Path) -> Non
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -239,7 +264,11 @@ def test_descendants_are_terminated_after_the_root_exits(tmp_path: Path) -> None
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -294,7 +323,11 @@ def test_detached_descendant_is_terminated_with_the_job(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -311,7 +344,11 @@ def test_respawning_supervisor_and_its_children_are_terminated(tmp_path: Path) -
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -341,7 +378,11 @@ def test_multiprocessing_pool_workers_are_terminated(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -372,7 +413,11 @@ def test_breakaway_from_the_job_is_denied(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -386,7 +431,11 @@ def test_timeout_and_forced_cancel_verify_tree_termination(tmp_path: Path) -> No
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -412,7 +461,11 @@ def test_memory_budget_fails_allocations(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=policy(memory_bytes=96 * 1024 * 1024))
@@ -444,7 +497,11 @@ def test_process_budget_counts_the_whole_tree(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy(process_limit=3))) as instance,
         ):
@@ -468,7 +525,11 @@ def test_cpu_budget_hard_caps_the_job(tmp_path: Path) -> None:
 
     async def check() -> None:
         async with Sandbox(
-            SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+            SandboxConfiguration(
+                backend=WindowsJobBackend(
+                    WindowsJobBackendConfiguration(working_directory=tmp_path)
+                )
+            )
         ) as sandbox:
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy(cpu_cores=0.25))
@@ -498,7 +559,11 @@ def test_usage_reads_the_job_accounting_of_the_whole_tree(tmp_path: Path) -> Non
     async def check() -> None:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=WindowsJobBackend(working_directory=tmp_path))
+                SandboxConfiguration(
+                    backend=WindowsJobBackend(
+                        WindowsJobBackendConfiguration(working_directory=tmp_path)
+                    )
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
@@ -534,9 +599,11 @@ def test_parent_crash_kills_the_contained_tree(tmp_path: Path) -> None:
         "from isolattice import ExecutionRequest, NetworkAccess, Sandbox, "
         "SandboxConfiguration, SandboxCreateRequest, "
         "SandboxPolicy, "
-        "WindowsJobBackend\n"
+        "WindowsJobBackend, WindowsJobBackendConfiguration\n"
         "async def main():\n"
-        "    backend = WindowsJobBackend(working_directory=Path(sys.argv[1]))\n"
+        "    backend = WindowsJobBackend(\n"
+        "        WindowsJobBackendConfiguration(working_directory=Path(sys.argv[1]))\n"
+        "    )\n"
         "    policy = SandboxPolicy("
         "network=NetworkAccess.ENABLED, read_only_root=False)\n"
         "    sandbox = Sandbox(SandboxConfiguration(backend=backend))\n"
@@ -578,7 +645,9 @@ print(json.dumps(checks))
 
 
 def restricted_backend(root: Path) -> WindowsJobBackend:
-    return WindowsJobBackend(working_directory=root, restricted_token=True)
+    return WindowsJobBackend(
+        WindowsJobBackendConfiguration(working_directory=root, restricted_token=True)
+    )
 
 
 def test_restricted_token_fails_closed_or_runs_at_low_integrity(tmp_path: Path) -> None:

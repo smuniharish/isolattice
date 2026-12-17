@@ -11,7 +11,7 @@ or imported automatically.
 
 | Script | What it shows | Engine |
 | --- | --- | --- |
-| [`podman_custom_extensions.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_custom_extensions.py) | A SQLite `ArtifactStore` checked with `check_artifact_store`, a counting `CommandRunner` passed to `PodmanBackend(runner=...)`, and a workspace snapshot round trip through the custom store | Rootless Podman |
+| [`podman_custom_extensions.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_custom_extensions.py) | A SQLite `ArtifactStore` checked with `check_artifact_store`, a counting `CommandRunner` passed to `PodmanBackendConfiguration(runner=...)`, and a workspace snapshot round trip through the custom store | Rootless Podman |
 | [`podman_remote_authenticator.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_remote_authenticator.py) | A `SignedTokenAuthenticator` accepting HMAC-signed expiring tokens, checked with `check_authenticator`, guarding a loopback `RemoteServer`; expired and forged tokens are refused | Rootless Podman |
 | [`podman_policy_configuration.py`](https://github.com/smuniharish/isolattice/blob/main/examples/14-customization/podman_policy_configuration.py) | Named policies from a strict `TomlConfigurationProvider`, a `BaselinePolicyValidator` loaded with `load_trusted_plugin` refusing a weak policy, and `select_backend` skipping an unreachable Podman connection | Rootless Podman |
 

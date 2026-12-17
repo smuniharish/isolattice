@@ -16,6 +16,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     PythonExecutionRequest,
     Sandbox,
     SandboxConfiguration,
@@ -54,7 +55,11 @@ async def main(connection: str, image: str, python: str) -> None:
     results: dict[int, str] = {}
     async with (
         Sandbox(
-            SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+            SandboxConfiguration(
+                backend=PodmanBackend(
+                    PodmanBackendConfiguration(connection=connection, image=image)
+                )
+            )
         ) as sandbox,
         SandboxPool(
             SandboxPoolConfiguration(sandbox, size=2, policy=SandboxPolicy(execution_timeout=60))

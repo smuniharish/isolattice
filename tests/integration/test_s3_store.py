@@ -23,6 +23,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     S3ArtifactStoreConfiguration,
     Sandbox,
     SandboxArtifactError,
@@ -336,7 +337,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
 
     async def check() -> None:
         store = _store(s3_config, s3_prefix)
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 written = await first.run(
@@ -395,7 +396,7 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
 
     async def check() -> None:
         store = _store(s3_config, s3_prefix)
-        backend = PodmanBackend(connection=connection, image=image)
+        backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
         async with Sandbox(
             SandboxConfiguration(
                 backend=backend,

@@ -505,13 +505,14 @@ def _overlaps(first: str, second: str) -> bool:
     return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
-class MacOSSeatbeltBackend(Backend):
-    """Run single-process workloads under a deny-default macOS Seatbelt profile.
+@dataclass(frozen=True, slots=True)
+class MacOSSeatbeltBackendConfiguration:
+    """Settings for the macOS Seatbelt backend.
 
-    Args:
+    Attributes:
         read_only_paths: Host paths that workloads may read and execute from. Add
             an interpreter's installation prefix, such as ``sys.base_prefix``, to
-            run that interpreter.
+            run that interpreter. They are normalized to a tuple.
         state_directory: Parent of the per-instance state directories, which hold
             scratch directories and workspaces; defaults to the temporary directory.
             It must not overlap a read-only path.
@@ -520,28 +521,40 @@ class MacOSSeatbeltBackend(Backend):
             defaults to ``sys.executable``.
     """
 
-    def __init__(
-        self,
-        *,
-        read_only_paths: Sequence[str] = DEFAULT_READ_ONLY_PATHS,
-        state_directory: str | os.PathLike[str] | None = None,
-        startup_timeout: float = 15.0,
-        helper_interpreter: str | os.PathLike[str] | None = None,
-    ) -> None:
-        self._read_only_paths = _validated_read_only(read_only_paths)
-        if state_directory is not None:
-            if not isinstance(state_directory, (str, os.PathLike)):
+    read_only_paths: Sequence[str] = DEFAULT_READ_ONLY_PATHS
+    state_directory: str | os.PathLike[str] | None = None
+    startup_timeout: float = 15.0
+    helper_interpreter: str | os.PathLike[str] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "read_only_paths", _validated_read_only(self.read_only_paths))
+        if self.state_directory is not None:
+            if not isinstance(self.state_directory, (str, os.PathLike)):
                 raise TypeError("state_directory must be a path")
-            if not PurePosixPath(os.fspath(state_directory)).is_absolute():
+            if not PurePosixPath(os.fspath(self.state_directory)).is_absolute():
                 raise ValueError("state_directory must be absolute")
-            _check_path(os.fspath(state_directory), "state_directory")
-        if isinstance(startup_timeout, bool) or not isinstance(startup_timeout, (int, float)):
+            _check_path(os.fspath(self.state_directory), "state_directory")
+        timeout = self.startup_timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
             raise TypeError("startup_timeout must be a number")
-        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("startup_timeout must be finite and positive")
+        resolve_interpreter(self.helper_interpreter)
+
+
+class MacOSSeatbeltBackend(Backend):
+    """Run single-process workloads under a deny-default macOS Seatbelt profile."""
+
+    def __init__(self, configuration: MacOSSeatbeltBackendConfiguration | None = None, /) -> None:
+        if configuration is None:
+            configuration = MacOSSeatbeltBackendConfiguration()
+        if not isinstance(configuration, MacOSSeatbeltBackendConfiguration):
+            raise TypeError("configuration must be a MacOSSeatbeltBackendConfiguration")
+        state_directory = configuration.state_directory
+        self._read_only_paths = tuple(configuration.read_only_paths)
         self._state_directory = None if state_directory is None else Path(state_directory)
-        self._startup_timeout = float(startup_timeout)
-        self._helper_interpreter = resolve_interpreter(helper_interpreter)
+        self._startup_timeout = float(configuration.startup_timeout)
+        self._helper_interpreter = resolve_interpreter(configuration.helper_interpreter)
 
     def _exposed_paths(self) -> tuple[str, ...]:
         exposed: list[str] = []

@@ -36,13 +36,23 @@ podman --connection podman-machine-default pull docker.io/library/alpine:3.22
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default",
-        image="docker.io/library/alpine:3.22",
+        PodmanBackendConfiguration(
+            connection="podman-machine-default",
+            image="docker.io/library/alpine:3.22",
+        )
     )
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()

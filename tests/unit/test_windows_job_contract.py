@@ -7,7 +7,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from isolattice import Capability, CapabilityState, WindowsJobBackend
+from isolattice import (
+    Capability,
+    CapabilityState,
+    WindowsJobBackend,
+    WindowsJobBackendConfiguration,
+)
 from isolattice.backends.windows import _report
 
 
@@ -41,7 +46,9 @@ def test_unavailable_restricted_report_supports_nothing() -> None:
 
 def test_restricted_token_must_be_a_bool(tmp_path: Path) -> None:
     with pytest.raises(TypeError):
-        WindowsJobBackend(working_directory=tmp_path, restricted_token=1)  # pyrefly: ignore[bad-argument-type]
+        WindowsJobBackend(
+            WindowsJobBackendConfiguration(working_directory=tmp_path, restricted_token=1)  # pyrefly: ignore[bad-argument-type]
+        )
 
 
 @given(
@@ -54,7 +61,9 @@ def test_restricted_token_must_be_a_bool(tmp_path: Path) -> None:
 )
 def test_invalid_startup_timeouts_are_rejected(timeout: float) -> None:
     with pytest.raises(ValueError, match="startup_timeout must be a positive finite number"):
-        WindowsJobBackend(working_directory=Path.cwd(), startup_timeout=timeout)
+        WindowsJobBackend(
+            WindowsJobBackendConfiguration(working_directory=Path.cwd(), startup_timeout=timeout)
+        )
 
 
 def test_restricted_discovery_is_unavailable_off_windows(tmp_path: Path) -> None:
@@ -63,6 +72,8 @@ def test_restricted_discovery_is_unavailable_off_windows(tmp_path: Path) -> None
     if sys.platform == "win32":
         pytest.skip("covered by the live Windows tests")
     report = asyncio.run(
-        WindowsJobBackend(working_directory=tmp_path, restricted_token=True).discover()
+        WindowsJobBackend(
+            WindowsJobBackendConfiguration(working_directory=tmp_path, restricted_token=True)
+        ).discover()
     )
     assert not report.available

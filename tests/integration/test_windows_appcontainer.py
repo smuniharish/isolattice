@@ -38,6 +38,7 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
     WindowsAppContainerBackend,
+    WindowsAppContainerBackendConfiguration,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="requires Windows")
@@ -132,7 +133,9 @@ def run(request: ExecutionRequest, **options: object) -> ExecutionResult:
     }
 
     async def check() -> ExecutionResult:
-        backend = WindowsAppContainerBackend(**backend_options)
+        backend = WindowsAppContainerBackend(
+            WindowsAppContainerBackendConfiguration(**backend_options)
+        )
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy(**options))) as instance,
@@ -169,7 +172,9 @@ SPAWN_TREE = (
 
 @pytest.mark.parametrize("less_privileged", [True, False])
 def test_discovery_reports_limited_isolation(less_privileged: bool) -> None:
-    backend = WindowsAppContainerBackend(less_privileged=less_privileged)
+    backend = WindowsAppContainerBackend(
+        WindowsAppContainerBackendConfiguration(less_privileged=less_privileged)
+    )
     report = asyncio.run(backend.discover())
     assert report.available, report.error
     assert report.name == "windows-appcontainer"
@@ -197,7 +202,9 @@ def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
             ):
                 with pytest.raises(SandboxCapabilityError):
                     await sandbox.create(SandboxCreateRequest(policy=rejected))
-        missing = WindowsAppContainerBackend(read_only_paths=(tmp_path / "missing",))
+        missing = WindowsAppContainerBackend(
+            WindowsAppContainerBackendConfiguration(read_only_paths=(tmp_path / "missing",))
+        )
         report = await missing.discover()
         assert not report.available
         assert "does not exist" in (report.error or "")
@@ -376,7 +383,9 @@ def test_workload_locked_files_are_removed(interpreter: str, tmp_path: Path) -> 
     )
 
     async def check() -> None:
-        backend = WindowsAppContainerBackend(state_directory=state)
+        backend = WindowsAppContainerBackend(
+            WindowsAppContainerBackendConfiguration(state_directory=state)
+        )
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True))) as instance,
@@ -406,7 +415,9 @@ def test_read_only_paths_are_granted_then_revoked(interpreter: str, tmp_path: Pa
     )
 
     async def check() -> None:
-        backend = WindowsAppContainerBackend(read_only_paths=(shared,))
+        backend = WindowsAppContainerBackend(
+            WindowsAppContainerBackendConfiguration(read_only_paths=(shared,))
+        )
         async with (
             Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
@@ -560,9 +571,11 @@ def test_parent_crash_kills_the_tree(interpreter: str, tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "from isolattice import ExecutionRequest, Sandbox, SandboxConfiguration, "
         "SandboxCreateRequest, "
-        "WindowsAppContainerBackend\n"
+        "WindowsAppContainerBackend, WindowsAppContainerBackendConfiguration\n"
         "async def main():\n"
-        "    backend = WindowsAppContainerBackend(state_directory=Path(sys.argv[1]))\n"
+        "    backend = WindowsAppContainerBackend(\n"
+        "        WindowsAppContainerBackendConfiguration(state_directory=Path(sys.argv[1]))\n"
+        "    )\n"
         "    sandbox = Sandbox(SandboxConfiguration(backend=backend))\n"
         "    instance = await sandbox.create(SandboxCreateRequest())\n"
         "    handle = await instance.start(ExecutionRequest(argv=(sys.argv[2], '-I', '-c', "

@@ -7,6 +7,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -15,7 +16,9 @@ from isolattice import (
 
 
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
-    backend = PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
+    backend = PodmanBackend(
+        PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=allow_rootful)
+    )
     policy = SandboxPolicy(
         memory_bytes=64 * 1024 * 1024,
         cpu_cores=0.25,

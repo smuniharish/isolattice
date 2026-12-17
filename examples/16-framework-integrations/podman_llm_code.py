@@ -16,6 +16,7 @@ import os
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     PythonExecutionRequest,
     Sandbox,
     SandboxConfiguration,
@@ -64,7 +65,7 @@ async def evaluate(sandbox: Sandbox, python: str, source: str) -> str:
 
 async def main(connection: str, image: str, python: str) -> None:
     os.environ["LLM_API_KEY"] = "host-only-secret"
-    backend = PodmanBackend(connection=connection, image=image)
+    backend = PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image))
     async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         outcomes = {
             name: await evaluate(sandbox, python, source) for name, source in GENERATED.items()

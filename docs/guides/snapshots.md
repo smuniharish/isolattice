@@ -28,12 +28,15 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
 )
 
 store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
-backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
+backend = PodmanBackend(
+    PodmanBackendConfiguration(connection="podman-machine-default", image="localhost/tools:latest")
+)
 sandbox = Sandbox(SandboxConfiguration(backend=backend, artifact_store=store))
 ```
 
@@ -76,13 +79,15 @@ def signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     verifier = Ed25519ArtifactVerifier(
         Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
-    return Sandbox(SandboxConfiguration(
-        backend=backend,
-        artifact_store=store,
-        artifact_signer=signer,
-        trusted_artifact_verifiers={verifier.key_id: verifier},
-        require_signed_artifacts=True,
-    ))
+    return Sandbox(
+        SandboxConfiguration(
+            backend=backend,
+            artifact_store=store,
+            artifact_signer=signer,
+            trusted_artifact_verifiers={verifier.key_id: verifier},
+            require_signed_artifacts=True,
+        )
+    )
 ```
 
 Isolattice never creates or persists keys. Present signatures are always verified;

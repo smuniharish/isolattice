@@ -33,13 +33,20 @@ deletion confirmed through the API server.
 ## Example
 
 ```python
-from isolattice import KubernetesBackend, NetworkAccess, SandboxPolicy
+from isolattice import (
+    KubernetesBackend,
+    KubernetesBackendConfiguration,
+    NetworkAccess,
+    SandboxPolicy,
+)
 
 backend = KubernetesBackend(
-    kubeconfig="/home/me/.kube/config",
-    context="kind-isolattice",
-    namespace="sandboxes",
-    image="docker.io/library/alpine:3.22",
+    KubernetesBackendConfiguration(
+        kubeconfig="/home/me/.kube/config",
+        context="kind-isolattice",
+        namespace="sandboxes",
+        image="docker.io/library/alpine:3.22",
+    )
 )
 policy = SandboxPolicy(
     network=NetworkAccess.ENABLED,

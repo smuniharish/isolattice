@@ -25,6 +25,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     LinuxNamespaceBackend,
+    LinuxNamespaceBackendConfiguration,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     NetworkAccess,
@@ -117,7 +118,9 @@ async def pause_resume_and_cancel_paused(instance: SandboxInstance) -> Terminati
 def backend(linux_cgroup_root: str, tmp_path: Path) -> LinuxNamespaceBackend:
     state = tmp_path / "state"
     state.mkdir()
-    return LinuxNamespaceBackend(cgroup_root=linux_cgroup_root, state_directory=state)
+    return LinuxNamespaceBackend(
+        LinuxNamespaceBackendConfiguration(cgroup_root=linux_cgroup_root, state_directory=state)
+    )
 
 
 def test_discovery_reports_enforced_capabilities(backend: LinuxNamespaceBackend) -> None:
@@ -222,9 +225,11 @@ def _check_landlock_denies_writes(linux_cgroup_root: str, tmp_path: Path, expose
     state = tmp_path / "state"
     state.mkdir()
     backend = LinuxNamespaceBackend(
-        cgroup_root=linux_cgroup_root,
-        read_only_paths=(*("/usr", "/bin", "/lib", "/lib64", "/etc"), str(exposed)),
-        state_directory=state,
+        LinuxNamespaceBackendConfiguration(
+            cgroup_root=linux_cgroup_root,
+            read_only_paths=(*("/usr", "/bin", "/lib", "/lib64", "/etc"), str(exposed)),
+            state_directory=state,
+        )
     )
 
     async def check() -> None:
@@ -690,11 +695,13 @@ def test_caller_crash_kills_the_contained_tree(linux_cgroup_root: str) -> None:
         f"""
         import asyncio
         from isolattice import (
-            ExecutionRequest, LinuxNamespaceBackend, Sandbox, SandboxConfiguration,
-            SandboxCreateRequest,
+            ExecutionRequest, LinuxNamespaceBackend, LinuxNamespaceBackendConfiguration, Sandbox,
+            SandboxConfiguration, SandboxCreateRequest,
         )
         async def main():
-            backend = LinuxNamespaceBackend(cgroup_root={linux_cgroup_root!r})
+            backend = LinuxNamespaceBackend(
+                LinuxNamespaceBackendConfiguration(cgroup_root={linux_cgroup_root!r})
+            )
             sandbox = Sandbox(SandboxConfiguration(backend=backend))
             instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(ExecutionRequest(

@@ -22,6 +22,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    PodmanBackendConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -34,17 +35,31 @@ from isolattice import (
 async def main() -> None:
     policies = TomlConfigurationProvider(TomlConfigurationProviderConfiguration("policies.toml"))
     policy = await policies.policy("untrusted")
-    backend = await select_backend(BackendSelectionRequest(
-        policy,
-        [
-            PodmanBackend(connection="primary", image="docker.io/library/alpine:3.22"),
-            PodmanBackend(connection="fallback", image="docker.io/library/alpine:3.22"),
-        ],
-    ))
-    baseline = BaselinePolicyValidator(BaselinePolicyConfiguration(
-        required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
-    ))
-    async with Sandbox(SandboxConfiguration(backend=backend, policy_validators=[baseline])) as sandbox:
+    backend = await select_backend(
+        BackendSelectionRequest(
+            policy,
+            [
+                PodmanBackend(
+                    PodmanBackendConfiguration(
+                        connection="primary", image="docker.io/library/alpine:3.22"
+                    )
+                ),
+                PodmanBackend(
+                    PodmanBackendConfiguration(
+                        connection="fallback", image="docker.io/library/alpine:3.22"
+                    )
+                ),
+            ],
+        )
+    )
+    baseline = BaselinePolicyValidator(
+        BaselinePolicyConfiguration(
+            required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
+        )
+    )
+    async with Sandbox(
+        SandboxConfiguration(backend=backend, policy_validators=[baseline])
+    ) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "ok")))
             print(result.stdout)
@@ -174,7 +189,9 @@ from isolattice import (
 )
 
 quotas = QuotaResourceController(QuotaConfiguration(max_instances=4, max_memory_bytes=2 * 1024**3))
-sandbox = Sandbox(SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="team-a"))
+sandbox = Sandbox(
+    SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="team-a")
+)
 ```
 
 ::: isolattice.ResourceController

@@ -160,11 +160,14 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
+    WindowsJobBackendConfiguration,
 )
 
 
 async def main() -> None:
-    backend = WindowsJobBackend(working_directory=r"C:\isolattice\work")
+    backend = WindowsJobBackend(
+        WindowsJobBackendConfiguration(working_directory=r"C:\isolattice\work")
+    )
     policy = SandboxPolicy(
         network=NetworkAccess.ENABLED,
         read_only_root=False,

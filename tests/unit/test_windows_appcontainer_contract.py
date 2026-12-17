@@ -17,6 +17,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
     WindowsAppContainerBackend,
+    WindowsAppContainerBackendConfiguration,
 )
 from isolattice.backend import PreparationRequest
 from isolattice.backends.windows import _JobHandle, _JobLimits, _windows_path
@@ -127,7 +128,7 @@ def test_unavailable_report_supports_nothing() -> None:
 )
 def test_constructor_validation(options: dict[str, Any], error: type[Exception]) -> None:
     with pytest.raises(error):
-        WindowsAppContainerBackend(**options)
+        WindowsAppContainerBackend(WindowsAppContainerBackendConfiguration(**options))
 
 
 def test_windows_paths_must_be_absolute_with_a_drive() -> None:

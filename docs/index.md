@@ -117,12 +117,22 @@ Monday (UTC). Explore interactive charts on the
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PodmanBackendConfiguration,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
     backend = PodmanBackend(
-        connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        PodmanBackendConfiguration(
+            connection="podman-machine-default", image="docker.io/library/alpine:3.22"
+        )
     )
     policy = SandboxPolicy()
     async with (

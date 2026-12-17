@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, override
 
@@ -603,35 +603,64 @@ async def _launch(
     return process
 
 
+@dataclass(frozen=True, slots=True)
+class WindowsAppContainerBackendConfiguration:
+    """Settings for the Windows AppContainer backend.
+
+    ``read_only_paths`` are absolute Windows paths each AppContainer may read and
+    execute from; they are normalized to a tuple of paths. ``state_directory`` is
+    the absolute parent of per-instance state and defaults to the temporary
+    directory. ``less_privileged`` requests a Less Privileged AppContainer.
+    ``startup_timeout`` bounds launcher setup, and ``helper_interpreter`` is the
+    absolute Windows interpreter that runs the launcher.
+    """
+
+    read_only_paths: Sequence[str | os.PathLike[str]] = ()
+    state_directory: str | os.PathLike[str] | None = None
+    less_privileged: bool = True
+    startup_timeout: float = 15.0
+    helper_interpreter: str | os.PathLike[str] | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.read_only_paths, (str, os.PathLike)):
+            raise TypeError("read_only_paths must be a sequence of paths")
+        object.__setattr__(
+            self,
+            "read_only_paths",
+            tuple(_windows_path(item, "read-only path") for item in self.read_only_paths),
+        )
+        if self.state_directory is not None:
+            _windows_path(self.state_directory, "state_directory")
+        if not isinstance(self.less_privileged, bool):
+            raise TypeError("less_privileged must be a bool")
+        timeout = self.startup_timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise TypeError("startup_timeout must be a number")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("startup_timeout must be finite and positive")
+        _helper_path(self.helper_interpreter)
+
+
 class WindowsAppContainerBackend(Backend):
     """Run workloads in per-instance AppContainers inside nested Job Objects."""
 
     def __init__(
-        self,
-        *,
-        read_only_paths: Sequence[str | os.PathLike[str]] = (),
-        state_directory: str | os.PathLike[str] | None = None,
-        less_privileged: bool = True,
-        startup_timeout: float = 15.0,
-        helper_interpreter: str | os.PathLike[str] | None = None,
+        self, configuration: WindowsAppContainerBackendConfiguration | None = None, /
     ) -> None:
-        if isinstance(read_only_paths, (str, os.PathLike)):
-            raise TypeError("read_only_paths must be a sequence of paths")
+        if configuration is None:
+            configuration = WindowsAppContainerBackendConfiguration()
+        if not isinstance(configuration, WindowsAppContainerBackendConfiguration):
+            raise TypeError("configuration must be a WindowsAppContainerBackendConfiguration")
+        state_directory = configuration.state_directory
         self._read_only_paths = tuple(
-            _windows_path(item, "read-only path") for item in read_only_paths
+            _windows_path(item, "read-only path") for item in configuration.read_only_paths
         )
         self._state_directory = (
             None if state_directory is None else _windows_path(state_directory, "state_directory")
         )
-        if not isinstance(less_privileged, bool):
-            raise TypeError("less_privileged must be a bool")
-        if isinstance(startup_timeout, bool) or not isinstance(startup_timeout, (int, float)):
-            raise TypeError("startup_timeout must be a number")
-        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
-            raise ValueError("startup_timeout must be finite and positive")
-        self._less_privileged = less_privileged
-        self._startup_timeout = float(startup_timeout)
-        self._helper_interpreter = _helper_path(helper_interpreter)
+        self._less_privileged = configuration.less_privileged
+        self._startup_timeout = float(configuration.startup_timeout)
+        self._helper_interpreter = _helper_path(configuration.helper_interpreter)
 
     def _session(self, limits: _JobLimits) -> _AppContainerSession:
         return _AppContainerSession(

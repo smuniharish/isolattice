@@ -48,6 +48,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     KubernetesBackend,
+    KubernetesBackendConfiguration,
     NetworkAccess,
     Sandbox,
     SandboxConfiguration,
@@ -58,10 +59,12 @@ from isolattice import (
 
 async def main() -> None:
     backend = KubernetesBackend(
-        kubeconfig="/home/me/.kube/kind-isolattice",
-        context="kind-isolattice",
-        namespace="isolattice-test",
-        image="docker.io/library/alpine:3.22",
+        KubernetesBackendConfiguration(
+            kubeconfig="/home/me/.kube/kind-isolattice",
+            context="kind-isolattice",
+            namespace="isolattice-test",
+            image="docker.io/library/alpine:3.22",
+        )
     )
     policy = SandboxPolicy(
         network=NetworkAccess.ENABLED,
@@ -162,12 +165,14 @@ fails verification rather than treating a replacement as released.
 
 ```python
 backend = KubernetesBackend(
-    kubeconfig="/etc/isolattice/operator.kubeconfig",
-    context="isolattice-operator",
-    namespace="isolattice",
-    image="docker.io/library/alpine:3.22",
-    workspace_bytes=1024**3,
-    workspace_storage_class="standard",
+    KubernetesBackendConfiguration(
+        kubeconfig="/etc/isolattice/operator.kubeconfig",
+        context="isolattice-operator",
+        namespace="isolattice",
+        image="docker.io/library/alpine:3.22",
+        workspace_bytes=1024**3,
+        workspace_storage_class="standard",
+    )
 )
 policy = SandboxPolicy(network=NetworkAccess.ENABLED, workspace=True)
 ```
@@ -194,12 +199,14 @@ remove them.
 
 ```python
 backend = KubernetesBackend(
-    kubeconfig="/etc/isolattice/operator.kubeconfig",
-    context="isolattice-operator",
-    namespace="isolattice",
-    image="docker.io/library/alpine:3.22",
-    service_account="sandbox-runner",
-    node_selector={"isolattice.io/pool": "sandbox"},
+    KubernetesBackendConfiguration(
+        kubeconfig="/etc/isolattice/operator.kubeconfig",
+        context="isolattice-operator",
+        namespace="isolattice",
+        image="docker.io/library/alpine:3.22",
+        service_account="sandbox-runner",
+        node_selector={"isolattice.io/pool": "sandbox"},
+    )
 )
 ```
 
@@ -223,11 +230,13 @@ and one Pod; parallel or indexed Jobs, retries and CronJobs are not provided.
 
 ```python
 backend = KubernetesBackend(
-    kubeconfig="/etc/isolattice/operator.kubeconfig",
-    context="isolattice-operator",
-    namespace="isolattice",
-    image="docker.io/library/alpine:3.22",
-    workload="job",
+    KubernetesBackendConfiguration(
+        kubeconfig="/etc/isolattice/operator.kubeconfig",
+        context="isolattice-operator",
+        namespace="isolattice",
+        image="docker.io/library/alpine:3.22",
+        workload="job",
+    )
 )
 ```
 

@@ -16,6 +16,7 @@ from isolattice import (
     Capability,
     CapabilityState,
     DockerBackend,
+    DockerBackendConfiguration,
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
@@ -784,7 +785,9 @@ def test_podmans_docker_api_refuses_workspaces_and_writable_roots(
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     with pytest.raises(SandboxCapabilityError, match="native Podman backend"):
         asyncio.run(
-            DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, _SANDBOX))
+            DockerBackend(DockerBackendConfiguration(host="h", image="i")).prepare(
+                PreparationRequest(policy, _SANDBOX)
+            )
         )
     assert not fake.calls
 
@@ -799,7 +802,7 @@ def test_prepare_allocates_the_workspace_and_cleans_up_on_failure(
         return _engine()
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
-    backend = DockerBackend(host="h", image="i")
+    backend = DockerBackend(DockerBackendConfiguration(host="h", image="i"))
     session = asyncio.run(
         backend.prepare(PreparationRequest(SandboxPolicy(workspace=True), _SANDBOX))
     )
@@ -835,7 +838,9 @@ def test_disk_limit_cannot_be_required_with_unquoted_storage(
     monkeypatch.setattr(DockerBackend, "_probe", forbidden)
     with pytest.raises(SandboxCapabilityError, match="no quota"):
         asyncio.run(
-            DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, _SANDBOX))
+            DockerBackend(DockerBackendConfiguration(host="h", image="i")).prepare(
+                PreparationRequest(policy, _SANDBOX)
+            )
         )
 
 
@@ -853,7 +858,9 @@ def test_reconcile_without_original_evidence_does_not_remove_resources(
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     with pytest.raises(SandboxCapabilityError, match="cannot reconcile"):
         asyncio.run(
-            DockerBackend(host="h", image="i").reconcile(ReconciliationRequest(_SANDBOX, _policy()))
+            DockerBackend(DockerBackendConfiguration(host="h", image="i")).reconcile(
+                ReconciliationRequest(_SANDBOX, _policy())
+            )
         )
     assert _VOLUME in fake.volumes
     assert _IMPORTED in fake.images

@@ -53,6 +53,12 @@
   `TomlConfigurationProviderConfiguration` and `QuotaConfiguration`;
   `ResourceClaim.from_policy()` takes a `ResourceClaimRequest` and
   `load_trusted_plugin()` a `PluginLoadRequest`.
+- Every built-in backend takes one validated, immutable configuration model:
+  `PodmanBackendConfiguration`, `DockerBackendConfiguration`,
+  `KubernetesBackendConfiguration`, `LinuxNamespaceBackendConfiguration`,
+  `MacOSSeatbeltBackendConfiguration`, `WindowsJobBackendConfiguration` and
+  `WindowsAppContainerBackendConfiguration`. Keyword constructor arguments are
+  removed; the Kubernetes `node_selector` is frozen into a read-only mapping.
 
 ## 0.3.1
 
