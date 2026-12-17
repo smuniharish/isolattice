@@ -26,6 +26,7 @@ one branch-coverage gate (`fail_under = 87`, the verified combined floor); see
 | Backend contracts | Per-backend command, inspection and policy tests with fake runners and platform fakes |
 | Artifacts | Sealing, verification, tar validation, local store and S3 store behavior |
 | Extension points | Custom `Backend`, `ArtifactStore`, `EventSink` and `CommandRunner` implementations |
+| Public API | `test_public_api_contract.py`: one input object per public operation (a justified allowlist for runtime-created handles), annotations, documented exports equal `__all__`, no runtime import cycles |
 | Repository | Examples, documentation and skill validation, live-skip checks |
 
 Hypothesis profiles are selected with `HYPOTHESIS_PROFILE`: `default`, `ci`

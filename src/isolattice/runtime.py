@@ -328,7 +328,11 @@ async def _validate_rootfs(archive: Path) -> None:
 
 
 class ExecutionHandle:
-    """One execution and its single backpressured output subscription."""
+    """One execution and its single backpressured output subscription.
+
+    `SandboxInstance.start()` and `SandboxInstance.restore()` create handles;
+    applications never construct one directly.
+    """
 
     def __init__(
         self,
@@ -1005,7 +1009,11 @@ def _with_egress_proxy(request: ExecutionRequest, proxy: str | None) -> Executio
 
 
 class SandboxInstance:
-    """An async owner of independent, per-execution backend boundaries."""
+    """An async owner of independent, per-execution backend boundaries.
+
+    `Sandbox.create()` and `SandboxPool` create instances; applications never
+    construct one directly.
+    """
 
     def __init__(
         self,

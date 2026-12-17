@@ -68,6 +68,10 @@
   `RedactorCheck`, `PolicyValidatorCheck`, `BackendResolverCheck`). The OpenTelemetry
   sinks take `OpenTelemetryMetricsConfiguration` and
   `OpenTelemetryTracingConfiguration`.
+- `tests/unit/test_public_api_contract.py` fails when an exported operation takes
+  more than one input or `**kwargs`, lacks annotations, or drifts from the export
+  tables in the public API specification, and when the package gains a runtime
+  import cycle.
 
 ## 0.3.1
 
