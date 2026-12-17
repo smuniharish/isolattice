@@ -108,7 +108,12 @@ def test_every_public_extension_point_is_versioned() -> None:
     from isolattice.remote import Authenticator, PlacementStrategy, RemoteAdmission
 
     # Only extension points whose method contracts changed incompatibly are bumped.
-    bumped: dict[type[ExtensionPoint], int] = {Backend: 4, BackendSession: 4}
+    bumped: dict[type[ExtensionPoint], int] = {
+        ArtifactStore: 3,
+        ArtifactVerifier: 3,
+        Backend: 4,
+        BackendSession: 4,
+    }
     for point in (
         ArtifactSigner,
         ArtifactStore,

@@ -13,10 +13,12 @@ import pytest
 
 from isolattice import (
     ArtifactKind,
+    ArtifactPublication,
     Capability,
     CapabilityState,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxArtifactError,
@@ -150,7 +152,7 @@ def test_rootless_container_snapshot_restores(
         _check_round_trip(
             PodmanBackend(connection=connection, image=image),
             connection,
-            LocalArtifactStore(tmp_path),
+            LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
         )
     )
 
@@ -163,7 +165,7 @@ def test_rootful_container_snapshot_restores(
         _check_round_trip(
             PodmanBackend(connection=connection, image=image, allow_rootful=True),
             connection,
-            LocalArtifactStore(tmp_path),
+            LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
         )
     )
 
@@ -173,7 +175,7 @@ def test_tampered_container_snapshot_is_rejected_before_import(
 ) -> None:
     connection, image = podman_config
     archive = tmp_path / "root.tar"
-    store = LocalArtifactStore(tmp_path)
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
 
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image)
@@ -185,7 +187,7 @@ def test_tampered_container_snapshot_is_rejected_before_import(
             wrong_kind = await seal(
                 ArtifactKind.WORKSPACE_SNAPSHOT, "podman", "tar", intact, "workspace-kind.tar"
             )
-            await store.publish("workspace-kind.tar", intact, wrong_kind)
+            await store.publish(ArtifactPublication("workspace-kind.tar", intact, wrong_kind))
             data = bytearray(archive.read_bytes())
             data[len(data) // 2] ^= 0xFF
             archive.write_bytes(bytes(data))
@@ -208,7 +210,7 @@ def test_container_snapshot_requires_running_execution(
 
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image)
-        store = LocalArtifactStore(tmp_path)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=_POLICY)) as instance:
                 handle = await instance.start(ExecutionRequest(argv=("/bin/true",)))

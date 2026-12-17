@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, override
 
 from ._async import raise_combined, raise_with_cleanup, wait_until
@@ -28,12 +29,13 @@ from .models import (
     _positive_number,
     validate_artifact_key,
 )
-from .storage import MAX_LISTED_ARTIFACTS, ArtifactStore
+from .storage import MAX_LISTED_ARTIFACTS, ArtifactFetch, ArtifactPublication, ArtifactStore
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-__all__ = ["S3ArtifactStore", "S3Credentials"]
+
+__all__ = ["S3ArtifactStore", "S3ArtifactStoreConfiguration", "S3Credentials"]
 
 _MIN_PART_SIZE = 5 * 1024 * 1024
 _MAX_PARTS = 10_000
@@ -62,6 +64,72 @@ class S3Credentials:
             not isinstance(self.session_token, str) or not self.session_token
         ):
             raise ValueError("session_token must be a nonempty string when given")
+
+
+@dataclass(frozen=True, slots=True)
+class S3ArtifactStoreConfiguration:
+    """Configuration for :class:`S3ArtifactStore`.
+
+    Attributes:
+        bucket: The existing bucket that holds every artifact.
+        prefix: A key prefix such as ``"team-a/"``; it follows artifact key rules and
+            is normalized to end with ``/``.
+        endpoint_url: The S3-compatible endpoint; ``None`` uses AWS.
+        region_name: The signing region; ``None`` uses the botocore default chain.
+        credentials: Static credentials; ``None`` uses the botocore default chain.
+        part_size: The multipart upload part size, at least 5 MiB.
+        client_options: Extra keyword arguments for ``create_client``, such as
+            ``config`` or ``verify``; copied into a read-only mapping.
+        cleanup_timeout: Seconds to wait for upload rollback or archive deletion.
+            Unfinished cleanup remains owned while the event loop is running.
+
+    Raises:
+        TypeError: If a field has the wrong type.
+        ValueError: If a field is out of range.
+    """
+
+    bucket: str
+    prefix: str = ""
+    endpoint_url: str | None = None
+    region_name: str | None = None
+    credentials: S3Credentials | None = None
+    part_size: int = 8 * 1024 * 1024
+    client_options: Mapping[str, object] = field(default_factory=dict, repr=False)
+    cleanup_timeout: float = 30.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.bucket, str) or not self.bucket or "/" in self.bucket:
+            raise ValueError("bucket must be a nonempty bucket name")
+        if not isinstance(self.prefix, str):
+            raise TypeError("prefix must be a string")
+        prefix = self.prefix
+        if prefix:
+            validate_artifact_key(prefix.removesuffix("/"))
+            prefix = prefix.removesuffix("/") + "/"
+        for name in ("endpoint_url", "region_name"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"{name} must be a string or None")
+            if value == "":
+                raise ValueError(f"{name} must not be empty")
+        if self.credentials is not None and not isinstance(self.credentials, S3Credentials):
+            raise TypeError("credentials must be S3Credentials")
+        if type(self.part_size) is not int or self.part_size < _MIN_PART_SIZE:
+            raise ValueError("part_size must be an integer of at least 5 MiB")
+        _positive_number(self.cleanup_timeout, "cleanup_timeout")
+        if not isinstance(self.client_options, Mapping):
+            raise TypeError("client_options must be a mapping")
+        options = dict(self.client_options)
+        if not all(isinstance(name, str) for name in options):
+            raise TypeError("client_options keys must be strings")
+        reserved = {"service_name", "endpoint_url", "region_name"} | {
+            name for name in options if name.startswith("aws_")
+        }
+        if reserved & set(options):
+            raise ValueError("client_options must not set the endpoint, region or credentials")
+        object.__setattr__(self, "prefix", prefix)
+        object.__setattr__(self, "client_options", MappingProxyType(options))
+        object.__setattr__(self, "cleanup_timeout", float(self.cleanup_timeout))
 
 
 def _code(error: Exception) -> str:
@@ -134,62 +202,22 @@ class S3ArtifactStore(ArtifactStore):
     holds no open connections between operations and needs no explicit closing.
     """
 
-    def __init__(
-        self,
-        *,
-        bucket: str,
-        prefix: str = "",
-        endpoint_url: str | None = None,
-        region_name: str | None = None,
-        credentials: S3Credentials | None = None,
-        part_size: int = 8 * 1024 * 1024,
-        client_options: Mapping[str, object] | None = None,
-        cleanup_timeout: float = 30.0,
-    ) -> None:
-        """Configure the bucket and client.
-
-        Args:
-            bucket: The existing bucket that holds every artifact.
-            prefix: A key prefix such as ``"team-a/"``; it follows artifact key rules.
-            endpoint_url: The S3-compatible endpoint; ``None`` uses AWS.
-            region_name: The signing region; ``None`` uses the botocore default chain.
-            credentials: Static credentials; ``None`` uses the botocore default chain.
-            part_size: The multipart upload part size, at least 5 MiB.
-            client_options: Extra keyword arguments for ``create_client``, such as
-                ``config`` or ``verify``.
-            cleanup_timeout: Seconds to wait for upload rollback or archive deletion.
-                Unfinished cleanup remains owned while the event loop is running.
+    def __init__(self, configuration: S3ArtifactStoreConfiguration, /) -> None:
+        """Use the configured bucket and client settings.
 
         Raises:
-            TypeError: If an argument has the wrong type.
-            ValueError: If an argument is out of range.
+            TypeError: If ``configuration`` is not an ``S3ArtifactStoreConfiguration``.
         """
-        if not isinstance(bucket, str) or not bucket or "/" in bucket:
-            raise ValueError("bucket must be a nonempty bucket name")
-        if not isinstance(prefix, str):
-            raise TypeError("prefix must be a string")
-        if prefix:
-            validate_artifact_key(prefix.removesuffix("/"))
-            prefix = prefix.removesuffix("/") + "/"
-        if credentials is not None and not isinstance(credentials, S3Credentials):
-            raise TypeError("credentials must be S3Credentials")
-        if type(part_size) is not int or part_size < _MIN_PART_SIZE:
-            raise ValueError("part_size must be an integer of at least 5 MiB")
-        _positive_number(cleanup_timeout, "cleanup_timeout")
-        options = dict(client_options or {})
-        reserved = {"service_name", "endpoint_url", "region_name"} | {
-            name for name in options if name.startswith("aws_")
-        }
-        if reserved & set(options):
-            raise ValueError("client_options must not set the endpoint, region or credentials")
-        self._bucket = bucket
-        self._prefix = prefix
-        self._endpoint_url = endpoint_url
-        self._region_name = region_name
-        self._credentials = credentials
-        self._part_size = part_size
-        self._options = options
-        self._cleanup_timeout = float(cleanup_timeout)
+        if not isinstance(configuration, S3ArtifactStoreConfiguration):
+            raise TypeError("configuration must be an S3ArtifactStoreConfiguration")
+        self._bucket = configuration.bucket
+        self._prefix = configuration.prefix
+        self._endpoint_url = configuration.endpoint_url
+        self._region_name = configuration.region_name
+        self._credentials = configuration.credentials
+        self._part_size = configuration.part_size
+        self._options = dict(configuration.client_options)
+        self._cleanup_timeout = configuration.cleanup_timeout
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
     @property
@@ -339,8 +367,13 @@ class S3ArtifactStore(ArtifactStore):
             raise
 
     @override
-    async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
+    async def publish(self, publication: ArtifactPublication, /) -> None:
         """Upload the archive, then its manifest, both refusing existing objects."""
+        if not isinstance(publication, ArtifactPublication):
+            raise TypeError("request must be an ArtifactPublication")
+        key = publication.key
+        archive = publication.archive
+        manifest = publication.manifest
         name, record = self._names(key)
         generation = uuid.uuid4().hex
         archive_name = _archive_name(name, generation)
@@ -437,8 +470,13 @@ class S3ArtifactStore(ArtifactStore):
         return b"", etag
 
     @override
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+    async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
         """Download the manifest, then stream at most ``max_bytes`` of the archive."""
+        if not isinstance(retrieval, ArtifactFetch):
+            raise TypeError("request must be an ArtifactFetch")
+        key = retrieval.key
+        destination = retrieval.destination
+        max_bytes = retrieval.max_bytes
         name, record = self._names(key)
         async with self._client() as client:
             try:

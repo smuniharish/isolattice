@@ -9,7 +9,13 @@ from typing import TYPE_CHECKING
 import pytest
 from store_template import SQLiteArtifactStore
 
-from isolattice import ArtifactKind, ArtifactManifest, SandboxArtifactError
+from isolattice import (
+    ArtifactFetch,
+    ArtifactKind,
+    ArtifactManifest,
+    ArtifactPublication,
+    SandboxArtifactError,
+)
 from isolattice.testing import check_artifact_store
 
 if TYPE_CHECKING:
@@ -58,7 +64,10 @@ def test_concurrent_publishers_of_one_key_cannot_both_succeed(
 
     async def race() -> list[BaseException | None]:
         return await asyncio.gather(
-            *(store.publish(manifest.archive, archive, manifest) for _ in range(4)),
+            *(
+                store.publish(ArtifactPublication(manifest.archive, archive, manifest))
+                for _ in range(4)
+            ),
             return_exceptions=True,
         )
 
@@ -72,12 +81,12 @@ def test_fetch_never_replaces_an_existing_destination(
     store: SQLiteArtifactStore, archive: Path, tmp_path: Path
 ) -> None:
     manifest = manifest_for("runs/2/workspace.tar")
-    asyncio.run(store.publish(manifest.archive, archive, manifest))
+    asyncio.run(store.publish(ArtifactPublication(manifest.archive, archive, manifest)))
     existing = tmp_path / "existing"
     existing.write_bytes(b"keep")
 
     with pytest.raises(SandboxArtifactError):
-        asyncio.run(store.fetch(manifest.archive, existing, max_bytes=1024))
+        asyncio.run(store.fetch(ArtifactFetch(manifest.archive, existing, max_bytes=1024)))
     assert existing.read_bytes() == b"keep"
 
 
@@ -85,11 +94,11 @@ def test_a_corrupt_manifest_is_refused(
     store: SQLiteArtifactStore, archive: Path, tmp_path: Path
 ) -> None:
     manifest = manifest_for("runs/3/workspace.tar")
-    asyncio.run(store.publish(manifest.archive, archive, manifest))
+    asyncio.run(store.publish(ArtifactPublication(manifest.archive, archive, manifest)))
     connection = store.connect()
     with connection:
         connection.execute("UPDATE artifacts SET manifest = ?", (b"{}",))
     connection.close()
 
     with pytest.raises(SandboxArtifactError, match="bad manifest"):
-        asyncio.run(store.fetch(manifest.archive, tmp_path / "out", max_bytes=1024))
+        asyncio.run(store.fetch(ArtifactFetch(manifest.archive, tmp_path / "out", max_bytes=1024)))

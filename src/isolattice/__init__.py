@@ -109,9 +109,18 @@ from .resolution import (
     select_backend,
 )
 from .runtime import ExecutionHandle, Sandbox, SandboxInstance
-from .s3 import S3ArtifactStore, S3Credentials
+from .s3 import S3ArtifactStore, S3ArtifactStoreConfiguration, S3Credentials
 from .shutdown import ShutdownSignals, default_shutdown_signals, shutdown_on_signals
-from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier, LocalArtifactStore
+from .storage import (
+    ArtifactFetch,
+    ArtifactPublication,
+    ArtifactSigner,
+    ArtifactStore,
+    ArtifactVerifier,
+    LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
+    SignatureVerification,
+)
 from .supervision import (
     FailedAttempt,
     RestartPolicy,
@@ -137,8 +146,10 @@ except PackageNotFoundError:  # pragma: no cover - only when run from an uninsta
 __all__ = [
     "CONTRACT_VERSION",
     "DISABLEABLE_CAPABILITIES",
+    "ArtifactFetch",
     "ArtifactKind",
     "ArtifactManifest",
+    "ArtifactPublication",
     "ArtifactSignature",
     "ArtifactSigner",
     "ArtifactStore",
@@ -187,6 +198,7 @@ __all__ = [
     "KubernetesBackend",
     "LinuxNamespaceBackend",
     "LocalArtifactStore",
+    "LocalArtifactStoreConfiguration",
     "LoggingEventSink",
     "MacOSSeatbeltBackend",
     "MappingConfigurationProvider",
@@ -215,6 +227,7 @@ __all__ = [
     "ResourceUsage",
     "RestartPolicy",
     "S3ArtifactStore",
+    "S3ArtifactStoreConfiguration",
     "S3Credentials",
     "Sandbox",
     "SandboxArtifactError",
@@ -236,6 +249,7 @@ __all__ = [
     "SecretRedactor",
     "ShellExecutionRequest",
     "ShutdownSignals",
+    "SignatureVerification",
     "SubprocessRunner",
     "SupervisedExecutionRequest",
     "SupervisedResult",

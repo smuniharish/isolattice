@@ -25,6 +25,7 @@ from isolattice import (
     ExecutionRequest,
     ExecutionResult,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     NetworkAccess,
     ResourceBudget,
     Sandbox,
@@ -336,7 +337,7 @@ def test_scheduled_tasks_and_wmi_are_denied() -> None:
 
 def test_workspace_persists_and_snapshots_restore(interpreter: str, tmp_path: Path) -> None:
     key = "workspace.tar"
-    store = LocalArtifactStore(tmp_path)
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
     workspace = policy(workspace=True, required_capabilities=(Capability.SNAPSHOTS,))
     write = "import pathlib; p = pathlib.Path('d'); p.mkdir(); (p / 'file').write_text('one')"
     read = "print(open('d/file').read())"

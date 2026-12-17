@@ -65,17 +65,17 @@ Archive validation:
 ## Stores
 
 ```text
-class ArtifactStore(ABC):
-    async publish(key, archive: Path, manifest: ArtifactManifest) -> None
-    async fetch(key, destination: Path, *, max_bytes: int) -> ArtifactManifest
+class ArtifactStore(ExtensionPoint):  # contract_version = 3
+    async publish(ArtifactPublication(key, archive, manifest)) -> None
+    async fetch(ArtifactFetch(key, destination, max_bytes)) -> ArtifactManifest
     async exists(key) -> bool
     async delete(key) -> bool
 ```
 
 - `publish` never overwrites: an existing key raises `SandboxArtifactError`. The
   manifest is written last, so a key exists only when complete.
-- `LocalArtifactStore(root)` copies the source into an owned file, publishes through
-  exclusive links and atomically claims a manifest before deletion. It rejects
+- `LocalArtifactStore(LocalArtifactStoreConfiguration(root))` copies the source
+  into an owned file, publishes through exclusive links and atomically claims a manifest before deletion. It rejects
   pre-existing paths that resolve outside the root. Store directories and their parents must
   not be writable by untrusted principals: path checks cannot prevent a concurrent
   hostile symlink swap. Cancellation waits up to `cleanup_timeout` for filesystem

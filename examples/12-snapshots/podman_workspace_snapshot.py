@@ -8,6 +8,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
@@ -22,7 +23,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),
     )
     with tempfile.TemporaryDirectory() as directory:
-        store = LocalArtifactStore(directory)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         key = "workspace.tar"
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:

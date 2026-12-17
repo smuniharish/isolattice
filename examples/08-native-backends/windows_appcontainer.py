@@ -19,6 +19,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     NetworkAccess,
     ResourceBudget,
     Sandbox,
@@ -86,7 +87,7 @@ async def main() -> None:
         ),
     )
     with tempfile.TemporaryDirectory(prefix="isolattice-") as directory:
-        store = LocalArtifactStore(directory)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             key = "workspace.tar"
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:

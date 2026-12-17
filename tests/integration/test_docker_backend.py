@@ -15,6 +15,7 @@ from isolattice import (
     DockerBackend,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     Sandbox,
     SandboxCapabilityError,
     SandboxCreateRequest,
@@ -348,7 +349,7 @@ def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
 ) -> None:
     async def check() -> None:
         before = await labelled_resources(docker_config)
-        store = LocalArtifactStore(tmp_path)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         policy = SandboxPolicy(
             workspace=True,
             read_only_root=False,

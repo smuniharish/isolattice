@@ -9,11 +9,15 @@ keeps bytes.
 ## Abstract methods
 
 ```python
-async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None
-async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest
+async def publish(self, request: ArtifactPublication, /) -> None
+async def fetch(self, request: ArtifactFetch, /) -> ArtifactManifest
 async def exists(self, key: str) -> bool
 async def delete(self, key: str) -> bool
 ```
+
+`ArtifactPublication` carries `key`, `archive` and `manifest`; `ArtifactFetch`
+carries `key`, `destination` and `max_bytes`. Both validate the key and field
+types when built. The store contract version is 3.
 
 ## Promises
 
@@ -56,9 +60,10 @@ from the command line.
 
 ## Built-in stores
 
-- `LocalArtifactStore(root)`: files below one existing directory. Publication
+- `LocalArtifactStore(LocalArtifactStoreConfiguration(root))`: files below one
+  existing directory. Publication
   links complete files into place, so concurrent publishers of a key cannot
   replace each other.
-- `S3ArtifactStore(bucket=..., prefix=..., endpoint_url=..., credentials=...)`
+- `S3ArtifactStore(S3ArtifactStoreConfiguration(bucket=..., prefix=..., credentials=...))`
   from `isolattice[s3]`: S3-compatible object storage through aiobotocore.
   Credentials are passed explicitly and never appear in `repr` or errors.

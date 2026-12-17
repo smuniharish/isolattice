@@ -60,8 +60,9 @@ named loader imports only references explicitly allowlisted by the caller.
 - Subclass the ABC explicitly. Isolattice checks `isinstance` and refuses
   duck-typed objects.
 - Audit the implementation against the installed contracts before use. To pin
-  a reviewed version, declare a literal `contract_version` in the class   (4 for
-  backends and backend sessions, 2 for other extension points);
+  a reviewed version, declare a literal `contract_version` in the class (4 for
+  backends and backend sessions, 3 for artifact stores and verifiers, 2 for
+  other extension points);
   inheriting the version or assigning the imported `CONTRACT_VERSION` follows
   later upgrades and does not prove compatibility. A pin is not an audit.
 - Report failures with `SandboxArtifactError` (stores) or

@@ -11,8 +11,10 @@ import logging
 import os
 import tempfile
 from abc import abstractmethod
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from ._async import raise_combined, raise_with_cleanup, wait_until
 from .contracts import ExtensionPoint
@@ -29,13 +31,116 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import BinaryIO
 
-__all__ = ["ArtifactSigner", "ArtifactStore", "ArtifactVerifier", "LocalArtifactStore"]
+__all__ = [
+    "ArtifactFetch",
+    "ArtifactPublication",
+    "ArtifactSigner",
+    "ArtifactStore",
+    "ArtifactVerifier",
+    "LocalArtifactStore",
+    "LocalArtifactStoreConfiguration",
+    "SignatureVerification",
+]
 
 _COPY_SIZE = 1024 * 1024
 MAX_LISTED_ARTIFACTS = 100_000
 """The most keys :meth:`ArtifactStore.list` returns before refusing the listing."""
 _BINARY = getattr(os, "O_BINARY", 0)
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactPublication:
+    """A request to store a complete archive and its manifest under a new key.
+
+    Attributes:
+        key: The validated artifact key.
+        archive: A local, complete archive file the store may read or link.
+        manifest: The integrity record to keep with the archive.
+
+    Raises:
+        TypeError: If a field has the wrong type.
+        ValueError: If the key is invalid.
+    """
+
+    key: str
+    archive: Path
+    manifest: ArtifactManifest
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+        if not isinstance(self.archive, Path):
+            raise TypeError("archive must be a pathlib.Path")
+        if not isinstance(self.manifest, ArtifactManifest):
+            raise TypeError("manifest must be an ArtifactManifest")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactFetch:
+    """A request to copy a stored archive to a new local file.
+
+    Attributes:
+        key: The validated artifact key.
+        destination: A path that does not exist yet; the store creates it exclusively.
+        max_bytes: Refuse archives or manifests that declare more bytes.
+
+    Raises:
+        TypeError: If a field has the wrong type.
+        ValueError: If the key is invalid or ``max_bytes`` is negative.
+    """
+
+    key: str
+    destination: Path
+    max_bytes: int
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+        if not isinstance(self.destination, Path):
+            raise TypeError("destination must be a pathlib.Path")
+        if type(self.max_bytes) is not int:
+            raise TypeError("max_bytes must be an integer")
+        if self.max_bytes < 0:
+            raise ValueError("max_bytes must not be negative")
+
+
+@dataclass(frozen=True, slots=True)
+class SignatureVerification:
+    """A canonical manifest payload and the signature to check against it.
+
+    Raises:
+        TypeError: If ``payload`` or ``signature`` is not ``bytes``.
+    """
+
+    payload: bytes
+    signature: bytes = dataclass_field(repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.payload) is not bytes or type(self.signature) is not bytes:
+            raise TypeError("payload and signature must be bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class LocalArtifactStoreConfiguration:
+    """Configuration for :class:`LocalArtifactStore`.
+
+    Attributes:
+        root: Existing directory owned by trusted principals; normalized to a ``Path``.
+        cleanup_timeout: Seconds to wait for cancelled filesystem I/O to settle.
+
+    Raises:
+        TypeError: If ``root`` is not a path or ``cleanup_timeout`` is not a number.
+        ValueError: If ``cleanup_timeout`` is not finite and positive.
+    """
+
+    root: str | os.PathLike[str]
+    cleanup_timeout: float = 30.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.root, (str, os.PathLike)):
+            raise TypeError("root must be a path")
+        _positive_number(self.cleanup_timeout, "cleanup_timeout")
+        object.__setattr__(self, "root", Path(self.root))
+        object.__setattr__(self, "cleanup_timeout", float(self.cleanup_timeout))
 
 
 class ArtifactStore(ExtensionPoint):
@@ -46,29 +151,22 @@ class ArtifactStore(ExtensionPoint):
     validated with :func:`isolattice.validate_artifact_key` before they arrive.
     The runtime treats every fetched byte as untrusted. Use
     :func:`isolattice.testing.check_artifact_store` to verify an implementation.
+    Contract version 3 passes one request object to ``publish`` and ``fetch``.
     """
 
-    @abstractmethod
-    async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
-        """Store a complete archive and its manifest under a new key.
+    contract_version: ClassVar[int] = 3
 
-        Args:
-            key: The validated artifact key; ``manifest.archive`` equals it.
-            archive: A local, complete archive file the store may read or link.
-            manifest: The integrity record to keep with the archive.
+    @abstractmethod
+    async def publish(self, request: ArtifactPublication, /) -> None:
+        """Store a complete archive and its manifest under a new key.
 
         Raises:
             SandboxArtifactError: If the key exists or the archive cannot be stored.
         """
 
     @abstractmethod
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+    async def fetch(self, request: ArtifactFetch, /) -> ArtifactManifest:
         """Copy a stored archive to a new local file and return its stored manifest.
-
-        Args:
-            key: The validated artifact key.
-            destination: A path that does not exist yet; create it exclusively.
-            max_bytes: Refuse archives or manifests that declare more bytes.
 
         Returns:
             The manifest stored with the archive, which the runtime re-verifies.
@@ -121,7 +219,12 @@ class ArtifactSigner(ExtensionPoint):
 
 
 class ArtifactVerifier(ExtensionPoint):
-    """Verify artifact signatures using caller-configured trusted key material."""
+    """Verify artifact signatures using caller-configured trusted key material.
+
+    Contract version 3 passes one :class:`SignatureVerification` to ``verify``.
+    """
+
+    contract_version: ClassVar[int] = 3
 
     @property
     @abstractmethod
@@ -134,8 +237,8 @@ class ArtifactVerifier(ExtensionPoint):
         """The caller-assigned identifier of the trusted verification key."""
 
     @abstractmethod
-    async def verify(self, payload: bytes, signature: bytes) -> bool:
-        """Return whether ``signature`` authenticates the canonical payload."""
+    async def verify(self, request: SignatureVerification, /) -> bool:
+        """Return whether the signature authenticates the canonical payload."""
 
 
 def _copy_stream(reader: BinaryIO, writer: BinaryIO, limit: int | None) -> None:
@@ -164,22 +267,16 @@ class LocalArtifactStore(ArtifactStore):
     a concurrent publisher of the same key fails instead of replacing it.
     """
 
-    def __init__(self, root: str | os.PathLike[str], *, cleanup_timeout: float = 30.0) -> None:
-        """Use ``root``, which must be an existing directory when artifacts are stored.
-
-        Args:
-            root: Existing directory owned by trusted principals.
-            cleanup_timeout: Seconds to wait for cancelled filesystem I/O to settle.
+    def __init__(self, configuration: LocalArtifactStoreConfiguration, /) -> None:
+        """Use the configured root, which must be a directory when artifacts are stored.
 
         Raises:
-            TypeError: If ``root`` is not a path or ``cleanup_timeout`` is not a number.
-            ValueError: If ``cleanup_timeout`` is not finite and positive.
+            TypeError: If ``configuration`` is not a ``LocalArtifactStoreConfiguration``.
         """
-        if not isinstance(root, (str, os.PathLike)):
-            raise TypeError("root must be a path")
-        _positive_number(cleanup_timeout, "cleanup_timeout")
-        self._root = Path(root).resolve()
-        self._cleanup_timeout = float(cleanup_timeout)
+        if not isinstance(configuration, LocalArtifactStoreConfiguration):
+            raise TypeError("configuration must be a LocalArtifactStoreConfiguration")
+        self._root = Path(configuration.root).resolve()
+        self._cleanup_timeout = configuration.cleanup_timeout
         self._operations: set[asyncio.Task[object]] = set()
 
     @property
@@ -430,14 +527,24 @@ class LocalArtifactStore(ArtifactStore):
             raise_with_cleanup("local artifact operation was cancelled", cancelled, interrupted)
 
     @override
-    async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
-        """Copy ``archive`` below the root, then publish its manifest."""
-        await self._run("publication", lambda: self._publish(key, archive, manifest))
+    async def publish(self, request: ArtifactPublication, /) -> None:
+        """Copy the archive below the root, then publish its manifest."""
+        if not isinstance(request, ArtifactPublication):
+            raise TypeError("request must be an ArtifactPublication")
+        await self._run(
+            "publication",
+            lambda: self._publish(request.key, request.archive, request.manifest),
+        )
 
     @override
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
-        """Copy the stored archive to ``destination`` without exceeding ``max_bytes``."""
-        return await self._run("fetch", lambda: self._fetch(key, destination, max_bytes))
+    async def fetch(self, request: ArtifactFetch, /) -> ArtifactManifest:
+        """Copy the stored archive to the destination without exceeding ``max_bytes``."""
+        if not isinstance(request, ArtifactFetch):
+            raise TypeError("request must be an ArtifactFetch")
+        return await self._run(
+            "fetch",
+            lambda: self._fetch(request.key, request.destination, request.max_bytes),
+        )
 
     @override
     async def exists(self, key: str) -> bool:

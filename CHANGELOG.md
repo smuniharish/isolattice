@@ -23,6 +23,14 @@
   rejected when the class is defined.
 - `terminate_boundary()` now takes a `DriverTerminationRequest`, and
   `RecoveryContext.resource_token()` takes a single `RecoveryResource`.
+- Advance `ArtifactStore` and `ArtifactVerifier` contracts to version 3:
+  `publish()` takes an `ArtifactPublication`, `fetch()` an `ArtifactFetch` and
+  `verify()` a `SignatureVerification`. `LocalArtifactStore` and
+  `S3ArtifactStore` take `LocalArtifactStoreConfiguration` and
+  `S3ArtifactStoreConfiguration`; the S3 configuration freezes `client_options`.
+- `Ed25519ArtifactSigner` and `Ed25519ArtifactVerifier` take
+  `Ed25519SignerConfiguration` and `Ed25519VerifierConfiguration`. The verifier
+  configuration accepts raw public-key bytes, replacing `from_public_bytes()`.
 
 ## 0.3.1
 

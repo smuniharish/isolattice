@@ -14,7 +14,13 @@ import sqlite3
 from pathlib import Path
 from typing import override
 
-from isolattice import ArtifactManifest, ArtifactStore, SandboxArtifactError
+from isolattice import (
+    ArtifactFetch,
+    ArtifactManifest,
+    ArtifactPublication,
+    ArtifactStore,
+    SandboxArtifactError,
+)
 
 CHUNK = 1024 * 1024
 SCHEMA = (
@@ -117,11 +123,17 @@ class SQLiteArtifactStore(ArtifactStore):
         return deleted.rowcount == 1
 
     @override
-    async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
+    async def publish(self, publication: ArtifactPublication, /) -> None:
+        key = publication.key
+        archive = publication.archive
+        manifest = publication.manifest
         await asyncio.to_thread(self._publish, key, archive, manifest)
 
     @override
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+    async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
+        key = retrieval.key
+        destination = retrieval.destination
+        max_bytes = retrieval.max_bytes
         return await asyncio.to_thread(self._fetch, key, destination, max_bytes)
 
     @override

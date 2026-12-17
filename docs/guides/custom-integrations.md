@@ -10,7 +10,7 @@ an abstract base class exported from `isolattice`.
 | Send lifecycle events to your telemetry | `EventSink` | `Sandbox(event_sink=...)` |
 | Audit or wrap engine client processes | `CommandRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
 | Control where archives are staged | a directory path | `Sandbox(staging_directory=...)` |
-| Tune the S3 client | `client_options` | `S3ArtifactStore(...)` |
+| Tune the S3 client | `client_options` | `S3ArtifactStoreConfiguration(...)` |
 | A new isolation mechanism | `Backend` | See [custom backends](custom-backend.md) |
 
 !!! warning "Integrations are trusted code"
@@ -25,8 +25,8 @@ coroutines:
 
 | Method | Contract |
 | --- | --- |
-| `publish(key, archive, manifest)` | Store a new key; raise `SandboxArtifactError` if it exists. Make the archive visible only together with its manifest. |
-| `fetch(key, destination, *, max_bytes)` | Create `destination` exclusively, copy at most `max_bytes`, return the stored manifest. Raise `SandboxArtifactError` if missing or too large. |
+| `publish(ArtifactPublication)` | Store a new key; raise `SandboxArtifactError` if it exists. Make the archive visible only together with its manifest. |
+| `fetch(ArtifactFetch)` | Create `destination` exclusively, copy at most `max_bytes`, return the stored manifest. Raise `SandboxArtifactError` if missing or too large. |
 | `exists(key)` | Report whether a complete artifact is stored. |
 | `delete(key)` | Delete it; return `True` if something was deleted. |
 
@@ -42,7 +42,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from isolattice import ArtifactManifest, ArtifactStore, SandboxArtifactError
+from isolattice import (
+    ArtifactFetch,
+    ArtifactManifest,
+    ArtifactPublication,
+    ArtifactStore,
+    SandboxArtifactError,
+)
 
 
 def _write_new(path: Path, data: bytes) -> None:
@@ -55,14 +61,20 @@ class MemoryArtifactStore(ArtifactStore):
         self._items: dict[str, tuple[bytes, bytes]] = {}
         self._lock = asyncio.Lock()
 
-    async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
+    async def publish(self, publication: ArtifactPublication, /) -> None:
+        key = publication.key
+        archive = publication.archive
+        manifest = publication.manifest
         data = await asyncio.to_thread(archive.read_bytes)
         async with self._lock:
             if key in self._items:
                 raise SandboxArtifactError(f"artifact {key!r} already exists")
             self._items[key] = (data, manifest.to_json())
 
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+    async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
+        key = retrieval.key
+        destination = retrieval.destination
+        max_bytes = retrieval.max_bytes
         async with self._lock:
             item = self._items.get(key)
         if item is None:
@@ -106,8 +118,8 @@ the probe artifact under a prefix your bucket policy allows.
 
 ### Built-in stores
 
-- `LocalArtifactStore(root)` copies each archive into its own file below a trusted
-  directory before publishing it.
+- `LocalArtifactStore(LocalArtifactStoreConfiguration(root))` copies each archive
+  into its own file below a trusted directory before publishing it.
 - `S3ArtifactStore` stores objects in one bucket using conditional writes and deletes.
   See [S3 client options](#s3-client-options).
 
@@ -207,11 +219,12 @@ created under `Sandbox(staging_directory=...)` (the system temporary directory b
 default) and removed afterwards.
 
 ```python
-from isolattice import LocalArtifactStore, Sandbox
+from isolattice import LocalArtifactStore, LocalArtifactStoreConfiguration, Sandbox
 
+store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
 sandbox = Sandbox(
     backend=backend,
-    artifact_store=LocalArtifactStore("/srv/isolattice/artifacts"),
+    artifact_store=store,
     staging_directory="/srv/isolattice/staging",
 )
 ```
@@ -230,9 +243,9 @@ per operation; `client_options` adds keyword arguments to `create_client`:
 ```python
 from aiobotocore.config import AioConfig
 
-from isolattice import S3ArtifactStore
+from isolattice import S3ArtifactStore, S3ArtifactStoreConfiguration
 
-store = S3ArtifactStore(
+configuration = S3ArtifactStoreConfiguration(
     bucket="isolattice-artifacts",
     prefix="team-a/",
     endpoint_url="https://minio.internal.example:9000",
@@ -247,11 +260,13 @@ store = S3ArtifactStore(
         "verify": "/etc/ssl/certs/internal-ca.pem",
     },
 )
+store = S3ArtifactStore(configuration)
 ```
 
 - `client_options` must not set `service_name`, `endpoint_url`, `region_name` or any
-  `aws_*` credential; use the constructor arguments, which raise `ValueError`
-  otherwise.
+  `aws_*` credential; use the configuration fields instead.
+  `S3ArtifactStoreConfiguration` raises `ValueError` otherwise and copies the
+  options into a read-only mapping.
 - `credentials=S3Credentials(...)` passes static credentials that never appear in
   `repr`. Without it, the botocore default chain (environment, profile, instance role)
   applies.

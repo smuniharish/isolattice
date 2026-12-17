@@ -23,6 +23,7 @@ from isolattice import (
     CapabilityState,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     MacOSSeatbeltBackend,
     NetworkAccess,
     Sandbox,
@@ -401,7 +402,7 @@ def test_workspace_persists_and_snapshots_restore(
     key = "workspace.tar"
     workspace = policy(workspace=True, required_capabilities=(Capability.SNAPSHOTS,))
     (tmp_path / "artifacts").mkdir()
-    store = LocalArtifactStore(tmp_path / "artifacts")
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path / "artifacts"))
 
     async def check() -> None:
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:

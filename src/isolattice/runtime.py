@@ -72,7 +72,14 @@ from .models import (
 from .observability import InstanceDiagnostics, SandboxDiagnostics, SandboxHealth
 from .quotas import ResourceClaim, ResourceController, validate_tenant
 from .resolution import unmet_preferences
-from .storage import ArtifactSigner, ArtifactStore, ArtifactVerifier
+from .storage import (
+    ArtifactFetch,
+    ArtifactPublication,
+    ArtifactSigner,
+    ArtifactStore,
+    ArtifactVerifier,
+    SignatureVerification,
+)
 from .termination import _require_terminated
 
 if TYPE_CHECKING:
@@ -203,7 +210,7 @@ async def _publish(
                 manifest,
                 signature=ArtifactSignature(algorithm, key_id, signature),
             )
-        await store.publish(key, archive, manifest)
+        await store.publish(ArtifactPublication(key, archive, manifest))
     except BaseException as error:
         cleanup = await settle(asyncio.create_task(_artifacts.unstage(staging)))
         if cleanup.error is None and owned_staging is not None:
@@ -246,7 +253,7 @@ async def _fetch(
     staging = await _artifacts.stage(owner._staging_directory, owned_staging=owned_staging)
     try:
         archive = staging / "archive"
-        manifest = await store.fetch(key, archive, max_bytes=_MAX_ARTIFACT_BYTES)
+        manifest = await store.fetch(ArtifactFetch(key, archive, max_bytes=_MAX_ARTIFACT_BYTES))
         if not isinstance(manifest, ArtifactManifest):
             raise SandboxArtifactError("artifact store returned no ArtifactManifest")
         signature = manifest.signature
@@ -264,7 +271,9 @@ async def _fetch(
                     f"artifact signature algorithm {signature.algorithm!r} is not trusted"
                 )
             try:
-                valid = await verifier.verify(manifest.signing_payload(), signature.value)
+                valid = await verifier.verify(
+                    SignatureVerification(manifest.signing_payload(), signature.value)
+                )
             except Exception as error:
                 raise SandboxArtifactError("artifact signature verification failed") from error
             if not isinstance(valid, bool):

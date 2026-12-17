@@ -24,17 +24,22 @@ Snapshots need `Sandbox(artifact_store=...)`; without one, `snapshot()` and
 `create()` with `SandboxCreateRequest(workspace_snapshot=...)` raise `SandboxCapabilityError`.
 
 ```python
-from isolattice import LocalArtifactStore, PodmanBackend, Sandbox
+from isolattice import (
+    LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
+    PodmanBackend,
+    Sandbox,
+)
 
-store = LocalArtifactStore("/srv/isolattice/artifacts")
+store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
 backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
 sandbox = Sandbox(backend=backend, artifact_store=store)
 ```
 
 | Store | Use |
 | --- | --- |
-| `LocalArtifactStore(root)` | A trusted directory; copies each source archive into an owned file |
-| `S3ArtifactStore(bucket=...)` | A bucket on an endpoint enforcing conditional writes and deletes; install `isolattice[s3]` |
+| `LocalArtifactStore(LocalArtifactStoreConfiguration(root))` | A trusted directory; copies each source archive into an owned file |
+| `S3ArtifactStore(S3ArtifactStoreConfiguration(bucket=...))` | A bucket on an endpoint enforcing conditional writes and deletes; install `isolattice[s3]` |
 | Your own `ArtifactStore` | See [custom integrations](custom-integrations.md#custom-artifact-store) |
 
 Archives are staged in `Sandbox(staging_directory=...)`, which defaults to the system
@@ -56,13 +61,20 @@ public-key verifier when authentic artifacts are required:
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from isolattice import Sandbox
-from isolattice.signing import Ed25519ArtifactSigner, Ed25519ArtifactVerifier
+from isolattice.signing import (
+    Ed25519ArtifactSigner,
+    Ed25519ArtifactVerifier,
+    Ed25519SignerConfiguration,
+    Ed25519VerifierConfiguration,
+)
 
 
 def signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     private_key = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
-    signer = Ed25519ArtifactSigner("snapshot-key-1", private_key)
-    verifier = Ed25519ArtifactVerifier.from_public_bytes(signer.key_id, signer.public_key_bytes)
+    signer = Ed25519ArtifactSigner(Ed25519SignerConfiguration("snapshot-key-1", private_key))
+    verifier = Ed25519ArtifactVerifier(
+        Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
+    )
     return Sandbox(
         backend=backend,
         artifact_store=store,

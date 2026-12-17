@@ -158,6 +158,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
@@ -168,7 +169,7 @@ policy = SandboxPolicy(read_only_root=False)
 
 
 async def capture(backend: PodmanBackend) -> None:
-    store = LocalArtifactStore("/var/lib/myapp/artifacts")
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration("/var/lib/myapp/artifacts"))
     async with Sandbox(backend=backend, artifact_store=store) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             handle = await instance.start(

@@ -14,10 +14,18 @@ Optional manifest signing uses injectable `ArtifactSigner` and `ArtifactVerifier
 ABCs. See [artifact signing](signing.md) for key trust and restore configuration.
 
 ```python
-from isolattice import LocalArtifactStore, S3ArtifactStore, Sandbox
+from isolattice import (
+    LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
+    S3ArtifactStore,
+    S3ArtifactStoreConfiguration,
+    Sandbox,
+)
 
-local = Sandbox(backend=backend, artifact_store=LocalArtifactStore("artifacts"))
-remote = Sandbox(backend=backend, artifact_store=S3ArtifactStore(bucket="sandbox-artifacts"))
+local_store = LocalArtifactStore(LocalArtifactStoreConfiguration("artifacts"))
+local = Sandbox(backend=backend, artifact_store=local_store)
+remote_store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="sandbox-artifacts"))
+remote = Sandbox(backend=backend, artifact_store=remote_store)
 ```
 
 `S3ArtifactStore` needs the `s3` extra, and Ed25519 implementations need
@@ -57,14 +65,29 @@ for their worker to finish. If it is still running, the outcome is unknown and
 the store retains and logs the worker while the event loop runs. A completed
 operation can have side effects even though cancellation is propagated.
 
+Contract version 3 passes one request object to each operation:
+`publish(ArtifactPublication)`, `fetch(ArtifactFetch)` and
+`ArtifactVerifier.verify(SignatureVerification)`. Each request validates the
+artifact key, path types and the non-negative `max_bytes` bound when it is built.
+
 ::: isolattice.ArtifactStore
 
 ::: isolattice.ArtifactSigner
 
 ::: isolattice.ArtifactVerifier
 
+::: isolattice.ArtifactPublication
+
+::: isolattice.ArtifactFetch
+
+::: isolattice.SignatureVerification
+
 ::: isolattice.LocalArtifactStore
 
+::: isolattice.LocalArtifactStoreConfiguration
+
 ::: isolattice.S3ArtifactStore
+
+::: isolattice.S3ArtifactStoreConfiguration
 
 ::: isolattice.S3Credentials

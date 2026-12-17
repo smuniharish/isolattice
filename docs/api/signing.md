@@ -12,13 +12,20 @@ without this extra, and its signing tests are skipped.
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from isolattice import Sandbox
-from isolattice.signing import Ed25519ArtifactSigner, Ed25519ArtifactVerifier
+from isolattice.signing import (
+    Ed25519ArtifactSigner,
+    Ed25519ArtifactVerifier,
+    Ed25519SignerConfiguration,
+    Ed25519VerifierConfiguration,
+)
 
 
 def create_signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     private_key = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
-    signer = Ed25519ArtifactSigner("snapshot-key-2026", private_key)
-    verifier = Ed25519ArtifactVerifier.from_public_bytes(signer.key_id, signer.public_key_bytes)
+    signer = Ed25519ArtifactSigner(Ed25519SignerConfiguration("snapshot-key-2026", private_key))
+    verifier = Ed25519ArtifactVerifier(
+        Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
+    )
     return Sandbox(
         backend=backend,
         artifact_store=store,
@@ -47,6 +54,13 @@ Downstream key managers can subclass the core
 methods are asynchronous so external signing services can be used without blocking
 the event loop.
 
+`Ed25519VerifierConfiguration` accepts a loaded `Ed25519PublicKey` or the 32 raw
+public-key bytes, so no separate raw-bytes constructor exists.
+
 ::: isolattice.signing.Ed25519ArtifactSigner
 
+::: isolattice.signing.Ed25519SignerConfiguration
+
 ::: isolattice.signing.Ed25519ArtifactVerifier
+
+::: isolattice.signing.Ed25519VerifierConfiguration

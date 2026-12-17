@@ -10,12 +10,18 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
     SandboxPolicy,
 )
-from isolattice.signing import Ed25519ArtifactSigner, Ed25519ArtifactVerifier
+from isolattice.signing import (
+    Ed25519ArtifactSigner,
+    Ed25519ArtifactVerifier,
+    Ed25519SignerConfiguration,
+    Ed25519VerifierConfiguration,
+)
 
 
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
@@ -24,10 +30,14 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         workspace=True,
         required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),
     )
-    signer = Ed25519ArtifactSigner("example-ephemeral-key", Ed25519PrivateKey.generate())
-    verifier = Ed25519ArtifactVerifier.from_public_bytes(signer.key_id, signer.public_key_bytes)
+    signer = Ed25519ArtifactSigner(
+        Ed25519SignerConfiguration("example-ephemeral-key", Ed25519PrivateKey.generate())
+    )
+    verifier = Ed25519ArtifactVerifier(
+        Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
+    )
     with tempfile.TemporaryDirectory() as directory:
-        store = LocalArtifactStore(directory)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with Sandbox(
             backend=backend,
             artifact_store=store,

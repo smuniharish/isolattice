@@ -19,6 +19,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     MacOSSeatbeltBackend,
     Sandbox,
     SandboxCapabilityError,
@@ -70,7 +71,7 @@ async def main(home: str) -> None:
     )
     with tempfile.TemporaryDirectory(prefix="isolattice-") as directory:
         outside = str(Path(directory, "outside"))
-        store = LocalArtifactStore(tempfile.mkdtemp(dir=directory))
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(tempfile.mkdtemp(dir=directory)))
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             key = "workspace.tar"
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:

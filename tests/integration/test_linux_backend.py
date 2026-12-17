@@ -26,6 +26,7 @@ from isolattice import (
     ExecutionRequest,
     LinuxNamespaceBackend,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     NetworkAccess,
     ResourceBudget,
     Sandbox,
@@ -621,7 +622,7 @@ def test_workspace_persists_and_snapshots_restore(
 ) -> None:
     key = "workspace.tar"
     workspace = policy(workspace=True, required_capabilities=(Capability.SNAPSHOTS,))
-    store = LocalArtifactStore(tmp_path)
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
 
     async def check() -> None:
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:

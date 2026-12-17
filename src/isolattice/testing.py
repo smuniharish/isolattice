@@ -16,7 +16,7 @@ from .errors import SandboxArtifactError, SandboxCapabilityError
 from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk, SandboxPolicy
 from .observability import Redactor
 from .resolution import BackendResolver, Candidate
-from .storage import ArtifactStore
+from .storage import ArtifactFetch, ArtifactPublication, ArtifactStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
@@ -301,15 +301,16 @@ async def check_artifact_store(
     )
     if await store.exists(key):
         raise ConformanceError("a fresh key was reported as existing")
-    await store.publish(key, archive, manifest)
+    await store.publish(ArtifactPublication(key, archive, manifest))
     try:
         if not await store.exists(key):
             raise ConformanceError("a published key was reported as missing")
         await _expect_refusal(
-            store.publish(key, archive, manifest), "publishing an existing key did not fail"
+            store.publish(ArtifactPublication(key, archive, manifest)),
+            "publishing an existing key did not fail",
         )
         fetched = workdir / "fetched"
-        stored = await store.fetch(key, fetched, max_bytes=len(payload))
+        stored = await store.fetch(ArtifactFetch(key, fetched, max_bytes=len(payload)))
         if stored != manifest:
             raise ConformanceError("the fetched manifest differs from the published one")
         if fetched.read_bytes() != payload:
@@ -318,7 +319,7 @@ async def check_artifact_store(
         sentinel = b"existing destination"
         existing.write_bytes(sentinel)
         await _expect_refusal(
-            store.fetch(key, existing, max_bytes=len(payload)),
+            store.fetch(ArtifactFetch(key, existing, max_bytes=len(payload))),
             "fetching to an existing destination did not fail",
         )
         try:
@@ -328,11 +329,13 @@ async def check_artifact_store(
         if not unchanged:
             raise ConformanceError("an existing destination was modified")
         await _expect_refusal(
-            store.fetch(key, workdir / "bounded", max_bytes=len(payload) - 1),
+            store.fetch(ArtifactFetch(key, workdir / "bounded", max_bytes=len(payload) - 1)),
             "fetching beyond max_bytes did not fail",
         )
         await _expect_refusal(
-            store.fetch(f"{key}.missing", workdir / "missing", max_bytes=len(payload)),
+            store.fetch(
+                ArtifactFetch(f"{key}.missing", workdir / "missing", max_bytes=len(payload))
+            ),
             "fetching a missing key did not fail",
         )
     except BaseException as error:

@@ -17,7 +17,7 @@ or imported automatically.
 
 | Extension point | Module | Built-in implementations | Passed to |
 | --- | --- | --- | --- |
-| `ArtifactStore` | `isolattice.storage` | `LocalArtifactStore(root)`, `S3ArtifactStore(...)` (`isolattice[s3]` extra) | `Sandbox(artifact_store=...)` |
+| `ArtifactStore` | `isolattice.storage` | `LocalArtifactStore(LocalArtifactStoreConfiguration(root))`, `S3ArtifactStore(S3ArtifactStoreConfiguration(...))` (`isolattice[s3]` extra) | `Sandbox(artifact_store=...)` |
 | `EventSink` | `isolattice.events` | `LoggingEventSink(logger=None)` | `Sandbox(event_sink=...)`; see [15](../15-observability/README.md) |
 | `CommandRunner` | `isolattice.commands` | `SubprocessRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `Sandbox(backend=...)` |

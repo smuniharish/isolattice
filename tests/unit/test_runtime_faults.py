@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast, override
 import pytest
 
 from isolattice import (
+    ArtifactFetch,
     ArtifactManifest,
     CheckpointRequest,
     CheckpointRestoreRequest,
@@ -21,6 +22,7 @@ from isolattice import (
     ExecutionHandle,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxBackendError,
@@ -382,7 +384,8 @@ def test_attach_reaping_kills_and_bounds_stuck_clients(monkeypatch: pytest.Monke
 
 class _NoManifestStore(LocalArtifactStore):
     @override
-    async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+    async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
+        destination = retrieval.destination
         await asyncio.to_thread(destination.write_bytes, b"")
         return None  # pyrefly: ignore[bad-return]
 
@@ -392,7 +395,7 @@ def test_store_returning_no_manifest_is_rejected(tmp_path: Path) -> None:
     staging.mkdir()
 
     async def check() -> None:
-        store = _NoManifestStore(tmp_path)
+        store = _NoManifestStore(LocalArtifactStoreConfiguration(tmp_path))
         async with (
             Sandbox(
                 backend=FakeBackend(FakeSession()), artifact_store=store, staging_directory=staging
@@ -806,7 +809,7 @@ def test_restore_respects_instance_state_and_concurrency(tmp_path: Path) -> None
 
     async def check() -> None:
         session = WorkspaceSession(tmp_path)
-        store = LocalArtifactStore(store_root)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(store_root))
         async with Sandbox(
             backend=FakeBackend(session), artifact_store=store, staging_directory=staging
         ) as sandbox:

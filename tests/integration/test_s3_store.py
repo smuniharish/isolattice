@@ -17,10 +17,13 @@ import pytest
 from botocore.exceptions import ClientError
 
 from isolattice import (
+    ArtifactFetch,
     ArtifactKind,
+    ArtifactPublication,
     Capability,
     ExecutionRequest,
     PodmanBackend,
+    S3ArtifactStoreConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxCreateRequest,
@@ -29,6 +32,7 @@ from isolattice import (
 )
 from isolattice._artifacts import WORKSPACE_FORMAT, seal
 from isolattice.s3 import S3ArtifactStore, S3Credentials
+from isolattice.signing import Ed25519SignerConfiguration, Ed25519VerifierConfiguration
 from isolattice.testing import check_artifact_store
 
 pytestmark = pytest.mark.s3
@@ -99,12 +103,14 @@ def _store(
 ) -> S3ArtifactStore:
     endpoint, bucket, access_key_id, secret_access_key = config
     return S3ArtifactStore(
-        bucket=bucket,
-        prefix=prefix,
-        endpoint_url=endpoint,
-        region_name="us-east-1",
-        credentials=S3Credentials(access_key_id, secret or secret_access_key),
-        part_size=_PART,
+        S3ArtifactStoreConfiguration(
+            bucket=bucket,
+            prefix=prefix,
+            endpoint_url=endpoint,
+            region_name="us-east-1",
+            credentials=S3Credentials(access_key_id, secret or secret_access_key),
+            part_size=_PART,
+        )
     )
 
 
@@ -126,22 +132,22 @@ def test_multipart_archive_round_trips_byte_for_byte(
         manifest = await seal(
             ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "big"
         )
-        await store.publish("big", archive, manifest)
+        await store.publish(ArtifactPublication("big", archive, manifest))
         assert set(await _objects(s3_config, s3_prefix + "/")) == {
             await _published_archive(s3_config, s3_prefix, "big"),
             f"{s3_prefix}/big.manifest.json",
         }
         with pytest.raises(SandboxArtifactError, match="already exists"):
-            await store.publish("big", archive, manifest)
+            await store.publish(ArtifactPublication("big", archive, manifest))
         fetched = tmp_path / "fetched"
-        assert await store.fetch("big", fetched, max_bytes=_MAX_BYTES) == manifest
+        assert await store.fetch(ArtifactFetch("big", fetched, max_bytes=_MAX_BYTES)) == manifest
         assert fetched.read_bytes() == payload
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("big", tmp_path / "bounded", max_bytes=_PART)
+            await store.fetch(ArtifactFetch("big", tmp_path / "bounded", max_bytes=_PART))
         assert await store.delete("big")
         assert not await store.exists("big")
         with pytest.raises(SandboxArtifactError, match="does not exist"):
-            await store.fetch("big", tmp_path / "missing", max_bytes=_MAX_BYTES)
+            await store.fetch(ArtifactFetch("big", tmp_path / "missing", max_bytes=_MAX_BYTES))
 
     asyncio.run(check())
 
@@ -161,7 +167,7 @@ def test_concurrent_multipart_publications_never_overwrite(
         ]
         results = await asyncio.gather(
             *(
-                store.publish("race", archive, manifest)
+                store.publish(ArtifactPublication("race", archive, manifest))
                 for archive, manifest in zip(archives, manifests, strict=True)
             ),
             return_exceptions=True,
@@ -172,7 +178,10 @@ def test_concurrent_multipart_publications_never_overwrite(
         assert isinstance(failure, SandboxArtifactError)
         assert "already exists" in str(failure)
         destination = tmp_path / "winner"
-        assert await store.fetch("race", destination, max_bytes=_MAX_BYTES) == manifests[winners[0]]
+        assert (
+            await store.fetch(ArtifactFetch("race", destination, max_bytes=_MAX_BYTES))
+            == manifests[winners[0]]
+        )
         assert destination.read_bytes() == payloads[winners[0]]
         pending = await _client_call(
             s3_config, "list_multipart_uploads", Bucket=s3_config[1], Prefix=s3_prefix + "/"
@@ -194,7 +203,7 @@ def test_stale_manifest_etag_cannot_delete_a_republished_artifact(
         manifest = await seal(
             ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, "race"
         )
-        await store.publish("race", archive, manifest)
+        await store.publish(ArtifactPublication("race", archive, manifest))
         record_name = f"{s3_prefix}/race.manifest.json"
         async with store._client() as client:
             response = await client.get_object(Bucket=s3_config[1], Key=record_name)
@@ -202,13 +211,15 @@ def test_stale_manifest_etag_cannot_delete_a_republished_artifact(
                 await body.read()
             old_etag = response["ETag"]
         assert await store.delete("race")
-        await store.publish("race", archive, manifest)
+        await store.publish(ArtifactPublication("race", archive, manifest))
         async with store._client() as client:
             with pytest.raises(ClientError) as caught:
                 await client.delete_object(Bucket=s3_config[1], Key=record_name, IfMatch=old_etag)
         assert caught.value.response["Error"]["Code"] in {"PreconditionFailed", "412"}
         destination = tmp_path / "fetched"
-        assert await store.fetch("race", destination, max_bytes=_MAX_BYTES) == manifest
+        assert (
+            await store.fetch(ArtifactFetch("race", destination, max_bytes=_MAX_BYTES)) == manifest
+        )
         assert destination.read_bytes() == payload
         assert await store.delete("race")
 
@@ -237,7 +248,10 @@ def test_existing_manifest_and_archive_remain_readable_and_deletable(
             Body=manifest.to_json(),
         )
         destination = tmp_path / "fetched"
-        assert await store.fetch("existing", destination, max_bytes=_MAX_BYTES) == manifest
+        assert (
+            await store.fetch(ArtifactFetch("existing", destination, max_bytes=_MAX_BYTES))
+            == manifest
+        )
         assert destination.read_bytes() == payload
         assert await store.delete("existing")
         assert await _objects(s3_config, s3_prefix + "/") == []
@@ -257,7 +271,7 @@ def test_listing_returns_only_published_keys_under_the_prefix(
             manifest = await seal(
                 ArtifactKind.WORKSPACE_SNAPSHOT, "test", WORKSPACE_FORMAT, archive, key
             )
-            await store.publish(key, archive, manifest)
+            await store.publish(ArtifactPublication(key, archive, manifest))
         # An archive object without a manifest is incomplete and never listed.
         await _client_call(
             s3_config, "put_object", Bucket=s3_config[1], Key=f"{s3_prefix}/jobs/c", Body=b"x"
@@ -291,8 +305,8 @@ def test_wrong_credentials_fail_closed_without_leaking_the_secret(
         failures: list[SandboxArtifactError] = []
         for operation in (
             store.exists("key"),
-            store.publish("key", archive, manifest),
-            store.fetch("key", tmp_path / "fetched", max_bytes=_MAX_BYTES),
+            store.publish(ArtifactPublication("key", archive, manifest)),
+            store.fetch(ArtifactFetch("key", tmp_path / "fetched", max_bytes=_MAX_BYTES)),
         ):
             with pytest.raises(SandboxArtifactError) as caught:
                 await operation
@@ -365,9 +379,11 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
 ) -> None:
     signing = pytest.importorskip("isolattice.signing")
     ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
-    signer = signing.Ed25519ArtifactSigner("rustfs-test-key", ed25519.Ed25519PrivateKey.generate())
-    verifier = signing.Ed25519ArtifactVerifier.from_public_bytes(
-        signer.key_id, signer.public_key_bytes
+    signer = signing.Ed25519ArtifactSigner(
+        Ed25519SignerConfiguration("rustfs-test-key", ed25519.Ed25519PrivateKey.generate())
+    )
+    verifier = signing.Ed25519ArtifactVerifier(
+        Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
     connection, image = podman_config
     policy = SandboxPolicy(
@@ -396,7 +412,10 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
                 assert manifest.signature.key_id == signer.key_id
 
             fetched = tmp_path / "fetched"
-            assert await store.fetch("signed.tar", fetched, max_bytes=_MAX_BYTES) == manifest
+            assert (
+                await store.fetch(ArtifactFetch("signed.tar", fetched, max_bytes=_MAX_BYTES))
+                == manifest
+            )
             assert fetched.stat().st_size == manifest.size
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")

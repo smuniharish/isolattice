@@ -24,6 +24,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
@@ -71,7 +72,7 @@ def _root_tar() -> bytes:
 def _store(tmp_path: Path) -> LocalArtifactStore:
     root = tmp_path / "store"
     root.mkdir(exist_ok=True)
-    return LocalArtifactStore(root)
+    return LocalArtifactStore(LocalArtifactStoreConfiguration(root))
 
 
 def _sandbox(session: FakeSession, store: LocalArtifactStore | None, tmp_path: Path) -> Sandbox:

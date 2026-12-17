@@ -22,6 +22,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
+    ArtifactFetch,
     ArtifactKind,
     ArtifactManifest,
     ArtifactSigner,
@@ -33,6 +34,7 @@ from isolattice import (
     EventSink,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     ResourceBudget,
     Sandbox,
     SandboxArtifactError,
@@ -42,6 +44,7 @@ from isolattice import (
     SandboxEvent,
     SandboxPolicy,
     SandboxStateError,
+    SignatureVerification,
     TerminationPolicy,
     TerminationVerificationError,
     _artifacts,
@@ -171,7 +174,9 @@ class HmacArtifactVerifier(ArtifactVerifier):
         return "test-key"
 
     @override
-    async def verify(self, payload: bytes, signature: bytes) -> bool:
+    async def verify(self, verification: SignatureVerification, /) -> bool:
+        payload = verification.payload
+        signature = verification.signature
         expected = hmac.digest(b"test-only-key", payload, hashlib.sha256)
         return hmac.compare_digest(expected, signature)
 
@@ -192,7 +197,7 @@ def owner(
 def store(tmp_path: Path) -> LocalArtifactStore:
     root = tmp_path / "store"
     root.mkdir(exist_ok=True)
-    return LocalArtifactStore(root)
+    return LocalArtifactStore(LocalArtifactStoreConfiguration(root))
 
 
 def test_policy_validates_new_budgets_and_required_settings() -> None:
@@ -959,15 +964,18 @@ def test_instance_close_waits_for_inflight_checkpoint(tmp_path: Path) -> None:
 def test_instance_close_waits_for_inflight_restore(tmp_path: Path, cancel: bool) -> None:
     class GatedStore(LocalArtifactStore):
         def __init__(self, root: Path) -> None:
-            super().__init__(root)
+            super().__init__(LocalArtifactStoreConfiguration(root))
             self.fetch_started = asyncio.Event()
             self.finish_fetch = asyncio.Event()
 
         @override
-        async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+        async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
+            key = retrieval.key
+            destination = retrieval.destination
+            max_bytes = retrieval.max_bytes
             self.fetch_started.set()
             await self.finish_fetch.wait()
-            return await super().fetch(key, destination, max_bytes=max_bytes)
+            return await super().fetch(ArtifactFetch(key, destination, max_bytes=max_bytes))
 
     async def check() -> None:
         root = tmp_path / "store"

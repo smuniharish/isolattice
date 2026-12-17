@@ -18,8 +18,10 @@ from hypothesis import strategies as st
 
 from isolattice import (
     DISABLEABLE_CAPABILITIES,
+    ArtifactFetch,
     ArtifactKind,
     ArtifactManifest,
+    ArtifactPublication,
     ArtifactSignature,
     BackendPreparationError,
     BackendReport,
@@ -32,6 +34,7 @@ from isolattice import (
     CheckpointRestoreRequest,
     EventKind,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     QuotaResourceController,
     ResourceBudget,
     ResourceClaim,
@@ -1066,7 +1069,7 @@ def test_podman_environment_conflicts() -> None:
 def test_local_store_lists_only_published_artifacts(tmp_path: Path) -> None:
     root = tmp_path / "store"
     root.mkdir()
-    artifacts = LocalArtifactStore(root)
+    artifacts = LocalArtifactStore(LocalArtifactStoreConfiguration(root))
     sink = RecordingSink()
 
     async def check() -> None:
@@ -1104,10 +1107,10 @@ def test_artifact_store_listing_defaults_to_unsupported() -> None:
     from isolattice import ArtifactStore
 
     class Minimal(ArtifactStore):
-        async def publish(self, key: str, archive: Path, manifest: ArtifactManifest) -> None:
+        async def publish(self, publication: ArtifactPublication, /) -> None:
             raise NotImplementedError
 
-        async def fetch(self, key: str, destination: Path, *, max_bytes: int) -> ArtifactManifest:
+        async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
             raise NotImplementedError
 
         async def exists(self, key: str) -> bool:

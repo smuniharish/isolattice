@@ -9,6 +9,7 @@ from isolattice import (
     DockerBackend,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     Sandbox,
     SandboxCreateRequest,
     SandboxPolicy,
@@ -33,7 +34,7 @@ async def main(
         required_capabilities=(Capability.WORKSPACE, Capability.SNAPSHOTS),
     )
     with tempfile.TemporaryDirectory() as directory:
-        store = LocalArtifactStore(directory)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(

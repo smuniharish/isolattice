@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Self, override
+from dataclasses import dataclass, field
+from typing import override
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -11,9 +12,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .storage import ArtifactSigner, ArtifactVerifier
+from .storage import ArtifactSigner, ArtifactVerifier, SignatureVerification
 
-__all__ = ["Ed25519ArtifactSigner", "Ed25519ArtifactVerifier"]
+__all__ = [
+    "Ed25519ArtifactSigner",
+    "Ed25519ArtifactVerifier",
+    "Ed25519SignerConfiguration",
+    "Ed25519VerifierConfiguration",
+]
 
 _ALGORITHM = "Ed25519"
 
@@ -25,6 +31,57 @@ def _validate_key_id(key_id: str) -> None:
         raise ValueError("key_id must contain 1 to 256 printable characters")
 
 
+@dataclass(frozen=True, slots=True)
+class Ed25519SignerConfiguration:
+    """A caller-managed Ed25519 private key and its stable identifier.
+
+    Attributes:
+        key_id: Stable caller-assigned identifier used by trusted verifiers.
+        private_key: Ed25519 private key managed by the caller; hidden from ``repr``.
+
+    Raises:
+        TypeError: If ``private_key`` is not an Ed25519 private key.
+        ValueError: If ``key_id`` is invalid.
+    """
+
+    key_id: str
+    private_key: Ed25519PrivateKey = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_key_id(self.key_id)
+        if not isinstance(self.private_key, Ed25519PrivateKey):
+            raise TypeError("private_key must be an Ed25519PrivateKey")
+
+
+@dataclass(frozen=True, slots=True)
+class Ed25519VerifierConfiguration:
+    """A public key the caller explicitly trusts, with its stable identifier.
+
+    Attributes:
+        key_id: Stable caller-assigned identifier matching the manifest signature.
+        public_key: Trusted Ed25519 public key, or exactly 32 bytes of raw
+            Ed25519 public-key material, which is parsed on construction.
+
+    Raises:
+        TypeError: If ``public_key`` is neither an Ed25519 public key nor bytes.
+        ValueError: If the key ID or raw public-key encoding is invalid.
+    """
+
+    key_id: str
+    public_key: Ed25519PublicKey | bytes
+
+    def __post_init__(self) -> None:
+        _validate_key_id(self.key_id)
+        if isinstance(self.public_key, bytes):
+            try:
+                parsed = Ed25519PublicKey.from_public_bytes(self.public_key)
+            except ValueError as error:
+                raise ValueError("public_key must contain 32 raw Ed25519 bytes") from error
+            object.__setattr__(self, "public_key", parsed)
+        elif not isinstance(self.public_key, Ed25519PublicKey):
+            raise TypeError("public_key must be an Ed25519PublicKey or raw bytes")
+
+
 class Ed25519ArtifactSigner(ArtifactSigner):
     """Sign manifests with a caller-provided Ed25519 private key.
 
@@ -32,22 +89,16 @@ class Ed25519ArtifactSigner(ArtifactSigner):
     private key in caller-controlled protected storage.
     """
 
-    def __init__(self, key_id: str, private_key: Ed25519PrivateKey) -> None:
+    def __init__(self, configuration: Ed25519SignerConfiguration, /) -> None:
         """Create a signer from an existing private key.
 
-        Args:
-            key_id: Stable caller-assigned identifier used by trusted verifiers.
-            private_key: Ed25519 private key managed by the caller.
-
         Raises:
-            TypeError: If ``private_key`` is not an Ed25519 private key.
-            ValueError: If ``key_id`` is invalid.
+            TypeError: If ``configuration`` is not an ``Ed25519SignerConfiguration``.
         """
-        _validate_key_id(key_id)
-        if not isinstance(private_key, Ed25519PrivateKey):
-            raise TypeError("private_key must be an Ed25519PrivateKey")
-        self._key_id = key_id
-        self._private_key = private_key
+        if not isinstance(configuration, Ed25519SignerConfiguration):
+            raise TypeError("configuration must be an Ed25519SignerConfiguration")
+        self._key_id = configuration.key_id
+        self._private_key = configuration.private_key
 
     @property
     @override
@@ -77,43 +128,19 @@ class Ed25519ArtifactSigner(ArtifactSigner):
 class Ed25519ArtifactVerifier(ArtifactVerifier):
     """Verify manifests with a caller-provided trusted Ed25519 public key."""
 
-    def __init__(self, key_id: str, public_key: Ed25519PublicKey) -> None:
+    def __init__(self, configuration: Ed25519VerifierConfiguration, /) -> None:
         """Create a verifier from a public key explicitly trusted by the caller.
 
-        Args:
-            key_id: Stable caller-assigned identifier matching the manifest signature.
-            public_key: Trusted Ed25519 public key.
-
         Raises:
-            TypeError: If ``public_key`` is not an Ed25519 public key.
-            ValueError: If ``key_id`` is invalid.
+            TypeError: If ``configuration`` is not an ``Ed25519VerifierConfiguration``.
         """
-        _validate_key_id(key_id)
+        if not isinstance(configuration, Ed25519VerifierConfiguration):
+            raise TypeError("configuration must be an Ed25519VerifierConfiguration")
+        public_key = configuration.public_key
         if not isinstance(public_key, Ed25519PublicKey):
             raise TypeError("public_key must be an Ed25519PublicKey")
-        self._key_id = key_id
+        self._key_id = configuration.key_id
         self._public_key = public_key
-
-    @classmethod
-    def from_public_bytes(cls, key_id: str, public_key: bytes) -> Self:
-        """Create a verifier from a raw Ed25519 public key.
-
-        Args:
-            key_id: Stable caller-assigned identifier matching the manifest signature.
-            public_key: Exactly 32 bytes of raw Ed25519 public-key material.
-
-        Raises:
-            TypeError: If ``public_key`` is not bytes.
-            ValueError: If the key ID or public-key encoding is invalid.
-        """
-        _validate_key_id(key_id)
-        if not isinstance(public_key, bytes):
-            raise TypeError("public_key must be bytes")
-        try:
-            parsed = Ed25519PublicKey.from_public_bytes(public_key)
-        except ValueError as error:
-            raise ValueError("public_key must contain 32 raw Ed25519 bytes") from error
-        return cls(key_id, parsed)
 
     @property
     @override
@@ -126,11 +153,11 @@ class Ed25519ArtifactVerifier(ArtifactVerifier):
         return self._key_id
 
     @override
-    async def verify(self, payload: bytes, signature: bytes) -> bool:
-        if not isinstance(payload, bytes) or not isinstance(signature, bytes):
-            raise TypeError("payload and signature must be bytes")
+    async def verify(self, request: SignatureVerification, /) -> bool:
+        if not isinstance(request, SignatureVerification):
+            raise TypeError("request must be a SignatureVerification")
         try:
-            self._public_key.verify(signature, payload)
+            self._public_key.verify(request.signature, request.payload)
         except InvalidSignature:
             return False
         return True

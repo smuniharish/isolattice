@@ -28,6 +28,7 @@ from isolattice import (
     CheckpointRestoreRequest,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
@@ -266,7 +267,7 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
     async def check() -> None:
         source_backend = RecordingPodman(connection, image, allow_rootful=True)
         target_backend = RecordingPodman(connection, image, allow_rootful=True)
-        store = LocalArtifactStore(tmp_path)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         policy = SandboxPolicy(
             required_capabilities=(Capability.CHECKPOINTS,),
             execution_timeout=120,

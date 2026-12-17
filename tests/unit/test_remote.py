@@ -46,6 +46,7 @@ from isolattice import (
     EgressRule,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     NetworkAccess,
     QuotaResourceController,
     ResourceBudget,
@@ -4370,7 +4371,7 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
                     CapabilityState.UNSUPPORTED
                 )
                 del backend
-            store = LocalArtifactStore(artifacts)
+            store = LocalArtifactStore(LocalArtifactStoreConfiguration(artifacts))
             async with (
                 Sandbox(
                     backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
@@ -4419,7 +4420,7 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
 
 
 def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path) -> None:
-    store = LocalArtifactStore(tmp_path / "store")
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path / "store"))
     (tmp_path / "store").mkdir()
 
     async def check() -> None:

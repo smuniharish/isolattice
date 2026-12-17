@@ -15,6 +15,7 @@ from isolattice import (
     CheckpointRestoreRequest,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
@@ -40,7 +41,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         required_capabilities=(Capability.WORKSPACE, Capability.CHECKPOINTS),
     )
     with tempfile.TemporaryDirectory() as directory:
-        store = LocalArtifactStore(directory)
+        store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with (
             Sandbox(backend=backend, artifact_store=store) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,

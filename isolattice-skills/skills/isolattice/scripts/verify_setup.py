@@ -23,6 +23,8 @@ import tempfile
 from importlib import metadata
 from pathlib import Path
 
+from isolattice import LocalArtifactStoreConfiguration, S3ArtifactStoreConfiguration
+
 S3 = {"aiobotocore": ((3, 10, 0), (4,))}
 CLIENTS = ("podman", "docker", "kubectl")
 
@@ -119,7 +121,7 @@ async def check_store(workdir: Path) -> None:
     root.mkdir()
     scratch = workdir / "scratch"
     scratch.mkdir()
-    await check_artifact_store(LocalArtifactStore(root), scratch)
+    await check_artifact_store(LocalArtifactStore(LocalArtifactStoreConfiguration(root)), scratch)
     report(True, "LocalArtifactStore passes check_artifact_store")
 
 
@@ -127,7 +129,9 @@ async def check_s3() -> None:
     from isolattice import S3ArtifactStore, S3Credentials
 
     credentials = S3Credentials(access_key_id="verify", secret_access_key="never-printed")  # noqa: S106 - offline placeholder
-    store = S3ArtifactStore(bucket="verify-setup", credentials=credentials)
+    store = S3ArtifactStore(
+        S3ArtifactStoreConfiguration(bucket="verify-setup", credentials=credentials)
+    )
     report(
         "never-printed" not in repr(credentials) and "never-printed" not in repr(store),
         "S3ArtifactStore constructs offline and keeps secrets out of repr",

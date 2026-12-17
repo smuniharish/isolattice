@@ -47,6 +47,7 @@ from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
     SandboxCreateRequest,
@@ -68,7 +69,7 @@ async def checkpoint_and_resume() -> bytes:
         image="localhost/tools:latest",
         allow_rootful=True,
     )
-    store = LocalArtifactStore("/srv/isolattice/artifacts")
+    store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
     async with Sandbox(backend=backend, artifact_store=store) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
             handle = await source.start(COUNTER)

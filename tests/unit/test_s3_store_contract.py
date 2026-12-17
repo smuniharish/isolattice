@@ -19,7 +19,14 @@ from botocore.exceptions import ClientError
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from isolattice import ArtifactKind, ArtifactManifest, SandboxArtifactError
+from isolattice import (
+    ArtifactFetch,
+    ArtifactKind,
+    ArtifactManifest,
+    ArtifactPublication,
+    S3ArtifactStoreConfiguration,
+    SandboxArtifactError,
+)
 from isolattice.s3 import S3ArtifactStore, S3Credentials
 from isolattice.testing import check_artifact_store
 
@@ -192,39 +199,43 @@ def test_credentials_validate_and_hide_secrets() -> None:
 
 def test_constructor_validates_arguments() -> None:
     with pytest.raises(ValueError, match="bucket"):
-        S3ArtifactStore(bucket="")
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket=""))
     with pytest.raises(ValueError, match="bucket"):
-        S3ArtifactStore(bucket="a/b")
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="a/b"))
     with pytest.raises(TypeError, match="prefix"):
-        S3ArtifactStore(bucket="b", prefix=1)  # pyrefly: ignore[bad-argument-type]
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", prefix=1))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="key"):
-        S3ArtifactStore(bucket="b", prefix="../x")
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", prefix="../x"))
     with pytest.raises(TypeError, match="credentials"):
-        S3ArtifactStore(bucket="b", credentials=("a", "b"))  # pyrefly: ignore[bad-argument-type]
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", credentials=("a", "b")))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="part_size"):
-        S3ArtifactStore(bucket="b", part_size=_MIB)
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=_MIB))
     with pytest.raises(ValueError, match="part_size"):
-        S3ArtifactStore(bucket="b", part_size=True)
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=True))
     for timeout in (0, -1, float("inf"), True):
         with pytest.raises((TypeError, ValueError), match="cleanup_timeout"):
-            S3ArtifactStore(bucket="b", cleanup_timeout=timeout)
+            S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", cleanup_timeout=timeout))
     for option in ("endpoint_url", "region_name", "aws_access_key_id", "service_name"):
         with pytest.raises(ValueError, match="client_options"):
-            S3ArtifactStore(bucket="b", client_options={option: "x"})
-    store = S3ArtifactStore(bucket="b", prefix="team/a/")
+            S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", client_options={option: "x"}))
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", prefix="team/a/"))
     assert (store.bucket, store.prefix) == ("b", "team/a/")
-    assert S3ArtifactStore(bucket="b", prefix="team").prefix == "team/"
-    assert S3ArtifactStore(bucket="b").prefix == ""
+    assert (
+        S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", prefix="team")).prefix == "team/"
+    )
+    assert S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b")).prefix == ""
 
 
 def test_store_passes_the_conformance_check(server: FakeS3, tmp_path: Path) -> None:
     store = S3ArtifactStore(
-        bucket="artifacts",
-        prefix="ci",
-        endpoint_url="http://127.0.0.1:9000",
-        region_name="us-east-1",
-        credentials=S3Credentials("AKID", "secret", "token"),
-        client_options={"verify": False},
+        S3ArtifactStoreConfiguration(
+            bucket="artifacts",
+            prefix="ci",
+            endpoint_url="http://127.0.0.1:9000",
+            region_name="us-east-1",
+            credentials=S3Credentials("AKID", "secret", "token"),
+            client_options={"verify": False},
+        )
     )
     asyncio.run(check_artifact_store(store, tmp_path))
     assert server.objects == {}
@@ -247,7 +258,7 @@ def test_store_passes_the_conformance_check(server: FakeS3, tmp_path: Path) -> N
 def test_delete_missing_key_does_not_remove_an_in_progress_publication(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
 
@@ -264,7 +275,9 @@ def test_delete_missing_key_does_not_remove_an_in_progress_publication(
             return result
 
         server.put_object = pause_publication
-        publishing = asyncio.create_task(store.publish("race", archive, _manifest("race", payload)))
+        publishing = asyncio.create_task(
+            store.publish(ArtifactPublication("race", archive, _manifest("race", payload)))
+        )
         try:
             await asyncio.wait_for(published_archive.wait(), timeout=2)
             assert not await store.delete("race")
@@ -272,23 +285,23 @@ def test_delete_missing_key_does_not_remove_an_in_progress_publication(
             resume.set()
             await publishing
         destination = tmp_path / "fetched"
-        assert await store.fetch("race", destination, max_bytes=len(payload)) == _manifest(
-            "race", payload
-        )
+        assert await store.fetch(
+            ArtifactFetch("race", destination, max_bytes=len(payload))
+        ) == _manifest("race", payload)
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
 
 
 def test_stale_delete_cannot_remove_a_republished_artifact(server: FakeS3, tmp_path: Path) -> None:
-    first = S3ArtifactStore(bucket="b")
-    second = S3ArtifactStore(bucket="b")
+    first = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
+    second = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"same bytes"
     archive = _archive(tmp_path, payload)
 
     async def check() -> None:
         manifest = _manifest("race", payload)
-        await first.publish("race", archive, manifest)
+        await first.publish(ArtifactPublication("race", archive, manifest))
         deletion_started = asyncio.Event()
         resume_deletion = asyncio.Event()
         original_delete = server.delete_object
@@ -307,13 +320,16 @@ def test_stale_delete_cannot_remove_a_republished_artifact(server: FakeS3, tmp_p
         try:
             await asyncio.wait_for(deletion_started.wait(), timeout=2)
             assert await second.delete("race")
-            await second.publish("race", archive, manifest)
+            await second.publish(ArtifactPublication("race", archive, manifest))
         finally:
             resume_deletion.set()
         with pytest.raises(SandboxArtifactError, match="changed during deletion"):
             await stale
         destination = tmp_path / "fetched"
-        assert await second.fetch("race", destination, max_bytes=len(payload)) == manifest
+        assert (
+            await second.fetch(ArtifactFetch("race", destination, max_bytes=len(payload)))
+            == manifest
+        )
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
@@ -323,7 +339,7 @@ def test_stale_delete_cannot_remove_a_republished_artifact(server: FakeS3, tmp_p
 def test_ambiguous_manifest_response_never_deletes_the_published_archive(
     server: FakeS3, tmp_path: Path, cancelled: bool
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
     failure: BaseException = asyncio.CancelledError() if cancelled else OSError("response lost")
@@ -339,7 +355,7 @@ def test_ambiguous_manifest_response_never_deletes_the_published_archive(
 
         server.put_object = store_then_disconnect
         with pytest.raises(BaseExceptionGroup) as caught:
-            await store.publish("k", archive, _manifest("k", payload))
+            await store.publish(ArtifactPublication("k", archive, _manifest("k", payload)))
         primary, uncertainty = caught.value.exceptions
         if cancelled:
             assert primary is failure
@@ -349,9 +365,9 @@ def test_ambiguous_manifest_response_never_deletes_the_published_archive(
         assert isinstance(uncertainty, SandboxArtifactError)
         assert "outcome is unknown" in str(uncertainty)
         destination = tmp_path / "fetched"
-        assert await store.fetch("k", destination, max_bytes=len(payload)) == _manifest(
-            "k", payload
-        )
+        assert await store.fetch(
+            ArtifactFetch("k", destination, max_bytes=len(payload))
+        ) == _manifest("k", payload)
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
@@ -360,7 +376,7 @@ def test_ambiguous_manifest_response_never_deletes_the_published_archive(
 def test_manifest_conflict_after_acceptance_keeps_the_published_archive(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
 
@@ -375,9 +391,11 @@ def test_manifest_conflict_after_acceptance_keeps_the_published_archive(
 
         server.put_object = accept_then_report_conflict
         manifest = _manifest("k", payload)
-        await store.publish("k", archive, manifest)
+        await store.publish(ArtifactPublication("k", archive, manifest))
         destination = tmp_path / "fetched"
-        assert await store.fetch("k", destination, max_bytes=len(payload)) == manifest
+        assert (
+            await store.fetch(ArtifactFetch("k", destination, max_bytes=len(payload))) == manifest
+        )
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
@@ -386,14 +404,14 @@ def test_manifest_conflict_after_acceptance_keeps_the_published_archive(
 def test_manifest_conflict_with_unreadable_record_retains_the_candidate(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
     server.objects["k.manifest.json"] = _manifest("k", b"existing").to_json()
     server.fail["get_object"] = _error("AccessDenied")
 
     with pytest.raises(ExceptionGroup, match="outcome is unknown") as caught:
-        asyncio.run(store.publish("k", archive, _manifest("k", payload)))
+        asyncio.run(store.publish(ArtifactPublication("k", archive, _manifest("k", payload))))
     assert isinstance(caught.value.exceptions[0], SandboxArtifactError)
     assert "already exists" in str(caught.value.exceptions[0])
     assert isinstance(caught.value.exceptions[1], SandboxArtifactError)
@@ -404,14 +422,14 @@ def test_manifest_conflict_with_unreadable_record_retains_the_candidate(
 def test_late_rollback_cannot_remove_a_republished_generation(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    first = S3ArtifactStore(bucket="b")
-    losing = S3ArtifactStore(bucket="b", cleanup_timeout=0.05)
+    first = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
+    losing = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", cleanup_timeout=0.05))
     payload = b"same bytes"
     archive = _archive(tmp_path, payload)
 
     async def check() -> None:
         manifest = _manifest("race", payload)
-        await first.publish("race", archive, manifest)
+        await first.publish(ArtifactPublication("race", archive, manifest))
         initial_archive = _published_archive(server, "race")
         cleanup_started = asyncio.Event()
         release_cleanup = asyncio.Event()
@@ -430,20 +448,23 @@ def test_late_rollback_cannot_remove_a_republished_generation(
             return await original_delete(**arguments)
 
         server.delete_object = delay_loser_cleanup
-        loser = asyncio.create_task(losing.publish("race", archive, manifest))
+        loser = asyncio.create_task(losing.publish(ArtifactPublication("race", archive, manifest)))
         try:
             await asyncio.wait_for(cleanup_started.wait(), timeout=2)
             with pytest.raises(ExceptionGroup) as caught:
                 await asyncio.wait_for(loser, timeout=2)
             assert "timed out" in str(caught.value.exceptions[1])
             assert await first.delete("race")
-            await first.publish("race", archive, manifest)
+            await first.publish(ArtifactPublication("race", archive, manifest))
             assert _published_archive(server, "race") != initial_archive
         finally:
             release_cleanup.set()
         await asyncio.wait_for(cleanup_finished.wait(), timeout=2)
         destination = tmp_path / "new-generation"
-        assert await first.fetch("race", destination, max_bytes=len(payload)) == manifest
+        assert (
+            await first.fetch(ArtifactFetch("race", destination, max_bytes=len(payload)))
+            == manifest
+        )
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
@@ -452,11 +473,13 @@ def test_late_rollback_cannot_remove_a_republished_generation(
 def test_delete_rejects_missing_etag_without_touching_objects(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
 
     async def check() -> None:
-        await store.publish("k", _archive(tmp_path, payload), _manifest("k", payload))
+        await store.publish(
+            ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+        )
         original_get = server.get_object
         before = dict(server.objects)
 
@@ -476,13 +499,13 @@ def test_delete_rejects_missing_etag_without_touching_objects(
 def test_ambiguous_delete_retains_archive_and_does_not_affect_republication(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
 
     async def check() -> None:
         manifest = _manifest("k", payload)
-        await store.publish("k", archive, manifest)
+        await store.publish(ArtifactPublication("k", archive, manifest))
         old_archive = _published_archive(server, "k")
         original_delete = server.delete_object
 
@@ -499,10 +522,12 @@ def test_ambiguous_delete_retains_archive_and_does_not_affect_republication(
         assert old_archive in server.objects
         assert "k.manifest.json" not in server.objects
         server.delete_object = original_delete
-        await store.publish("k", archive, manifest)
+        await store.publish(ArtifactPublication("k", archive, manifest))
         assert _published_archive(server, "k") != old_archive
         destination = tmp_path / "fetched"
-        assert await store.fetch("k", destination, max_bytes=len(payload)) == manifest
+        assert (
+            await store.fetch(ArtifactFetch("k", destination, max_bytes=len(payload))) == manifest
+        )
         assert destination.read_bytes() == payload
 
     asyncio.run(check())
@@ -511,11 +536,13 @@ def test_ambiguous_delete_retains_archive_and_does_not_affect_republication(
 def test_archive_cleanup_failure_identifies_the_unconfirmed_generation(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
 
     async def check() -> None:
-        await store.publish("k", _archive(tmp_path, payload), _manifest("k", payload))
+        await store.publish(
+            ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+        )
         archive_name = _published_archive(server, "k")
         original_delete = server.delete_object
         failure = _error("AccessDenied")
@@ -539,17 +566,19 @@ def test_archive_cleanup_failure_identifies_the_unconfirmed_generation(
 def test_invalid_storage_generation_is_rejected_without_deletion(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
 
     async def check() -> None:
-        await store.publish("k", _archive(tmp_path, payload), _manifest("k", payload))
+        await store.publish(
+            ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+        )
         record = json.loads(server.objects["k.manifest.json"])
         record["_isolattice_generation"] = "../other-key"
         server.objects["k.manifest.json"] = json.dumps(record).encode()
         before = dict(server.objects)
         with pytest.raises(SandboxArtifactError, match="manifest is malformed"):
-            await store.fetch("k", tmp_path / "out", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("k", tmp_path / "out", max_bytes=len(payload)))
         with pytest.raises(SandboxArtifactError, match="manifest is malformed"):
             await store.delete("k")
         assert server.objects == before
@@ -558,9 +587,17 @@ def test_invalid_storage_generation_is_rejected_without_deletion(
 
 
 def test_static_credentials_without_a_session_token(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="artifacts", credentials=S3Credentials("AKID", "secret"))
+    store = S3ArtifactStore(
+        S3ArtifactStoreConfiguration(
+            bucket="artifacts", credentials=S3Credentials("AKID", "secret")
+        )
+    )
     payload = b"data"
-    asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+    asyncio.run(
+        store.publish(
+            ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+        )
+    )
     assert len(server.client_arguments) == 2
     for arguments in server.client_arguments:
         assert arguments["aws_access_key_id"] == "AKID"
@@ -575,9 +612,15 @@ def test_manifest_publication_disables_sdk_retries_without_losing_client_options
     from aiobotocore.config import AioConfig
 
     config = AioConfig(connect_timeout=5, retries={"total_max_attempts": 4})
-    store = S3ArtifactStore(bucket="b", client_options={"config": config})
+    store = S3ArtifactStore(
+        S3ArtifactStoreConfiguration(bucket="b", client_options={"config": config})
+    )
     payload = b"data"
-    asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+    asyncio.run(
+        store.publish(
+            ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+        )
+    )
     archive_config = server.client_arguments[0]["config"]
     manifest_config = server.client_arguments[1]["config"]
     assert isinstance(archive_config, AioConfig)
@@ -601,10 +644,12 @@ def test_large_archives_use_bounded_multipart_uploads(extra: int) -> None:
         original = aiobotocore.session.get_session
         aiobotocore.session.get_session = lambda: FakeSession(server)  # pyrefly: ignore[bad-assignment]
         try:
-            store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
-            await store.publish("big", _archive(root, payload), _manifest("big", payload))
+            store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
+            await store.publish(
+                ArtifactPublication("big", _archive(root, payload), _manifest("big", payload))
+            )
             destination = root / "fetched"
-            await store.fetch("big", destination, max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("big", destination, max_bytes=len(payload)))
             assert destination.read_bytes() == payload
         finally:
             aiobotocore.session.get_session = original
@@ -624,9 +669,13 @@ def test_part_size_grows_to_respect_the_part_limit(
     import isolattice.s3
 
     monkeypatch.setattr(isolattice.s3, "_MAX_PARTS", 2)
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"y" * (11 * _MIB)
-    asyncio.run(store.publish("wide", _archive(tmp_path, payload), _manifest("wide", payload)))
+    asyncio.run(
+        store.publish(
+            ArtifactPublication("wide", _archive(tmp_path, payload), _manifest("wide", payload))
+        )
+    )
     sizes = [len(arguments["Body"]) for name, arguments in server.calls if name == "upload_part"]
     assert sizes == [-(-len(payload) // 2), len(payload) - -(-len(payload) // 2)]
     assert server.objects[_published_archive(server, "wide")] == payload
@@ -636,7 +685,7 @@ def test_part_size_grows_to_respect_the_part_limit(
 def test_archive_size_change_is_rejected_without_publishing(
     server: FakeS3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grows: bool
 ) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     original = b"x" if grows else b"x" * (6 * _MIB)
     archive = _archive(tmp_path, original)
     real_stat = Path.stat
@@ -652,18 +701,22 @@ def test_archive_size_change_is_rejected_without_publishing(
 
     monkeypatch.setattr(Path, "stat", change_after_stat)
     with pytest.raises(SandboxArtifactError) as caught:
-        asyncio.run(store.publish("k", archive, _manifest("k", original)))
+        asyncio.run(store.publish(ArtifactPublication("k", archive, _manifest("k", original))))
     assert "changed while uploading" in str(caught.value.__cause__)
     assert not server.objects
     assert not server.uploads
 
 
 def test_failed_part_aborts_the_upload(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"z" * (6 * _MIB)
     server.fail["upload_part"] = _error("InternalError")
     with pytest.raises(SandboxArtifactError, match="could not upload"):
-        asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+        asyncio.run(
+            store.publish(
+                ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+            )
+        )
     assert [name for name, _ in server.calls][-1] == "abort_multipart_upload"
     assert not server.uploads
     assert "k" not in server.objects
@@ -673,7 +726,7 @@ def test_failed_part_aborts_the_upload(server: FakeS3, tmp_path: Path) -> None:
 def test_multipart_and_abort_failures_are_both_preserved(
     server: FakeS3, tmp_path: Path, cancelled: bool
 ) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"z" * (6 * _MIB)
     failure: BaseException = asyncio.CancelledError() if cancelled else _error("InternalError")
 
@@ -683,7 +736,11 @@ def test_multipart_and_abort_failures_are_both_preserved(
     server.upload_part = fail_upload
     server.fail["abort_multipart_upload"] = _error("AccessDenied")
     with pytest.raises(BaseExceptionGroup) as caught:
-        asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+        asyncio.run(
+            store.publish(
+                ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+            )
+        )
     primary, cleanup = caught.value.exceptions
     if cancelled:
         assert primary is failure
@@ -702,7 +759,7 @@ def _code_for_test(error: BaseException | None) -> str:
 def test_manifest_conflict_and_rollback_failures_are_both_preserved(
     server: FakeS3, tmp_path: Path
 ) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload"
     failure = _error("PreconditionFailed")
     original = server.put_object
@@ -718,7 +775,11 @@ def test_manifest_conflict_and_rollback_failures_are_both_preserved(
     server.put_object = fail_manifest
     server.fail["delete_object"] = _error("AccessDenied")
     with pytest.raises(BaseExceptionGroup) as caught:
-        asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+        asyncio.run(
+            store.publish(
+                ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+            )
+        )
     primary, cleanup = caught.value.exceptions
     assert isinstance(primary, SandboxArtifactError)
     assert primary.__cause__ is failure
@@ -731,7 +792,7 @@ def test_manifest_conflict_and_rollback_failures_are_both_preserved(
 def test_s3_cleanup_survives_repeated_cancellation(
     server: FakeS3, tmp_path: Path, multipart: bool
 ) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"z" * (6 * _MIB if multipart else 1)
 
     async def check() -> None:
@@ -769,7 +830,9 @@ def test_s3_cleanup_survives_repeated_cancellation(
             server.put_object = fail_manifest
             server.delete_object = delayed_delete
         task = asyncio.create_task(
-            store.publish("k", _archive(tmp_path, payload), _manifest("k", payload))
+            store.publish(
+                ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+            )
         )
         await asyncio.wait_for(cleanup_started.wait(), timeout=2)
         task.cancel()
@@ -785,7 +848,9 @@ def test_s3_cleanup_survives_repeated_cancellation(
 
 
 def test_s3_cleanup_timeout_is_bounded_and_reported(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB, cleanup_timeout=0.05)
+    store = S3ArtifactStore(
+        S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB, cleanup_timeout=0.05)
+    )
     payload = b"z" * (6 * _MIB)
     server.fail["upload_part"] = _error("InternalError")
 
@@ -804,7 +869,9 @@ def test_s3_cleanup_timeout_is_bounded_and_reported(server: FakeS3, tmp_path: Pa
         server.abort_multipart_upload = stalled_abort
         with pytest.raises(ExceptionGroup) as caught:
             async with asyncio.timeout(2):
-                await store.publish("k", _archive(tmp_path, payload), _manifest("k", payload))
+                await store.publish(
+                    ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+                )
         primary, cleanup = caught.value.exceptions
         assert isinstance(primary, SandboxArtifactError)
         assert _code_for_test(primary.__cause__) == "InternalError"
@@ -821,7 +888,7 @@ def test_s3_cleanup_timeout_is_bounded_and_reported(server: FakeS3, tmp_path: Pa
 
 
 def test_publish_maps_conflicts_and_failures(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"payload"
     archive = _archive(tmp_path, payload)
 
@@ -829,16 +896,16 @@ def test_publish_maps_conflicts_and_failures(server: FakeS3, tmp_path: Path) -> 
         server.objects["taken"] = b"other"
         server.objects["taken.manifest.json"] = _manifest("taken", b"other").to_json()
         with pytest.raises(SandboxArtifactError, match="already exists"):
-            await store.publish("taken", archive, _manifest("taken", payload))
+            await store.publish(ArtifactPublication("taken", archive, _manifest("taken", payload)))
         assert server.objects["taken"] == b"other"
 
         server.fail["put_object"] = _error("InternalError")
         with pytest.raises(SandboxArtifactError, match="could not upload artifact 'a'"):
-            await store.publish("a", archive, _manifest("a", payload))
+            await store.publish(ArtifactPublication("a", archive, _manifest("a", payload)))
 
         server.objects["b.manifest.json"] = b"{}"
         with pytest.raises(SandboxArtifactError, match="already exists"):
-            await store.publish("b", archive, _manifest("b", payload))
+            await store.publish(ArtifactPublication("b", archive, _manifest("b", payload)))
         assert not _archive_names(server, "b")
 
         original = server.put_object
@@ -853,7 +920,7 @@ def test_publish_maps_conflicts_and_failures(server: FakeS3, tmp_path: Path) -> 
 
         server.put_object = manifest_fails
         with pytest.raises(ExceptionGroup, match="outcome is unknown") as caught:
-            await store.publish("c", archive, _manifest("c", payload))
+            await store.publish(ArtifactPublication("c", archive, _manifest("c", payload)))
         assert isinstance(caught.value.exceptions[0], SandboxArtifactError)
         assert len(_archive_names(server, "c")) == 1
         assert "c.manifest.json" not in server.objects
@@ -869,7 +936,7 @@ def test_publish_maps_conflicts_and_failures(server: FakeS3, tmp_path: Path) -> 
 
         server.put_object = manifest_cancelled
         with pytest.raises(BaseExceptionGroup, match="outcome is unknown") as caught_cancel:
-            await store.publish("d", archive, _manifest("d", payload))
+            await store.publish(ArtifactPublication("d", archive, _manifest("d", payload)))
         assert isinstance(caught_cancel.value.exceptions[0], asyncio.CancelledError)
         assert len(_archive_names(server, "d")) == 1
         assert "d.manifest.json" not in server.objects
@@ -878,73 +945,80 @@ def test_publish_maps_conflicts_and_failures(server: FakeS3, tmp_path: Path) -> 
 
 
 def test_multipart_conflict_is_reported_and_aborted(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="b", part_size=5 * _MIB)
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b", part_size=5 * _MIB))
     payload = b"x" * (5 * _MIB + 1)
     server.fail["complete_multipart_upload"] = _error("PreconditionFailed")
     with pytest.raises(SandboxArtifactError, match="already exists"):
-        asyncio.run(store.publish("k", _archive(tmp_path, payload), _manifest("k", payload)))
+        asyncio.run(
+            store.publish(
+                ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
+            )
+        )
     assert not _archive_names(server, "k")
     assert [name for name, _ in server.calls][-1] == "abort_multipart_upload"
 
 
 def test_fetch_bounds_and_maps_errors(server: FakeS3, tmp_path: Path) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     payload = b"payload" * 100
     manifest = _manifest("k", payload)
     server.objects["k"] = payload
     server.objects["k.manifest.json"] = manifest.to_json()
 
     async def check() -> None:
-        assert await store.fetch("k", tmp_path / "ok", max_bytes=len(payload)) == manifest
+        assert (
+            await store.fetch(ArtifactFetch("k", tmp_path / "ok", max_bytes=len(payload)))
+            == manifest
+        )
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("k", tmp_path / "small", max_bytes=len(payload) - 1)
+            await store.fetch(ArtifactFetch("k", tmp_path / "small", max_bytes=len(payload) - 1))
         with pytest.raises(SandboxArtifactError, match="does not exist"):
-            await store.fetch("missing", tmp_path / "missing", max_bytes=10)
+            await store.fetch(ArtifactFetch("missing", tmp_path / "missing", max_bytes=10))
 
         server.fail["get_object"] = _error("AccessDenied")
         with pytest.raises(SandboxArtifactError, match="manifest is unreadable"):
-            await store.fetch("k", tmp_path / "denied", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("k", tmp_path / "denied", max_bytes=len(payload)))
 
         server.objects["bad.manifest.json"] = b"not json"
         server.objects["bad"] = payload
         with pytest.raises(SandboxArtifactError, match="malformed"):
-            await store.fetch("bad", tmp_path / "bad", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("bad", tmp_path / "bad", max_bytes=len(payload)))
 
         server.objects["lone.manifest.json"] = _manifest("lone", payload).to_json()
         with pytest.raises(SandboxArtifactError, match="archive is unreadable"):
-            await store.fetch("lone", tmp_path / "lone", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("lone", tmp_path / "lone", max_bytes=len(payload)))
 
         server.objects["huge.manifest.json"] = b"x" * (64 * 1024 + 129)
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("huge", tmp_path / "huge", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("huge", tmp_path / "huge", max_bytes=len(payload)))
 
         # A server that understates ContentLength is still bounded while streaming.
         server.declared_length = 1
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("k", tmp_path / "lying", max_bytes=len(payload) - 1)
+            await store.fetch(ArtifactFetch("k", tmp_path / "lying", max_bytes=len(payload) - 1))
         server.objects["huge2.manifest.json"] = b"x" * (64 * 1024 + 129)
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("huge2", tmp_path / "huge2", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("huge2", tmp_path / "huge2", max_bytes=len(payload)))
         server.objects["liar"] = payload
         server.objects["liar.manifest.json"] = _manifest("liar", b"x").to_json()
         with pytest.raises(SandboxArtifactError, match="size limit"):
-            await store.fetch("liar", tmp_path / "liar", max_bytes=10)
+            await store.fetch(ArtifactFetch("liar", tmp_path / "liar", max_bytes=10))
         server.declared_length = None
 
         server.fail["get_object"] = OSError("connection reset")
         with pytest.raises(SandboxArtifactError, match="manifest is unreadable"):
-            await store.fetch("k", tmp_path / "reset", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("k", tmp_path / "reset", max_bytes=len(payload)))
 
         (tmp_path / "exists").write_bytes(b"")
         with pytest.raises(SandboxArtifactError, match="archive is unreadable"):
-            await store.fetch("k", tmp_path / "exists", max_bytes=len(payload))
+            await store.fetch(ArtifactFetch("k", tmp_path / "exists", max_bytes=len(payload)))
 
     asyncio.run(check())
     assert all(body.closed for body in server.bodies)
 
 
 def test_exists_and_delete_map_errors(server: FakeS3) -> None:
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
 
     async def check() -> None:
         server.fail["head_object"] = _error("AccessDenied")
@@ -968,6 +1042,6 @@ def test_exists_and_delete_map_errors(server: FakeS3) -> None:
 
 def test_missing_extra_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setitem(sys.modules, "aiobotocore.session", None)
-    store = S3ArtifactStore(bucket="b")
+    store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     with pytest.raises(SandboxArtifactError, match=r"isolattice\[s3\]"):
         asyncio.run(store.exists("k"))

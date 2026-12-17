@@ -19,7 +19,7 @@ guarantee just to make the error go away.
 | `Job Objects cannot make the filesystem read-only` | `WindowsJobBackend` with `read_only_root=True`. | Set `read_only_root=False` to acknowledge it, or use `WindowsAppContainerBackend`. |
 | `Pods always join the cluster network` | Kubernetes restricted networking without a probe image. | Configure `network_probe_image` and an enforcing CNI in a dedicated namespace, or explicitly use `ENABLED`. |
 | `allow rules are additive` | A foreign NetworkPolicy selects the sandbox Pod. | Use a dedicated namespace and review all policies; do not bypass the startup probe. |
-| `snapshots and checkpoints require Sandbox(artifact_store=...)` | No artifact store. | Pass `LocalArtifactStore(path)` or `S3ArtifactStore(...)`. |
+| `snapshots and checkpoints require Sandbox(artifact_store=...)` | No artifact store. | Pass `LocalArtifactStore(LocalArtifactStoreConfiguration(path))` or `S3ArtifactStore(S3ArtifactStoreConfiguration(...))`. |
 | `snapshots require a policy with workspace=True` | Workspace snapshot without a workspace. | Set `workspace=True`. |
 
 Other errors:

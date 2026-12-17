@@ -143,9 +143,15 @@ verifies size and SHA-256 after every fetch, and extracts archives safely.
 | CRIU execution checkpoint | `await handle.checkpoint(CheckpointRequest(key))` with `Capability.CHECKPOINTS` required | `await instance.restore(CheckpointRestoreRequest(key, timeout=...))` | rootful Podman |
 
 ```python
-from isolattice import LocalArtifactStore, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    LocalArtifactStore,
+    LocalArtifactStoreConfiguration,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
-store = LocalArtifactStore("artifacts")  # the directory must exist
+store = LocalArtifactStore(LocalArtifactStoreConfiguration("artifacts"))  # the directory must exist
 policy = SandboxPolicy(workspace=True)
 async with Sandbox(backend=backend, artifact_store=store) as sandbox:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
