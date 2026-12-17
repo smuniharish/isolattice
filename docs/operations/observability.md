@@ -66,9 +66,14 @@ python -m pip install "isolattice[otel]"
 ```python
 from opentelemetry import metrics
 
-from isolattice.otel import OpenTelemetryMetricsEventSink
+from isolattice.otel import (
+    OpenTelemetryMetricsConfiguration,
+    OpenTelemetryMetricsEventSink,
+)
 
-event_sink = OpenTelemetryMetricsEventSink(metrics.get_meter("my-service.isolattice"))
+event_sink = OpenTelemetryMetricsEventSink(
+    OpenTelemetryMetricsConfiguration(metrics.get_meter("my-service.isolattice"))
+)
 sandbox = Sandbox(SandboxConfiguration(backend=backend, event_sink=event_sink))
 ```
 

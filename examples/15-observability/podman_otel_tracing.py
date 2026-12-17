@@ -23,7 +23,12 @@ from isolattice import (
     SandboxPolicy,
     SandboxTimeoutError,
 )
-from isolattice.otel import OpenTelemetryMetricsEventSink, OpenTelemetryTracingEventSink
+from isolattice.otel import (
+    OpenTelemetryMetricsConfiguration,
+    OpenTelemetryMetricsEventSink,
+    OpenTelemetryTracingConfiguration,
+    OpenTelemetryTracingEventSink,
+)
 
 
 def duration_counts(reader: InMemoryMetricReader) -> dict[str, int]:
@@ -55,8 +60,12 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     meter_provider = MeterProvider(metric_readers=[reader])
     sink = FanOutEventSink(
         (
-            OpenTelemetryTracingEventSink(tracer_provider.get_tracer("isolattice.example")),
-            OpenTelemetryMetricsEventSink(meter_provider.get_meter("isolattice.example")),
+            OpenTelemetryTracingEventSink(
+                OpenTelemetryTracingConfiguration(tracer_provider.get_tracer("isolattice.example"))
+            ),
+            OpenTelemetryMetricsEventSink(
+                OpenTelemetryMetricsConfiguration(meter_provider.get_meter("isolattice.example"))
+            ),
         )
     )
     backend = PodmanBackend(

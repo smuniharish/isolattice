@@ -7,7 +7,12 @@ under pytest, unittest or a deployment health check.
 from __future__ import annotations
 
 import hashlib
+import os
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ._async import raise_with_cleanup
@@ -19,11 +24,16 @@ from .resolution import BackendResolver, Candidate, ResolutionRequest
 from .storage import ArtifactFetch, ArtifactPublication, ArtifactStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
-    from pathlib import Path
+    from collections.abc import AsyncIterator, Awaitable, Mapping
 
 __all__ = [
+    "ArtifactStoreCheck",
+    "AuthenticatorCheck",
+    "BackendResolverCheck",
     "ConformanceError",
+    "PlacementStrategyCheck",
+    "PolicyValidatorCheck",
+    "RedactorCheck",
     "check_artifact_store",
     "check_authenticator",
     "check_backend_resolver",
@@ -38,7 +48,154 @@ class ConformanceError(AssertionError):
     """An extension implementation violated its documented contract."""
 
 
-def check_placement_strategy(strategy: object, *, rounds: int = 8) -> None:
+def _tuple(value: object, name: str) -> tuple[object, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise TypeError(f"{name} must be an iterable")
+    return tuple(value)
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementStrategyCheck:
+    """Input of :func:`check_placement_strategy`.
+
+    Attributes:
+        strategy: The ``isolattice.remote.PlacementStrategy`` under test.
+        rounds: How many times to order each candidate list; at least 1.
+    """
+
+    strategy: object
+    rounds: int = 8
+
+    def __post_init__(self) -> None:
+        if type(self.rounds) is not int or self.rounds < 1:
+            raise ValueError("rounds must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatorCheck:
+    """Input of :func:`check_authenticator`.
+
+    Attributes:
+        authenticator: The ``isolattice.remote.Authenticator`` under test.
+        valid: Non-empty mapping of currently valid tokens to their expected owners;
+            frozen into a read-only copy.
+        invalid: Tokens that must be rejected, such as expired or revoked ones.
+    """
+
+    authenticator: object
+    valid: Mapping[str, str] = field(repr=False)
+    invalid: Iterable[str] = field(default=(), repr=False)
+
+    def __post_init__(self) -> None:
+        if not hasattr(self.valid, "items"):
+            raise TypeError("valid must be a mapping of token to owner")
+        valid = dict(self.valid.items())
+        if not valid:
+            raise ValueError("at least one valid token is required")
+        for token, owner in valid.items():
+            if not isinstance(token, str) or not isinstance(owner, str):
+                raise TypeError("valid must map string tokens to string owners")
+            if not 1 <= len(owner) <= 128:
+                raise ValueError("expected owners must be strings of 1 to 128 characters")
+        invalid = _tuple(self.invalid, "invalid")
+        if not all(isinstance(token, str) for token in invalid):
+            raise TypeError("invalid tokens must be strings")
+        object.__setattr__(self, "valid", MappingProxyType(valid))
+        object.__setattr__(self, "invalid", invalid)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyValidatorCheck:
+    """Input of :func:`check_policy_validator`.
+
+    Attributes:
+        validator: The ``PolicyValidator`` under test.
+        admitted: Policies it must accept.
+        refused: Policies it must refuse; at least one policy is required overall.
+    """
+
+    validator: object
+    admitted: Iterable[SandboxPolicy] = ()
+    refused: Iterable[SandboxPolicy] = ()
+
+    def __post_init__(self) -> None:
+        admitted = _tuple(self.admitted, "admitted")
+        refused = _tuple(self.refused, "refused")
+        if not all(isinstance(policy, SandboxPolicy) for policy in (*admitted, *refused)):
+            raise TypeError("admitted and refused must contain SandboxPolicy values")
+        if not admitted and not refused:
+            raise ValueError("at least one admitted or refused policy is required")
+        object.__setattr__(self, "admitted", admitted)
+        object.__setattr__(self, "refused", refused)
+
+
+@dataclass(frozen=True, slots=True)
+class BackendResolverCheck:
+    """Input of :func:`check_backend_resolver`.
+
+    Attributes:
+        resolver: The ``BackendResolver`` under test.
+        policy: The policy passed to every resolution.
+        candidates: The candidates offered to the resolver.
+    """
+
+    resolver: object
+    policy: SandboxPolicy
+    candidates: Iterable[Candidate]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+        candidates = _tuple(self.candidates, "candidates")
+        if not all(isinstance(candidate, Candidate) for candidate in candidates):
+            raise TypeError("candidates must be Candidate values")
+        object.__setattr__(self, "candidates", candidates)
+
+
+@dataclass(frozen=True, slots=True)
+class RedactorCheck:
+    """Input of :func:`check_redactor`.
+
+    Attributes:
+        redactor: The implementation under test.
+        samples: Non-empty byte strings, each containing at least one match.
+    """
+
+    redactor: object
+    samples: Iterable[bytes] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        samples = _tuple(self.samples, "samples")
+        if not samples:
+            raise ValueError("at least one sample is required")
+        if not all(isinstance(sample, bytes) and sample for sample in samples):
+            raise TypeError("samples must be non-empty bytes")
+        object.__setattr__(self, "samples", samples)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactStoreCheck:
+    """Input of :func:`check_artifact_store`.
+
+    Attributes:
+        store: The implementation under test.
+        workdir: An existing, empty, writable local directory for archives.
+        key_prefix: The key prefix for the disposable artifact.
+    """
+
+    store: object
+    workdir: Path
+    key_prefix: str = "isolattice-conformance"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workdir, (str, os.PathLike)):
+            raise TypeError("workdir must be a path")
+        if not isinstance(self.key_prefix, str) or not self.key_prefix:
+            raise TypeError("key_prefix must be a non-empty string")
+        object.__setattr__(self, "workdir", Path(self.workdir))
+
+
+def check_placement_strategy(check: PlacementStrategyCheck, /) -> None:
     """Verify that a remote ``PlacementStrategy`` returns permutations of its input.
 
     The check calls ``strategy.order`` ``rounds`` times on synthetic loopback
@@ -47,15 +204,18 @@ def check_placement_strategy(strategy: object, *, rounds: int = 8) -> None:
     candidates it was given. It needs the ``isolattice[remote]`` extra.
 
     Args:
-        strategy: The ``isolattice.remote.PlacementStrategy`` under test.
-        rounds: How many times to order each candidate list.
+        check: The strategy under test and the number of rounds.
 
     Raises:
-        TypeError: If ``strategy`` is not a ``PlacementStrategy``.
+        TypeError: If ``check`` is not a :class:`PlacementStrategyCheck` or its
+            strategy is not a ``PlacementStrategy``.
         ConformanceError: If an order is not a permutation of its candidates.
     """
     from .remote import EndpointStatus, PlacementStrategy, RemoteEndpoint
 
+    if not isinstance(check, PlacementStrategyCheck):
+        raise TypeError("check must be a PlacementStrategyCheck")
+    strategy, rounds = check.strategy, check.rounds
     if not isinstance(strategy, PlacementStrategy):
         raise TypeError("strategy must be a PlacementStrategy")
     statuses = tuple(
@@ -75,9 +235,7 @@ def check_placement_strategy(strategy: object, *, rounds: int = 8) -> None:
                 raise ConformanceError("order did not return a permutation of its candidates")
 
 
-async def check_authenticator(
-    authenticator: object, valid: Mapping[str, str], invalid: Iterable[str]
-) -> None:
+async def check_authenticator(check: AuthenticatorCheck, /) -> None:
     """Verify that a remote ``Authenticator`` maps tokens to their owners.
 
     Every token in ``valid`` must authenticate, repeatedly, as exactly its owner,
@@ -86,25 +244,22 @@ async def check_authenticator(
     return ``None``. It needs the ``isolattice[remote]`` extra.
 
     Args:
-        authenticator: The ``isolattice.remote.Authenticator`` under test.
-        valid: Mapping of currently valid tokens to their expected owners.
-        invalid: Tokens that must be rejected, such as expired or revoked ones.
+        check: The authenticator under test and its valid and invalid tokens.
 
     Raises:
-        TypeError: If ``authenticator`` is not an ``Authenticator``.
-        ValueError: If ``valid`` is empty.
+        TypeError: If ``check`` is not an :class:`AuthenticatorCheck` or its
+            authenticator is not an ``Authenticator``.
         ConformanceError: If a token maps to the wrong owner or is not rejected.
     """
     from .remote import Authenticator
 
+    if not isinstance(check, AuthenticatorCheck):
+        raise TypeError("check must be an AuthenticatorCheck")
+    authenticator, valid = check.authenticator, check.valid
     if not isinstance(authenticator, Authenticator):
         raise TypeError("authenticator must be an Authenticator")
-    if not valid:
-        raise ValueError("at least one valid token is required")
-    rejected = [*invalid, uuid.uuid4().hex * 2]
+    rejected = [*check.invalid, uuid.uuid4().hex * 2]
     for token, owner in valid.items():
-        if not isinstance(owner, str) or not 1 <= len(owner) <= 128:
-            raise ValueError("expected owners must be strings of 1 to 128 characters")
         for _ in range(2):
             if await authenticator.authenticate(token) != owner:
                 raise ConformanceError("a valid token did not authenticate as its owner")
@@ -116,24 +271,26 @@ async def check_authenticator(
             raise ConformanceError("an invalid token was authenticated")
 
 
-def check_policy_validator(
-    validator: object, *, admitted: Iterable[SandboxPolicy], refused: Iterable[SandboxPolicy]
-) -> None:
+def check_policy_validator(check: PolicyValidatorCheck, /) -> None:
     """Verify that a ``PolicyValidator`` admits and refuses policies consistently.
 
     Each policy in ``admitted`` must pass twice, and each policy in ``refused`` must
     raise ``SandboxCapabilityError`` twice, so the decision is deterministic.
 
+    Args:
+        check: The validator under test and the policies it must admit or refuse.
+
     Raises:
-        TypeError: If ``validator`` is not a ``PolicyValidator``.
-        ValueError: If no policies are given.
+        TypeError: If ``check`` is not a :class:`PolicyValidatorCheck` or its
+            validator is not a ``PolicyValidator``.
         ConformanceError: If a decision differs from the expectation.
     """
+    if not isinstance(check, PolicyValidatorCheck):
+        raise TypeError("check must be a PolicyValidatorCheck")
+    validator = check.validator
     if not isinstance(validator, PolicyValidator):
         raise TypeError("validator must be a PolicyValidator")
-    accepted, rejected = tuple(admitted), tuple(refused)
-    if not accepted and not rejected:
-        raise ValueError("at least one admitted or refused policy is required")
+    accepted, rejected = check.admitted, check.refused
     for policy in accepted:
         for _ in range(2):
             try:
@@ -177,23 +334,27 @@ async def check_configuration_provider(provider: object) -> None:
     raise ConformanceError("an undefined policy name did not raise KeyError")
 
 
-async def check_backend_resolver(
-    resolver: object, policy: SandboxPolicy, candidates: Iterable[Candidate]
-) -> None:
+async def check_backend_resolver(check: BackendResolverCheck, /) -> None:
     """Verify that a ``BackendResolver`` only chooses among its candidates.
 
     The resolver must, twice, return one of the candidates' backends (by
     identity) or raise ``SandboxCapabilityError``, and must refuse an empty
     candidate list.
 
+    Args:
+        check: The resolver under test, the policy and the offered candidates.
+
     Raises:
-        TypeError: If ``resolver`` is not a ``BackendResolver``.
+        TypeError: If ``check`` is not a :class:`BackendResolverCheck` or its
+            resolver is not a ``BackendResolver``.
         ConformanceError: If the resolver chose an unknown backend or accepted no
             candidates.
     """
+    if not isinstance(check, BackendResolverCheck):
+        raise TypeError("check must be a BackendResolverCheck")
+    resolver, policy, offered = check.resolver, check.policy, tuple(check.candidates)
     if not isinstance(resolver, BackendResolver):
         raise TypeError("resolver must be a BackendResolver")
-    offered = tuple(candidates)
     for _ in range(2):
         try:
             chosen = await resolver.resolve(ResolutionRequest(policy, offered))
@@ -213,8 +374,8 @@ async def _chunks(parts: Iterable[bytes]) -> AsyncIterator[OutputChunk]:
         yield OutputChunk("stdout", part)
 
 
-async def check_redactor(redactor: Redactor, samples: Iterable[bytes]) -> None:
-    """Verify a ``Redactor`` against ``samples`` that contain values it must replace.
+async def check_redactor(check: RedactorCheck, /) -> None:
+    """Verify a ``Redactor`` against samples that contain values it must replace.
 
     For each sample the check requires every reported span to lie inside the data
     and be at most ``max_match`` bytes long, at least one span to be reported, and
@@ -222,25 +383,23 @@ async def check_redactor(redactor: Redactor, samples: Iterable[bytes]) -> None:
     when the sample is split into two chunks at every position.
 
     Args:
-        redactor: The implementation under test.
-        samples: Non-empty byte strings, each containing at least one match.
+        check: The redactor under test and its samples.
 
     Raises:
-        TypeError: If ``redactor`` is not a ``Redactor`` or a sample is not bytes.
-        ValueError: If no samples are given.
+        TypeError: If ``check`` is not a :class:`RedactorCheck` or its redactor is
+            not a ``Redactor``.
         ConformanceError: If a span, ``max_match`` or the streamed output is wrong.
     """
+    if not isinstance(check, RedactorCheck):
+        raise TypeError("check must be a RedactorCheck")
+    redactor = check.redactor
     if not isinstance(redactor, Redactor):
         raise TypeError("redactor must be a Redactor")
-    samples = tuple(samples)
-    if not samples:
-        raise ValueError("at least one sample is required")
+    samples = tuple(check.samples)
     limit = redactor.max_match
     if type(limit) is not int or limit < 1:
         raise ConformanceError("max_match must be a positive integer")
     for sample in samples:
-        if not isinstance(sample, bytes) or not sample:
-            raise TypeError("samples must be non-empty bytes")
         spans = list(redactor.spans(RedactionRequest(sample, truncated=False)))
         if not spans:
             raise ConformanceError("redactor reported no span for a sample")
@@ -265,10 +424,8 @@ async def _expect_refusal(operation: Awaitable[object], message: str) -> None:
     raise ConformanceError(message)
 
 
-async def check_artifact_store(
-    store: ArtifactStore, workdir: Path, *, key_prefix: str = "isolattice-conformance"
-) -> None:
-    """Exercise ``store`` with one disposable artifact and verify its contract.
+async def check_artifact_store(check: ArtifactStoreCheck, /) -> None:
+    """Exercise a store with one disposable artifact and verify its contract.
 
     The check publishes, re-publishes, fetches, bounds and deletes one small
     artifact under ``<key_prefix>/<random>``. It checks preservation of signature
@@ -276,13 +433,16 @@ async def check_artifact_store(
     data, not a cryptographic verification. It removes the artifact afterwards.
 
     Args:
-        store: The implementation under test.
-        workdir: An existing, empty, writable local directory for archives.
-        key_prefix: The key prefix for the disposable artifact.
+        check: The store under test, a working directory and the key prefix.
 
     Raises:
+        TypeError: If ``check`` is not an :class:`ArtifactStoreCheck` or its store
+            is not an ``ArtifactStore``.
         ConformanceError: If the store violates its contract.
     """
+    if not isinstance(check, ArtifactStoreCheck):
+        raise TypeError("check must be an ArtifactStoreCheck")
+    store, workdir, key_prefix = check.store, check.workdir, check.key_prefix
     if not isinstance(store, ArtifactStore):
         raise TypeError("store must be an ArtifactStore")
     key = f"{key_prefix}/{uuid.uuid4().hex}/archive.tar"

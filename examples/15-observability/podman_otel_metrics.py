@@ -17,7 +17,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
 )
-from isolattice.otel import OpenTelemetryMetricsEventSink
+from isolattice.otel import OpenTelemetryMetricsConfiguration, OpenTelemetryMetricsEventSink
 
 _METRIC_NAME = "isolattice.lifecycle.events"
 _EVENT_ATTRIBUTE = "isolattice.event.kind"
@@ -52,7 +52,9 @@ def event_counts(reader: InMemoryMetricReader) -> dict[str, int]:
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
-    sink = OpenTelemetryMetricsEventSink(provider.get_meter("isolattice.example"))
+    sink = OpenTelemetryMetricsEventSink(
+        OpenTelemetryMetricsConfiguration(provider.get_meter("isolattice.example"))
+    )
     backend = PodmanBackend(
         PodmanBackendConfiguration(connection=connection, image=image, allow_rootful=allow_rootful)
     )

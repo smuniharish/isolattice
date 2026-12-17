@@ -28,7 +28,7 @@ from isolattice import (
     SandboxArtifactError,
 )
 from isolattice.s3 import S3ArtifactStore, S3Credentials
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
@@ -237,7 +237,7 @@ def test_store_passes_the_conformance_check(server: FakeS3, tmp_path: Path) -> N
             client_options={"verify": False},
         )
     )
-    asyncio.run(check_artifact_store(store, tmp_path))
+    asyncio.run(check_artifact_store(ArtifactStoreCheck(store, tmp_path)))
     assert server.objects == {}
     assert server.client_arguments[0] == {
         "verify": False,

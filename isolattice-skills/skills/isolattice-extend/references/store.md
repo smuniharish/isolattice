@@ -46,11 +46,11 @@ manifest suffix.
 ```python
 from pathlib import Path
 
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 
 async def test_store(tmp_path: Path) -> None:
-    await check_artifact_store(MyStore(...), tmp_path, key_prefix="ci")
+    await check_artifact_store(ArtifactStoreCheck(MyStore(...), tmp_path, key_prefix="ci"))
 ```
 
 `check_artifact_store` publishes, re-publishes, fetches, bounds and deletes

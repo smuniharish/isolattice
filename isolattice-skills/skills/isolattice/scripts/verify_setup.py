@@ -24,6 +24,7 @@ from importlib import metadata
 from pathlib import Path
 
 from isolattice import LocalArtifactStoreConfiguration, S3ArtifactStoreConfiguration
+from isolattice.testing import ArtifactStoreCheck
 
 S3 = {"aiobotocore": ((3, 10, 0), (4,))}
 CLIENTS = ("podman", "docker", "kubectl")
@@ -121,7 +122,9 @@ async def check_store(workdir: Path) -> None:
     root.mkdir()
     scratch = workdir / "scratch"
     scratch.mkdir()
-    await check_artifact_store(LocalArtifactStore(LocalArtifactStoreConfiguration(root)), scratch)
+    await check_artifact_store(
+        ArtifactStoreCheck(LocalArtifactStore(LocalArtifactStoreConfiguration(root)), scratch)
+    )
     report(True, "LocalArtifactStore passes check_artifact_store")
 
 

@@ -63,6 +63,11 @@
   `RemoteBackendConfiguration` and `resolve_unreconciled_session()` an
   `UnreconciledSessionResolution`. `RemoteAdmission` advances to contract version 3:
   `admit()` takes one `RemoteAdmissionRequest`.
+- Conformance checks in `isolattice.testing` each take one validated request model
+  (`ArtifactStoreCheck`, `AuthenticatorCheck`, `PlacementStrategyCheck`,
+  `RedactorCheck`, `PolicyValidatorCheck`, `BackendResolverCheck`). The OpenTelemetry
+  sinks take `OpenTelemetryMetricsConfiguration` and
+  `OpenTelemetryTracingConfiguration`.
 
 ## 0.3.1
 

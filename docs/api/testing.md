@@ -1,7 +1,9 @@
 # Conformance testing
 
 `isolattice.testing` checks that your own extension implementations keep their
-documented contracts. The checks have no test-framework dependency, so they run
+documented contracts. Each check takes one validated, frozen request model
+(for example `ArtifactStoreCheck`) that names the extension under test and its
+inputs. The checks have no test-framework dependency, so they run
 under pytest, unittest or a deployment health check.
 The artifact-store check covers publication, exclusive fetch destinations,
 bounded reads, signature metadata and deletion; its sample signature is not a
@@ -20,6 +22,10 @@ requires every listed name to load and an unknown name to raise `KeyError`;
 
 ```python
 from isolattice.testing import (
+    ArtifactStoreCheck,
+    AuthenticatorCheck,
+    PlacementStrategyCheck,
+    RedactorCheck,
     check_artifact_store,
     check_authenticator,
     check_placement_strategy,
@@ -28,29 +34,49 @@ from isolattice.testing import (
 
 
 async def test_my_store(tmp_path):
-    await check_artifact_store(MyDatabaseStore(), tmp_path)
+    await check_artifact_store(ArtifactStoreCheck(MyDatabaseStore(), tmp_path))
 
 
 def test_my_placement():
-    check_placement_strategy(MyZonePlacement())
+    check_placement_strategy(PlacementStrategyCheck(MyZonePlacement()))
 
 
 async def test_my_redactor():
-    await check_redactor(MyTokenRedactor(), [b"token=tok_1234abcd"])
+    await check_redactor(RedactorCheck(MyTokenRedactor(), [b"token=tok_1234abcd"]))
 
 
 async def test_my_authenticator():
     auth = MySignedTokenAuthenticator(key)
     valid = auth.issue("team-a", lifetime=300)
-    await check_authenticator(auth, {valid: "team-a"}, [auth.issue("team-a", lifetime=-1)])
+    await check_authenticator(
+        AuthenticatorCheck(auth, {valid: "team-a"}, [auth.issue("team-a", lifetime=-1)])
+    )
 ```
 
 ::: isolattice.testing.check_artifact_store
 
+::: isolattice.testing.ArtifactStoreCheck
+
 ::: isolattice.testing.check_authenticator
+
+::: isolattice.testing.AuthenticatorCheck
 
 ::: isolattice.testing.check_placement_strategy
 
+::: isolattice.testing.PlacementStrategyCheck
+
 ::: isolattice.testing.check_redactor
+
+::: isolattice.testing.RedactorCheck
+
+::: isolattice.testing.check_policy_validator
+
+::: isolattice.testing.PolicyValidatorCheck
+
+::: isolattice.testing.check_backend_resolver
+
+::: isolattice.testing.BackendResolverCheck
+
+::: isolattice.testing.check_configuration_provider
 
 ::: isolattice.testing.ConformanceError

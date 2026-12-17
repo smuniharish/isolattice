@@ -9,4 +9,8 @@ application; combine both sinks with `FanOutEventSink`.
 
 ::: isolattice.otel.OpenTelemetryMetricsEventSink
 
+::: isolattice.otel.OpenTelemetryMetricsConfiguration
+
 ::: isolattice.otel.OpenTelemetryTracingEventSink
+
+::: isolattice.otel.OpenTelemetryTracingConfiguration

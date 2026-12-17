@@ -41,13 +41,18 @@ architectural contract.
 | Errors | `SandboxError`, `SandboxCapabilityError`, `SandboxStateError`, `SandboxBackendError`, `SandboxExecutionError`, `SandboxTimeoutError`, `SandboxTerminationError`, `TerminationVerificationError`, `SandboxArtifactError`, `SandboxQuotaError`, `BackendPreparationError` |
 | Metadata | `__version__` |
 
-`isolattice.testing` additionally provides `check_artifact_store()`,
-`check_authenticator()`, `check_placement_strategy()`, `check_redactor()` and
-`ConformanceError`.
-The optional `isolattice.otel` module provides `OpenTelemetryMetricsEventSink`
-when the `otel` extra is installed.
-The optional `isolattice.signing` module provides Ed25519 artifact key implementations
-when the `signing` extra is installed.
+Submodules export the following names; each operational entry point takes one
+request or configuration object.
+
+| Module | Names |
+| --- | --- |
+| `isolattice.testing` | `ConformanceError`, `check_artifact_store`, `ArtifactStoreCheck`, `check_authenticator`, `AuthenticatorCheck`, `check_backend_resolver`, `BackendResolverCheck`, `check_configuration_provider`, `check_placement_strategy`, `PlacementStrategyCheck`, `check_policy_validator`, `PolicyValidatorCheck`, `check_redactor`, `RedactorCheck` |
+| `isolattice.remote` (`remote` extra) | `RemoteServer`, `RemoteServerConfiguration`, `Authenticator`, `TokenAuthenticator`, `RemoteAdmission`, `RemoteAdmissionRequest`, `RemoteBackend`, `RemoteBackendConfiguration`, `RemoteEndpoint`, `PlacementStrategy`, `EndpointStatus`, `LeastLoadedPlacement`, `PriorityPlacement`, `RoundRobinPlacement`, `LowestLatencyPlacement`, `UnreconciledSession`, `UnreconciledSessionResolution`, `unreconciled_sessions`, `resolve_unreconciled_session` |
+| `isolattice.otel` (`otel` extra) | `OpenTelemetryMetricsEventSink`, `OpenTelemetryMetricsConfiguration`, `OpenTelemetryTracingEventSink`, `OpenTelemetryTracingConfiguration` |
+| `isolattice.signing` (`signing` extra) | `Ed25519ArtifactSigner`, `Ed25519SignerConfiguration`, `Ed25519ArtifactVerifier`, `Ed25519VerifierConfiguration` |
+
+`tests/unit/test_public_api_contract.py` checks that these tables match each
+module's `__all__` and that no operational entry point takes more than one input.
 
 ## Runtime
 

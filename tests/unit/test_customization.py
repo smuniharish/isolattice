@@ -59,7 +59,13 @@ from isolattice import (
     select_backend,
 )
 from isolattice.testing import (
+    ArtifactStoreCheck,
+    AuthenticatorCheck,
+    BackendResolverCheck,
     ConformanceError,
+    PlacementStrategyCheck,
+    PolicyValidatorCheck,
+    RedactorCheck,
     check_backend_resolver,
     check_configuration_provider,
     check_policy_validator,
@@ -454,7 +460,7 @@ def test_baseline_validator_lists_every_violation() -> None:
         required_capabilities=(Capability.PROCESS_ISOLATION,), memory_bytes=512 * 1024**2
     )
     bad = SandboxPolicy(network=NetworkAccess.ENABLED, execution_timeout=120, read_only_root=False)
-    check_policy_validator(baseline, admitted=[good], refused=[bad])
+    check_policy_validator(PolicyValidatorCheck(baseline, admitted=[good], refused=[bad]))
     with pytest.raises(SandboxCapabilityError) as raised:
         baseline.validate(bad)
     message = str(raised.value)
@@ -491,17 +497,23 @@ def test_validator_conformance_detects_wrong_decisions() -> None:
             return None
 
     with pytest.raises(ConformanceError, match="did not raise"):
-        check_policy_validator(AdmitsAll(), admitted=[], refused=[SandboxPolicy()])
+        check_policy_validator(
+            PolicyValidatorCheck(AdmitsAll(), admitted=[], refused=[SandboxPolicy()])
+        )
     with pytest.raises(ConformanceError, match="refused"):
         check_policy_validator(
-            BaselinePolicyValidator(BaselinePolicyConfiguration(max_execution_timeout=1)),
-            admitted=[SandboxPolicy()],
-            refused=[],
+            PolicyValidatorCheck(
+                BaselinePolicyValidator(BaselinePolicyConfiguration(max_execution_timeout=1)),
+                admitted=[SandboxPolicy()],
+                refused=[],
+            )
         )
     with pytest.raises(ValueError, match="at least one"):
-        check_policy_validator(AdmitsAll(), admitted=[], refused=[])
+        check_policy_validator(PolicyValidatorCheck(AdmitsAll(), admitted=[], refused=[]))
     with pytest.raises(TypeError):
-        check_policy_validator(object(), admitted=[SandboxPolicy()], refused=[])
+        check_policy_validator(
+            PolicyValidatorCheck(object(), admitted=[SandboxPolicy()], refused=[])
+        )
 
 
 def test_sandbox_validators_refuse_before_backend_work() -> None:
@@ -606,10 +618,14 @@ def test_resolvers_cannot_return_foreign_backends() -> None:
         report = await ReportBackend("a").discover()
         with pytest.raises(ConformanceError, match="not offered"):
             await check_backend_resolver(
-                Rogue(), SandboxPolicy(), [Candidate(ReportBackend("a"), report)]
+                BackendResolverCheck(
+                    Rogue(), SandboxPolicy(), [Candidate(ReportBackend("a"), report)]
+                )
             )
         await check_backend_resolver(
-            CapabilityResolver(), SandboxPolicy(), [Candidate(ReportBackend("a"), report)]
+            BackendResolverCheck(
+                CapabilityResolver(), SandboxPolicy(), [Candidate(ReportBackend("a"), report)]
+            )
         )
 
     asyncio.run(check())
@@ -638,3 +654,34 @@ def test_select_backend_refuses_repeated_candidates() -> None:
         asyncio.run(select_backend(BackendSelectionRequest(SandboxPolicy(), [backend, backend])))
     with pytest.raises(TypeError):
         CapabilityResolver(CapabilityResolverConfiguration(prefer=["pause"]))  # pyrefly: ignore[bad-argument-type]
+
+
+def test_conformance_checks_take_one_validated_frozen_request(tmp_path: Path) -> None:
+    admitted = [SandboxPolicy()]
+    check = PolicyValidatorCheck(object(), admitted=admitted)  # pyrefly: ignore[bad-argument-type]
+    admitted.append(SandboxPolicy())
+    assert check.admitted == (SandboxPolicy(),)
+    valid = {"token": "owner"}
+    auth = AuthenticatorCheck(object(), valid)  # pyrefly: ignore[bad-argument-type]
+    valid["other"] = "owner"
+    assert dict(auth.valid) == {"token": "owner"}
+    assert "token" not in repr(auth)
+    with pytest.raises(TypeError):
+        auth.valid["x"] = "y"  # pyrefly: ignore[unsupported-operation]
+    assert ArtifactStoreCheck(object(), str(tmp_path)).workdir == tmp_path  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="at least one"):
+        PolicyValidatorCheck(object())  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="valid token"):
+        AuthenticatorCheck(object(), {})  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="iterable"):
+        AuthenticatorCheck(object(), valid, "token")  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="rounds"):
+        PlacementStrategyCheck(object(), rounds=0)  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="sample"):
+        RedactorCheck(object(), [])  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="SandboxPolicy"):
+        BackendResolverCheck(object(), object(), [])  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="key_prefix"):
+        ArtifactStoreCheck(object(), tmp_path, key_prefix="")  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="PolicyValidatorCheck"):
+        check_policy_validator(object())  # pyrefly: ignore[bad-argument-type]

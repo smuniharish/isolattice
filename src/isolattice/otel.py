@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 from opentelemetry import trace
@@ -14,7 +15,12 @@ from .events import EventKind, EventSink, SandboxEvent
 if TYPE_CHECKING:
     import datetime
 
-__all__ = ["OpenTelemetryMetricsEventSink", "OpenTelemetryTracingEventSink"]
+__all__ = [
+    "OpenTelemetryMetricsConfiguration",
+    "OpenTelemetryMetricsEventSink",
+    "OpenTelemetryTracingConfiguration",
+    "OpenTelemetryTracingEventSink",
+]
 
 _EXECUTION_END = {
     EventKind.EXECUTION_FINISHED: "finished",
@@ -40,6 +46,60 @@ def _nanoseconds(timestamp: datetime.datetime) -> int:
     return int(timestamp.timestamp() * 1_000_000_000)
 
 
+@dataclass(frozen=True, slots=True)
+class OpenTelemetryMetricsConfiguration:
+    """Configuration of one :class:`OpenTelemetryMetricsEventSink`.
+
+    Attributes:
+        meter: Meter created by the application's OpenTelemetry provider.
+        counter_name: Name of the lifecycle event counter.
+        duration_name: Name of the execution duration histogram, in seconds.
+        lifetime_name: Name of the sandbox lifetime histogram, in seconds.
+        max_tracked: Most open executions and sandboxes remembered at once.
+
+    Raises:
+        TypeError: If ``meter`` is not an OpenTelemetry ``Meter`` or a name is not
+            a string.
+        ValueError: If a name is empty or ``max_tracked`` is not positive.
+    """
+
+    meter: Meter
+    counter_name: str = "isolattice.lifecycle.events"
+    duration_name: str = "isolattice.execution.duration"
+    lifetime_name: str = "isolattice.sandbox.lifetime"
+    max_tracked: int = 10_000
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.meter, Meter):
+            raise TypeError("meter must be an OpenTelemetry Meter")
+        _name(self.counter_name, "counter_name")
+        _name(self.duration_name, "duration_name")
+        _name(self.lifetime_name, "lifetime_name")
+        _bound(self.max_tracked)
+
+
+@dataclass(frozen=True, slots=True)
+class OpenTelemetryTracingConfiguration:
+    """Configuration of one :class:`OpenTelemetryTracingEventSink`.
+
+    Attributes:
+        tracer: Tracer created by the application's OpenTelemetry provider.
+        max_tracked: Most sandbox and execution spans kept open at once.
+
+    Raises:
+        TypeError: If ``tracer`` is not an OpenTelemetry ``Tracer``.
+        ValueError: If ``max_tracked`` is not positive.
+    """
+
+    tracer: Tracer
+    max_tracked: int = 10_000
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tracer, Tracer):
+            raise TypeError("tracer must be an OpenTelemetry Tracer")
+        _bound(self.max_tracked)
+
+
 class OpenTelemetryMetricsEventSink(EventSink):
     """Record lifecycle metrics with an injected OpenTelemetry meter.
 
@@ -53,43 +113,30 @@ class OpenTelemetryMetricsEventSink(EventSink):
     readers/exporters in the application.
 
     Args:
-        meter: Meter created by the application's OpenTelemetry provider.
-        counter_name: Name of the lifecycle event counter.
-        duration_name: Name of the execution duration histogram, in seconds.
-        lifetime_name: Name of the sandbox lifetime histogram, in seconds.
-        max_tracked: Most open executions and sandboxes remembered at once.
+        configuration: The meter, instrument names and tracking bound.
 
     Raises:
-        TypeError: If ``meter`` is not an OpenTelemetry ``Meter`` or a name is not
-            a string.
-        ValueError: If a name is empty or ``max_tracked`` is not positive.
+        TypeError: If ``configuration`` is not an
+            :class:`OpenTelemetryMetricsConfiguration`.
     """
 
-    def __init__(
-        self,
-        meter: Meter,
-        *,
-        counter_name: str = "isolattice.lifecycle.events",
-        duration_name: str = "isolattice.execution.duration",
-        lifetime_name: str = "isolattice.sandbox.lifetime",
-        max_tracked: int = 10_000,
-    ) -> None:
-        if not isinstance(meter, Meter):
-            raise TypeError("meter must be an OpenTelemetry Meter")
-        counter_name = _name(counter_name, "counter_name")
-        duration_name = _name(duration_name, "duration_name")
-        lifetime_name = _name(lifetime_name, "lifetime_name")
-        self._max_tracked = _bound(max_tracked)
+    def __init__(self, configuration: OpenTelemetryMetricsConfiguration, /) -> None:
+        if not isinstance(configuration, OpenTelemetryMetricsConfiguration):
+            raise TypeError("configuration must be an OpenTelemetryMetricsConfiguration")
+        meter = configuration.meter
+        self._max_tracked = configuration.max_tracked
         self._counter = meter.create_counter(
-            counter_name,
+            configuration.counter_name,
             unit="{event}",
             description="Number of Isolattice lifecycle events",
         )
         self._duration = meter.create_histogram(
-            duration_name, unit="s", description="Duration of Isolattice executions"
+            configuration.duration_name, unit="s", description="Duration of Isolattice executions"
         )
         self._lifetime = meter.create_histogram(
-            lifetime_name, unit="s", description="Lifetime of Isolattice sandbox instances"
+            configuration.lifetime_name,
+            unit="s",
+            description="Lifetime of Isolattice sandbox instances",
         )
         self._executions: OrderedDict[str, datetime.datetime] = OrderedDict()
         self._sandboxes: OrderedDict[str, datetime.datetime] = OrderedDict()
@@ -142,19 +189,18 @@ class OpenTelemetryTracingEventSink(EventSink):
     exporters in the application.
 
     Args:
-        tracer: Tracer created by the application's OpenTelemetry provider.
-        max_tracked: Most sandbox and execution spans kept open at once.
+        configuration: The tracer and span tracking bound.
 
     Raises:
-        TypeError: If ``tracer`` is not an OpenTelemetry ``Tracer``.
-        ValueError: If ``max_tracked`` is not positive.
+        TypeError: If ``configuration`` is not an
+            :class:`OpenTelemetryTracingConfiguration`.
     """
 
-    def __init__(self, tracer: Tracer, *, max_tracked: int = 10_000) -> None:
-        if not isinstance(tracer, Tracer):
-            raise TypeError("tracer must be an OpenTelemetry Tracer")
-        self._tracer = tracer
-        self._max_tracked = _bound(max_tracked)
+    def __init__(self, configuration: OpenTelemetryTracingConfiguration, /) -> None:
+        if not isinstance(configuration, OpenTelemetryTracingConfiguration):
+            raise TypeError("configuration must be an OpenTelemetryTracingConfiguration")
+        self._tracer = configuration.tracer
+        self._max_tracked = configuration.max_tracked
         self._spans: OrderedDict[str, Span] = OrderedDict()
 
     def _open(self, key: str, span: Span) -> None:

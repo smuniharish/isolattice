@@ -39,7 +39,7 @@ from isolattice import (
     verify_audit_log,
 )
 from isolattice.observability import Redactor
-from isolattice.testing import ConformanceError, check_redactor
+from isolattice.testing import ConformanceError, RedactorCheck, check_redactor
 from tests.unit.test_async_runtime import FakeBackend, FakeSession, request
 
 if TYPE_CHECKING:
@@ -372,12 +372,18 @@ class _OverlongRedactor(Redactor):
 def test_check_redactor_accepts_built_in_redactors() -> None:
     async def scenario() -> None:
         await check_redactor(
-            SecretRedactor(SecretRedactorConfiguration(SECRETS)),
-            [b"x hunter22 y abcd", b"s3cr3t-token"],
+            RedactorCheck(
+                SecretRedactor(SecretRedactorConfiguration(SECRETS)),
+                [b"x hunter22 y abcd", b"s3cr3t-token"],
+            )
         )
         await check_redactor(
-            RegexRedactor(RegexRedactorConfiguration([re.compile(rb"key-[0-9]{4}")], max_match=8)),
-            [b"a key-1234 b key-5678"],
+            RedactorCheck(
+                RegexRedactor(
+                    RegexRedactorConfiguration([re.compile(rb"key-[0-9]{4}")], max_match=8)
+                ),
+                [b"a key-1234 b key-5678"],
+            )
         )
 
     asyncio.run(scenario())
@@ -385,15 +391,21 @@ def test_check_redactor_accepts_built_in_redactors() -> None:
 
 def test_check_redactor_rejects_contract_violations() -> None:
     with pytest.raises(ConformanceError, match="overlong"):
-        asyncio.run(check_redactor(_OverlongRedactor(), [b"abcdef"]))
+        asyncio.run(check_redactor(RedactorCheck(_OverlongRedactor(), [b"abcdef"])))
     with pytest.raises(ConformanceError, match="no span"):
         asyncio.run(
-            check_redactor(SecretRedactor(SecretRedactorConfiguration(SECRETS)), [b"nothing here"])
+            check_redactor(
+                RedactorCheck(
+                    SecretRedactor(SecretRedactorConfiguration(SECRETS)), [b"nothing here"]
+                )
+            )
         )
     with pytest.raises(TypeError, match="Redactor"):
-        asyncio.run(check_redactor(object(), [b"x"]))  # pyrefly: ignore[bad-argument-type]
+        asyncio.run(check_redactor(RedactorCheck(object(), [b"x"])))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="sample"):
-        asyncio.run(check_redactor(SecretRedactor(SecretRedactorConfiguration(SECRETS)), []))
+        asyncio.run(
+            check_redactor(RedactorCheck(SecretRedactor(SecretRedactorConfiguration(SECRETS)), []))
+        )
 
 
 def test_observability_configurations_hide_secrets_and_check_types(tmp_path: Path) -> None:

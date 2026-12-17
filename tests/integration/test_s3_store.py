@@ -35,7 +35,7 @@ from isolattice import (
 from isolattice._artifacts import WORKSPACE_FORMAT, seal
 from isolattice.s3 import S3ArtifactStore, S3Credentials
 from isolattice.signing import Ed25519SignerConfiguration, Ed25519VerifierConfiguration
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 pytestmark = pytest.mark.s3
 
@@ -119,7 +119,7 @@ def _store(
 def test_store_meets_the_artifact_store_contract(
     s3_config: tuple[str, str, str, str], s3_prefix: str, tmp_path: Path
 ) -> None:
-    asyncio.run(check_artifact_store(_store(s3_config, s3_prefix), tmp_path))
+    asyncio.run(check_artifact_store(ArtifactStoreCheck(_store(s3_config, s3_prefix), tmp_path)))
     assert asyncio.run(_objects(s3_config, s3_prefix + "/")) == []
 
 

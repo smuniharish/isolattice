@@ -39,7 +39,7 @@ from isolattice.remote import (
     RemoteServer,
     RemoteServerConfiguration,
 )
-from isolattice.testing import check_authenticator
+from isolattice.testing import AuthenticatorCheck, check_authenticator
 
 
 class SignedTokenAuthenticator(Authenticator):
@@ -92,7 +92,9 @@ async def main(connection: str, image: str) -> None:
     valid = authenticator.issue("example", lifetime=300)
     expired = authenticator.issue("example", lifetime=-1)
     forged = SignedTokenAuthenticator(secrets.token_bytes(32)).issue("example", lifetime=300)
-    await check_authenticator(authenticator, {valid: "example"}, [expired, forged])
+    await check_authenticator(
+        AuthenticatorCheck(authenticator, {valid: "example"}, [expired, forged])
+    )
     print("Authenticator conformance: passed")
     with tempfile.TemporaryDirectory() as directory:
         server = RemoteServer(

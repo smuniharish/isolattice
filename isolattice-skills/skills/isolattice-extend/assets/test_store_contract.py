@@ -16,7 +16,7 @@ from isolattice import (
     ArtifactPublication,
     SandboxArtifactError,
 )
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,7 +54,7 @@ def test_the_store_passes_the_isolattice_conformance_check(
     workdir = tmp_path / "work"
     workdir.mkdir()
 
-    asyncio.run(check_artifact_store(store, workdir))
+    asyncio.run(check_artifact_store(ArtifactStoreCheck(store, workdir)))
 
 
 def test_concurrent_publishers_of_one_key_cannot_both_succeed(

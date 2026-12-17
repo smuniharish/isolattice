@@ -35,7 +35,7 @@ from isolattice import (
     SandboxPolicy,
     SubprocessRunner,
 )
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 CHUNK = 1024 * 1024
 
@@ -177,7 +177,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         store = SQLiteArtifactStore(root / "artifacts.sqlite3")
         conformance = root / "conformance"
         conformance.mkdir()
-        await check_artifact_store(store, conformance)
+        await check_artifact_store(ArtifactStoreCheck(store, conformance))
         print("Store conformance: passed")
         key = "custom/workspace.tar"
         async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:

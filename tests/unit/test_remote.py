@@ -104,7 +104,9 @@ from isolattice.remote import server as server_module
 from isolattice.remote._journal import Journal
 from isolattice.remote.client import _Api, _RemoteSession, _TransportError
 from isolattice.testing import (
+    AuthenticatorCheck,
     ConformanceError,
+    PlacementStrategyCheck,
     check_authenticator,
     check_placement_strategy,
 )
@@ -1508,15 +1510,17 @@ def test_custom_authenticator_conforms_and_partitions_owners(tmp_path: Path) -> 
         alice, bob = auth.issue("alice", 2_000), auth.issue("bob", 2_000)
         expired = auth.issue("alice", 500)
         forged = ExpiringAuthenticator(b"x" * 32).issue("alice", 2_000)
-        await check_authenticator(auth, {alice: "alice", bob: "bob"}, [expired, forged, ""])
+        await check_authenticator(
+            AuthenticatorCheck(auth, {alice: "alice", bob: "bob"}, [expired, forged, ""])
+        )
         with pytest.raises(ConformanceError):
-            await check_authenticator(auth, {expired: "alice"}, [])
+            await check_authenticator(AuthenticatorCheck(auth, {expired: "alice"}, []))
         with pytest.raises(ConformanceError):
-            await check_authenticator(FixedOwner("alice"), {alice: "alice"}, [])
+            await check_authenticator(AuthenticatorCheck(FixedOwner("alice"), {alice: "alice"}, []))
         with pytest.raises(TypeError):
-            await check_authenticator(object(), {alice: "alice"}, [])
+            await check_authenticator(AuthenticatorCheck(object(), {alice: "alice"}, []))
         with pytest.raises(ValueError, match="valid token"):
-            await check_authenticator(auth, {}, [])
+            await check_authenticator(AuthenticatorCheck(auth, {}, []))
         backend = ServedBackend()
         async with serving(tmp_path, backend, authenticator=auth) as server:
             status, created = await call(
@@ -4418,11 +4422,11 @@ def test_placement_conformance_check() -> None:
         PriorityPlacement({"http://127.0.0.1:8002": 3}),
         RoundRobinPlacement(),
     ):
-        check_placement_strategy(strategy)
+        check_placement_strategy(PlacementStrategyCheck(strategy))
     with pytest.raises(ConformanceError):
-        check_placement_strategy(DroppingPlacement())
+        check_placement_strategy(PlacementStrategyCheck(DroppingPlacement()))
     with pytest.raises(TypeError):
-        check_placement_strategy(object())
+        check_placement_strategy(PlacementStrategyCheck(object()))
 
 
 def test_strategies_choose_where_sessions_run(tmp_path: Path) -> None:

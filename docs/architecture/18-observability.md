@@ -44,13 +44,15 @@ output or exception messages.
 class EventSink(ABC):
     emit(event: SandboxEvent) -> None      # synchronous, on the event loop
 LoggingEventSink(logger: logging.Logger | None = None)
-OpenTelemetryMetricsEventSink(meter: opentelemetry.metrics.Meter, *,
-                              counter_name="isolattice.lifecycle.events",
-                              duration_name="isolattice.execution.duration",
-                              lifetime_name="isolattice.sandbox.lifetime",
-                              max_tracked=10_000)
-OpenTelemetryTracingEventSink(tracer: opentelemetry.trace.Tracer, *,
-                              max_tracked=10_000)
+OpenTelemetryMetricsEventSink(configuration: OpenTelemetryMetricsConfiguration, /)
+OpenTelemetryMetricsConfiguration(meter: opentelemetry.metrics.Meter,
+                                  counter_name="isolattice.lifecycle.events",
+                                  duration_name="isolattice.execution.duration",
+                                  lifetime_name="isolattice.sandbox.lifetime",
+                                  max_tracked=10_000)
+OpenTelemetryTracingEventSink(configuration: OpenTelemetryTracingConfiguration, /)
+OpenTelemetryTracingConfiguration(tracer: opentelemetry.trace.Tracer,
+                                  max_tracked=10_000)
 ```
 
 - `emit` runs on the event loop and must not block. A sink that exports should

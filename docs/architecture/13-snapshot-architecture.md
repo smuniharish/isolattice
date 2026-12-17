@@ -91,7 +91,7 @@ class ArtifactStore(ExtensionPoint):  # contract_version = 3
   Definite rollback and archive deletion survive repeated cancellation and are
   bounded by `cleanup_timeout`; an unfinished cleanup stays owned while the event
   loop runs. Credentials are kept out of `repr`.
-- `isolattice.testing.check_artifact_store(store, workdir)` checks a custom store
+- `isolattice.testing.check_artifact_store(ArtifactStoreCheck(store, workdir))` checks a custom store
   against the contract, including signed-manifest preservation and exclusive
   fetch destinations, and raises `ConformanceError`. Its sample signature tests
   storage fidelity, not cryptographic verification.

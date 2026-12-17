@@ -34,7 +34,7 @@ from isolattice import (
     SubprocessRunner,
 )
 from isolattice import storage as storage_module
-from isolattice.testing import ConformanceError, check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, ConformanceError, check_artifact_store
 
 if TYPE_CHECKING:
     from typing import BinaryIO
@@ -70,7 +70,7 @@ def test_local_store_passes_the_conformance_check(tmp_path: Path) -> None:
     store = _store(tmp_path)
     work = tmp_path / "work"
     work.mkdir()
-    asyncio.run(check_artifact_store(store, work))
+    asyncio.run(check_artifact_store(ArtifactStoreCheck(store, work)))
     assert [path for path in store.root.rglob("*") if path.is_file()] == []
 
 
@@ -895,7 +895,7 @@ def test_conformance_check_detects_contract_violations(
     work = tmp_path / "work"
     work.mkdir()
     with pytest.raises(ConformanceError, match=message):
-        asyncio.run(check_artifact_store(store, work))
+        asyncio.run(check_artifact_store(ArtifactStoreCheck(store, work)))
 
 
 @pytest.mark.parametrize(
@@ -916,7 +916,7 @@ def test_conformance_preserves_operation_and_cleanup_failures(
     work = tmp_path / "work"
     work.mkdir()
     with pytest.raises(BaseExceptionGroup) as caught:
-        asyncio.run(check_artifact_store(store, work))
+        asyncio.run(check_artifact_store(ArtifactStoreCheck(store, work)))
     assert len(caught.value.exceptions) == 2
     assert isinstance(caught.value.exceptions[0], failure_type)
     assert isinstance(caught.value.exceptions[1], cleanup_type)
@@ -924,7 +924,7 @@ def test_conformance_preserves_operation_and_cleanup_failures(
 
 def test_conformance_check_requires_a_store(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="ArtifactStore"):
-        asyncio.run(check_artifact_store(object(), tmp_path))  # pyrefly: ignore[bad-argument-type]
+        asyncio.run(check_artifact_store(ArtifactStoreCheck(object(), tmp_path)))  # pyrefly: ignore[bad-argument-type]
 
 
 def test_events_are_immutable_and_validated() -> None:

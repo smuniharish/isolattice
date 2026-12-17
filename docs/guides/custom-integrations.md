@@ -105,15 +105,15 @@ It has no test-framework dependency, so it also works as a deployment health che
 import tempfile
 from pathlib import Path
 
-from isolattice.testing import check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 
 async def verify_store() -> None:
     with tempfile.TemporaryDirectory() as workdir:
-        await check_artifact_store(MemoryArtifactStore(), Path(workdir))
+        await check_artifact_store(ArtifactStoreCheck(MemoryArtifactStore(), Path(workdir)))
 ```
 
-`workdir` must be an existing, empty, writable directory. Pass `key_prefix=` to keep
+`workdir` must be an existing, empty, writable directory. Set the `ArtifactStoreCheck` `key_prefix` field to keep
 the probe artifact under a prefix your bucket policy allows.
 
 ### Built-in stores

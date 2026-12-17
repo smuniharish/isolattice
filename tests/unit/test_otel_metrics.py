@@ -18,7 +18,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from isolattice import EventKind, SandboxEvent
-from isolattice.otel import OpenTelemetryMetricsEventSink, OpenTelemetryTracingEventSink
+from isolattice.otel import (
+    OpenTelemetryMetricsConfiguration,
+    OpenTelemetryMetricsEventSink,
+    OpenTelemetryTracingConfiguration,
+    OpenTelemetryTracingEventSink,
+)
 
 
 def _attributes(item: object) -> dict[str, object]:
@@ -41,7 +46,9 @@ def _duration(span: ReadableSpan) -> int:
 def test_event_sink_records_low_cardinality_event_counts() -> None:
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
-    sink = OpenTelemetryMetricsEventSink(provider.get_meter("isolattice.tests"))
+    sink = OpenTelemetryMetricsEventSink(
+        OpenTelemetryMetricsConfiguration(provider.get_meter("isolattice.tests"))
+    )
 
     sink.emit(
         SandboxEvent(
@@ -70,7 +77,9 @@ def test_event_sink_records_low_cardinality_event_counts() -> None:
 def test_event_sink_accepts_a_custom_counter_name() -> None:
     provider = MeterProvider()
     sink = OpenTelemetryMetricsEventSink(
-        provider.get_meter("isolattice.tests"), counter_name="service.sandbox.events"
+        OpenTelemetryMetricsConfiguration(
+            provider.get_meter("isolattice.tests"), counter_name="service.sandbox.events"
+        )
     )
 
     sink.emit(SandboxEvent(kind=EventKind.SANDBOX_CREATED, sandbox_id="s", backend="podman"))
@@ -80,7 +89,7 @@ def test_event_sink_accepts_a_custom_counter_name() -> None:
 
 def test_event_sink_rejects_an_invalid_meter() -> None:
     with pytest.raises(TypeError, match="meter"):
-        OpenTelemetryMetricsEventSink(object())  # type: ignore[arg-type]
+        OpenTelemetryMetricsEventSink(OpenTelemetryMetricsConfiguration(object()))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -94,8 +103,10 @@ def test_event_sink_rejects_an_invalid_counter_name(
     try:
         with pytest.raises(error, match="counter_name"):
             OpenTelemetryMetricsEventSink(
-                provider.get_meter("isolattice.tests"),
-                counter_name=counter_name,  # type: ignore[arg-type]
+                OpenTelemetryMetricsConfiguration(
+                    provider.get_meter("isolattice.tests"),
+                    counter_name=counter_name,  # type: ignore[arg-type]
+                )
             )
     finally:
         provider.shutdown()
@@ -137,7 +148,9 @@ def _histograms(reader: InMemoryMetricReader) -> dict[str, list[HistogramDataPoi
 def test_metrics_record_execution_duration_by_outcome_and_sandbox_lifetime() -> None:
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
-    sink = OpenTelemetryMetricsEventSink(provider.get_meter("isolattice.tests"))
+    sink = OpenTelemetryMetricsEventSink(
+        OpenTelemetryMetricsConfiguration(provider.get_meter("isolattice.tests"))
+    )
 
     sink.emit(_event(EventKind.SANDBOX_CREATED, 0))
     sink.emit(_event(EventKind.EXECUTION_STARTED, 1, execution_id="a"))
@@ -163,7 +176,9 @@ def test_metrics_record_execution_duration_by_outcome_and_sandbox_lifetime() -> 
 def test_metrics_forget_the_oldest_start_beyond_the_tracking_bound() -> None:
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
-    sink = OpenTelemetryMetricsEventSink(provider.get_meter("isolattice.tests"), max_tracked=1)
+    sink = OpenTelemetryMetricsEventSink(
+        OpenTelemetryMetricsConfiguration(provider.get_meter("isolattice.tests"), max_tracked=1)
+    )
 
     sink.emit(_event(EventKind.EXECUTION_STARTED, 0, execution_id="old"))
     sink.emit(_event(EventKind.EXECUTION_STARTED, 1, execution_id="new"))
@@ -188,7 +203,9 @@ def test_metrics_reject_invalid_options(
     argument: str, value: object, error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        OpenTelemetryMetricsEventSink(MeterProvider().get_meter("t"), **{argument: value})  # type: ignore[arg-type]
+        OpenTelemetryMetricsConfiguration(MeterProvider().get_meter("t"), **{argument: value})  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="OpenTelemetryMetricsConfiguration"):
+        OpenTelemetryMetricsEventSink(MeterProvider().get_meter("t"))  # pyrefly: ignore[bad-argument-type]
 
 
 def _tracing(
@@ -199,7 +216,9 @@ def _tracing(
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     return (
         OpenTelemetryTracingEventSink(
-            provider.get_tracer("isolattice.tests"), max_tracked=max_tracked
+            OpenTelemetryTracingConfiguration(
+                provider.get_tracer("isolattice.tests"), max_tracked=max_tracked
+            )
         ),
         exporter,
     )
@@ -269,6 +288,8 @@ def test_tracing_ends_evicted_spans_with_an_error_and_ignores_unknown_ends() -> 
 
 def test_tracing_rejects_invalid_arguments() -> None:
     with pytest.raises(TypeError, match="tracer"):
-        OpenTelemetryTracingEventSink(object())  # type: ignore[arg-type]
+        OpenTelemetryTracingEventSink(OpenTelemetryTracingConfiguration(object()))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="max_tracked"):
-        OpenTelemetryTracingEventSink(TracerProvider().get_tracer("t"), max_tracked=0)
+        OpenTelemetryTracingEventSink(
+            OpenTelemetryTracingConfiguration(TracerProvider().get_tracer("t"), max_tracked=0)
+        )

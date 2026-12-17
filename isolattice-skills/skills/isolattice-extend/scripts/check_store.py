@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 from isolattice import ArtifactStore, SandboxArtifactError
-from isolattice.testing import ConformanceError, check_artifact_store
+from isolattice.testing import ArtifactStoreCheck, ConformanceError, check_artifact_store
 
 
 def load(target: str) -> ArtifactStore:
@@ -38,7 +38,9 @@ def load(target: str) -> ArtifactStore:
 async def check(store: ArtifactStore) -> str | None:
     with tempfile.TemporaryDirectory(prefix="isolattice-check-store-") as directory:
         try:
-            await check_artifact_store(store, Path(directory), key_prefix="check-store")
+            await check_artifact_store(
+                ArtifactStoreCheck(store, Path(directory), key_prefix="check-store")
+            )
         except ConformanceError as error:
             return str(error)
         except SandboxArtifactError as error:
