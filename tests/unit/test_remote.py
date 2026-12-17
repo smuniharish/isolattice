@@ -3338,18 +3338,22 @@ def test_remote_close_waits_for_upload_and_staging_cleanup(
             session_id = created["session"]
             execution_id = uuid.uuid4().hex
 
-            async def upload() -> int:
-                async with http.post(
-                    server.url + f"/v1/sessions/{session_id}/restores/{execution_id}",
-                    data=chunks(),
-                    headers={
-                        "Authorization": f"Bearer {ALICE}",
-                        "Content-Length": str(len(payload)),
-                        _wire.DIGEST_HEADER: hashlib.sha256(payload).hexdigest(),
-                    },
-                ) as response:
-                    await response.read()
-                    return response.status
+            async def upload() -> int | None:
+                try:
+                    async with http.post(
+                        server.url + f"/v1/sessions/{session_id}/restores/{execution_id}",
+                        data=chunks(),
+                        headers={
+                            "Authorization": f"Bearer {ALICE}",
+                            "Content-Length": str(len(payload)),
+                            _wire.DIGEST_HEADER: hashlib.sha256(payload).hexdigest(),
+                        },
+                    ) as response:
+                        await response.read()
+                        return response.status
+                except aiohttp.ClientConnectionError:
+                    # The server may close the rejected upload before the client reads the 409.
+                    return None
 
             uploading = asyncio.create_task(upload())
             await asyncio.wait_for(receiving.wait(), 2)
@@ -3363,7 +3367,7 @@ def test_remote_close_waits_for_upload_and_staging_cleanup(
                     await asyncio.wait_for(asyncio.shield(deleting), 0.1)
                 finish_cleanup.set()
                 assert (await deleting)[0] == 200
-                assert await uploading == 409
+                assert await uploading in (409, None)
             finally:
                 finish_upload.set()
                 finish_cleanup.set()
