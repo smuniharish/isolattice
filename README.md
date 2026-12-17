@@ -12,16 +12,14 @@
   <a href="https://github.com/smuniharish/isolattice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License: Apache 2.0"></a>
 </p>
 
-**Asynchronous, capability-aware sandbox execution for Python.**
+**Run sandboxed workloads from Python with explicit policies and verified cleanup.**
 
-Isolattice provides a typed API for running workloads under backend-specific
-security and resource policies. It discovers available capabilities, rejects
-required guarantees that cannot be enforced, and verifies termination against
-the owned execution boundary. The same API supports Podman, the Docker API,
-Kubernetes, Linux namespaces, macOS Seatbelt, Windows AppContainer and Windows
-Job Objects.
-
-Isolattice is not certified for hostile multi-tenant workloads.
+Choose a backend and tell Isolattice what your workload needs, such as a
+read-only root or a memory limit. If the backend cannot enforce a required
+capability, Isolattice refuses to create the sandbox. After a run, it checks
+whether the execution boundary is empty and its resources have been released.
+You use the same typed async API across native, container, Kubernetes and
+remote backends, but the available guarantees depend on your setup.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/isolattice/main/docs/assets/diagrams/architecture-overview.png" alt="Isolattice architecture" width="720">
@@ -29,7 +27,8 @@ Isolattice is not certified for hostile multi-tenant workloads.
 
 > **Security scope:** Containers, Pods, Linux namespaces and AppContainers share
 > the host or node kernel; kernel, engine, runtime and cluster exploits are
-> outside the threat model. Windows Job Objects provide containment and resource
+> outside the threat model. macOS Seatbelt also shares the host kernel and runs
+> as the calling user. Windows Job Objects provide containment and resource
 > control, not a security boundary. No backend is certified for hostile
 > multi-tenant workloads, and an independent third-party security review has not
 > been completed. See the [security guarantees](https://github.com/smuniharish/isolattice/blob/main/docs/security/guarantees.md)
@@ -37,9 +36,9 @@ Isolattice is not certified for hostile multi-tenant workloads.
 
 ## Why Isolattice
 
-Applications that run external commands or generated code need explicit
-policies, bounded execution and reliable cleanup. Isolattice provides these
-through a common interface while preserving the differences between platforms.
+If you run external commands or generated code, you can use the same
+execution and cleanup code without assuming every platform enforces the same
+restrictions.
 
 | Requirement | Approach |
 | --- | --- |
@@ -130,6 +129,9 @@ Linux namespace backend also needs a delegated cgroup v2 subtree. See the
 for platform prerequisites.
 
 ## Quickstart
+
+This example uses the API on `main`. If you are upgrading from 0.3.x, see
+the [0.4 migration guide](https://github.com/smuniharish/isolattice/blob/main/docs/guides/migrating-to-0.4.md).
 
 The following example uses a rootless Podman connection with a read-only root,
 no network and required memory and process limits. The image must already exist

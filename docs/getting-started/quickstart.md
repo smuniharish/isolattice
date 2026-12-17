@@ -1,8 +1,8 @@
 # Quickstart
 
-This page uses the [Podman backend](../backends/podman.md) because it runs on
-Linux, macOS and Windows through Podman Desktop. The code is the same for every
-backend; only the backend constructor changes.
+This page uses the [Podman backend](../backends/podman.md). You can use the
+same lifecycle API with other backends, but you may need different commands,
+backend settings or policy requirements.
 
 You need a Podman connection (`podman system connection list`) and an image
 that is already present on it. Isolattice never pulls images:
@@ -60,8 +60,8 @@ What happened:
 - `run` starts the command in its own container, waits, and returns an
   `ExecutionResult` with bounded `stdout` and `stderr`. A nonzero exit code is
   data, not an exception.
-- Leaving each `async with` block terminates and removes everything the
-  instance owns, and verifies that it is gone.
+- Leaving each `async with` block cleans up the resources that scope owns.
+  If Isolattice cannot verify cleanup, it reports an error.
 
 !!! note "Use absolute paths"
 
@@ -119,7 +119,7 @@ chatty workload stalls until its deadline.
 ## Time out and cancel
 
 ```python
-from isolattice import SandboxTimeoutError
+from isolattice import CancellationRequest, SandboxTimeoutError
 
 try:
     await instance.run(ExecutionRequest(argv=("/bin/sleep", "300"), timeout=2))
@@ -136,10 +136,11 @@ timed out: execution exceeded its deadline
 cancelled: terminated
 ```
 
-A timeout or cancellation terminates the execution's whole boundary and
-verifies it before returning. `cancel` returns `None` when the boundary had not
-been created yet, so there was nothing to terminate. Cancelling the task that
-awaits `run` has the same effect.
+A timeout or cancellation starts cleanup of the whole execution boundary. If
+Isolattice cannot verify termination, it reports the cleanup failure rather
+than treating the execution as stopped. `cancel` returns `None` if the execution
+finished before it needed a boundary. Cancelling the task that awaits `run` also
+requests cleanup.
 
 ## Next steps
 

@@ -7,12 +7,13 @@ hide:
 
 <div class="il-hero" markdown>
 
-**Run workloads under security policies that are enforced, or refused.**
+**Run sandboxed workloads from Python with explicit policies and verified cleanup.**
 
-Isolattice is an async Python framework for running commands inside sandboxes.
-You state which guarantees a workload needs: no network, a read-only root,
-memory and process limits, verified termination. Isolattice finds a backend that
-can enforce each of them, or it refuses to start.
+Isolattice gives you one typed async API across native, container, Kubernetes
+and remote backends. You choose the backend and describe what the workload
+needs, such as a read-only root or memory and process limits. If the selected
+backend cannot enforce a required capability, Isolattice refuses to create the
+sandbox.
 
 [Get started](getting-started/index.md){ .md-button .md-button--primary }
 [Why Isolattice](#why-isolattice){ .md-button }
@@ -29,6 +30,7 @@ can enforce each of them, or it refuses to start.
 
     Containers, namespaces and AppContainers share the host or node kernel, so
     kernel, engine, runtime and cluster exploits are outside the threat model.
+    macOS Seatbelt also shares the host kernel and runs as the calling user.
     The Windows Job Object backend is containment only, not a security boundary.
     No backend is certified for hostile multi-tenant code. Read
     [platform limitations](security/platform-limitations.md) before you rely on a
@@ -36,23 +38,24 @@ can enforce each of them, or it refuses to start.
 
 ## Why Isolattice
 
-Running a command is easy. Knowing what it could reach, and that it is really
-gone afterwards, is not.
+When an application launches a command, it needs to control what that command
+can access and check that its work has stopped.
 
 | Problem | What Isolattice does |
 | --- | --- |
-| `subprocess` gives a process, not a boundary. Children escape, keep running and keep your files, network and credentials. | Each execution gets its own containment boundary: a container, a Linux namespace set with a cgroup, or a Windows Job Object. |
-| Security options are silently ignored when a platform cannot enforce them. | Every backend reports each capability as supported, limited or unsupported, with evidence. A required capability that is not supported stops creation with `SandboxCapabilityError`. |
-| A dead parent process does not mean the workload has stopped. | Termination is verified against the boundary's identity, not a PID. An outcome that cannot be verified is reported as unknown, never as success. |
-| Every sandbox technology has its own API. | One typed, async API across Podman, the Docker API, Kubernetes, Linux namespaces and Windows. |
-| Snapshots, artifacts and telemetry are tied to one vendor. | Storage, events and engine invocation are abstract base classes you implement or replace. |
+| Launching a process does not restrict its file or network access on its own. | Each execution gets a backend-specific boundary. The restrictions depend on the backend. |
+| A workload needs a capability that may not be available on this host. | The backend reports support with evidence. If it cannot enforce a required capability, creation raises `SandboxCapabilityError`. |
+| The command exits, but other processes may still be running. | Isolattice verifies termination against the owned boundary. If it cannot verify the outcome, it reports it as unknown. |
+| Different backends use different engine or operating-system APIs. | Application code uses the same typed async lifecycle across backends. |
+| The application needs its own storage or telemetry. | You can supply an artifact store, an event sink or a command runner. |
 
 ## Highlights
 
 - **Fail-closed policies.** Required guarantees are enforced or rejected, never
   downgraded with a warning.
-- **Verified termination.** Graceful stop, forced stop and re-observation until
-  the boundary is empty, within a deadline you set.
+- **Verified termination.** Isolattice checks that the boundary is empty and
+  its resources are released. A cleanup deadline bounds how long the caller
+  waits; unfinished cleanup remains owned and is reported.
 - **Bounded streaming.** Output is streamed with backpressure and capped, with
   truncation flags on the result.
 - **Resource limits.** Memory, CPU and process limits per execution, and
@@ -61,7 +64,8 @@ gone afterwards, is not.
   workspace and container snapshots, and CRIU checkpoints on rootful Podman.
 - **Your infrastructure.** Local or S3 artifact storage, your own event sink,
   your own command runner, or a backend of your own.
-- **No required dependencies.** The core uses only the standard library.
+- **No core Python dependencies.** The core uses only the standard library.
+  Some backends still need tools such as `podman` or `kubectl`.
 
 ## Backends
 

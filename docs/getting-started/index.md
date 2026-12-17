@@ -1,12 +1,12 @@
 # Getting started
 
-Isolattice runs commands inside sandboxes and enforces the policy you ask for,
-or refuses. These pages take you from installation to a running sandbox.
+Choose a backend for your environment. Isolattice refuses to create the sandbox
+if that backend cannot enforce a required capability.
 
-1. [Installation](installation.md): install the package and a backend.
-2. [Quickstart](quickstart.md): run, stream, time out and cancel a command.
-
-Then pick a backend:
+1. [Installation](installation.md): install the package and check your backend's
+   prerequisites.
+2. [Quickstart](quickstart.md): run a command, stream its output, and see how
+   timeouts and cancellation work.
 
 | You have | Use |
 | --- | --- |
@@ -14,7 +14,9 @@ Then pick a backend:
 | A Docker Engine API endpoint | [Docker API](../backends/docker.md) |
 | A Kubernetes cluster | [Kubernetes](../backends/kubernetes.md) |
 | Linux with a delegated cgroup v2 subtree | [Linux namespaces](../backends/linux.md) |
+| macOS with Seatbelt | [macOS](../backends/macos.md) |
 | Windows 10 or 11 | [Windows](../backends/windows.md) |
+| A trusted Isolattice server | [Remote](../backends/remote.md) |
 
 !!! warning "Before you run anything important"
 

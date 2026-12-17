@@ -19,7 +19,7 @@ own host. macOS hosts use the native Seatbelt backend or the container backends.
 | `isolattice.runtime` | `Sandbox`, `SandboxInstance` and `ExecutionHandle`: ownership, admission, streaming, deadlines, cleanup |
 | `isolattice.models` | Frozen policies, requests, results, capability reports and artifact manifests |
 | `isolattice.backend` | `Backend`, `BackendSession` and `Boundary`: the backend extension contract |
-| `isolattice.backends` | The six built-in backends |
+| `isolattice.backends` | The seven built-in native, container and Kubernetes backends |
 | `isolattice.termination` | `TerminationDriver` and `terminate_boundary()`: verified stop, observe, escalate and release |
 | `isolattice.commands` | `CommandRunner` and `SubprocessRunner`: how container backends start engine clients |
 | `isolattice.storage`, `isolattice.s3` | `ArtifactStore`, `LocalArtifactStore` and `S3ArtifactStore` |
