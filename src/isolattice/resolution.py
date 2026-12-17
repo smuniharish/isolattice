@@ -12,16 +12,28 @@ import asyncio
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 from .backend import Backend
 from .contracts import ExtensionPoint
 from .errors import SandboxCapabilityError
-from .models import BackendReport, Capability, CapabilityState, SandboxPolicy
+from .models import (
+    BackendReport,
+    Capability,
+    CapabilityState,
+    EvidenceFreshness,
+    SandboxPolicy,
+)
 
 __all__ = [
     "BackendResolver",
+    "BackendSelectionRequest",
     "Candidate",
     "CapabilityResolver",
+    "CapabilityResolverConfiguration",
+    "CompatibilityRequest",
+    "PolicyRequirement",
+    "ResolutionRequest",
     "policy_compatibility",
     "select_backend",
 ]
@@ -30,31 +42,75 @@ MAX_CANDIDATES = 64
 MAX_REASON = 300
 
 
-def policy_compatibility(
-    policy: SandboxPolicy,
-    report: BackendReport,
-    *,
-    max_evidence_age: float | None = None,
-    now: float | None = None,
-) -> tuple[str, ...]:
-    """Explain why ``report`` cannot satisfy ``policy``; empty when it can.
+def _evidence_age(value: object) -> None:
+    if value is not None and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not value > 0
+        or value == float("inf")
+    ):
+        raise ValueError("max_evidence_age must be a positive, finite number of seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRequirement:
+    """A policy a backend must satisfy, with an optional evidence-age bound.
+
+    Attributes:
+        policy: The policy whose required capabilities are checked.
+        max_evidence_age: Refuse evidence older than this many seconds (or stamped
+            in the future); ``None`` accepts evidence of any age.
+        now: The reference wall-clock time; ``None`` uses ``time.time()``.
+    """
+
+    policy: SandboxPolicy
+    max_evidence_age: float | None = None
+    now: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+        _evidence_age(self.max_evidence_age)
+        if self.now is not None:
+            EvidenceFreshness(1.0, self.now)
+
+
+@dataclass(frozen=True, slots=True)
+class CompatibilityRequest:
+    """A discovery report to check against a policy requirement.
+
+    Attributes:
+        requirement: The policy and evidence-age bound.
+        report: The backend discovery report.
+    """
+
+    requirement: PolicyRequirement
+    report: BackendReport
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.requirement, PolicyRequirement):
+            raise TypeError("requirement must be a PolicyRequirement")
+        if not isinstance(self.report, BackendReport):
+            raise TypeError("report must be a BackendReport")
+
+
+def policy_compatibility(request: CompatibilityRequest, /) -> tuple[str, ...]:
+    """Explain why ``request.report`` cannot satisfy the policy; empty when it can.
 
     Only required capabilities are checked; preferences never make a backend
     incompatible. With ``max_evidence_age``, evidence older than that many seconds
     (or stamped in the future) is refused as stale.
     """
-    if not isinstance(policy, SandboxPolicy):
-        raise TypeError("policy must be a SandboxPolicy")
-    if not isinstance(report, BackendReport):
-        raise TypeError("report must be a BackendReport")
+    if not isinstance(request, CompatibilityRequest):
+        raise TypeError("request must be a CompatibilityRequest")
+    requirement, report = request.requirement, request.report
     if not report.available:
         return (f"unavailable: {report.error or 'no reason reported'}",)
     reasons: list[str] = []
-    if max_evidence_age is not None and not report.is_fresh(max_evidence_age, now=now):
-        reasons.append(
-            f"evidence is {report.age(now=now):.0f}s old, beyond the {max_evidence_age}s limit"
-        )
-    for capability in policy.required_capabilities:
+    max_age, now = requirement.max_evidence_age, requirement.now
+    if max_age is not None and not report.is_fresh(EvidenceFreshness(max_age, now)):
+        reasons.append(f"evidence is {report.age(now=now):.0f}s old, beyond the {max_age}s limit")
+    for capability in requirement.policy.required_capabilities:
         evidence = report.capabilities.get(capability)
         if evidence is None:
             reasons.append(f"{capability.value} has no evidence")
@@ -81,13 +137,37 @@ class Candidate:
     report: BackendReport | None
     error: str | None = None
 
-    def unsatisfied(
-        self, policy: SandboxPolicy, *, max_evidence_age: float | None = None
-    ) -> tuple[str, ...]:
-        """Return why this candidate cannot satisfy ``policy``; empty when it can."""
+    def unsatisfied(self, requirement: PolicyRequirement, /) -> tuple[str, ...]:
+        """Return why this candidate cannot satisfy ``requirement``; empty when it can."""
+        if not isinstance(requirement, PolicyRequirement):
+            raise TypeError("requirement must be a PolicyRequirement")
         if self.report is None:
             return (f"discovery failed: {self.error}",)
-        return policy_compatibility(policy, self.report, max_evidence_age=max_evidence_age)
+        return policy_compatibility(CompatibilityRequest(requirement, self.report))
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionRequest:
+    """The policy and discovered candidates passed to a :class:`BackendResolver`.
+
+    Attributes:
+        policy: The policy the chosen backend must enforce.
+        candidates: Every candidate with its report, in the caller's order;
+            normalized to a tuple.
+    """
+
+    policy: SandboxPolicy
+    candidates: Sequence[Candidate]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+        if isinstance(self.candidates, (str, bytes)) or not isinstance(self.candidates, Sequence):
+            raise TypeError("candidates must be a sequence of Candidate")
+        candidates = tuple(self.candidates)
+        if not all(isinstance(candidate, Candidate) for candidate in candidates):
+            raise TypeError("candidates must contain Candidate values")
+        object.__setattr__(self, "candidates", candidates)
 
 
 class BackendResolver(ExtensionPoint):
@@ -98,39 +178,54 @@ class BackendResolver(ExtensionPoint):
     ``SandboxCapabilityError``. They must not construct new backends.
     """
 
+    contract_version: ClassVar[int] = 3
+
     @abstractmethod
-    async def resolve(self, policy: SandboxPolicy, candidates: Sequence[Candidate]) -> Backend:
+    async def resolve(self, request: ResolutionRequest, /) -> Backend:
         """Return the backend to use, or raise ``SandboxCapabilityError``."""
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityResolverConfiguration:
+    """Configuration for :class:`CapabilityResolver`.
+
+    Attributes:
+        prefer: Capabilities that are not required but break ties: among the
+            candidates satisfying the policy, the one supporting the most preferred
+            capabilities wins, and earlier candidates win equal counts. The policy's
+            own ``preferred_capabilities`` are added to this list. Normalized to a
+            tuple without duplicates.
+        max_evidence_age: Refuse candidates whose discovery evidence is older than
+            this many seconds.
+    """
+
+    prefer: Sequence[Capability] = ()
+    max_evidence_age: float | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.prefer, (str, bytes)) or not all(
+            isinstance(item, Capability) for item in self.prefer
+        ):
+            raise TypeError("prefer must be a sequence of Capability values")
+        _evidence_age(self.max_evidence_age)
+        object.__setattr__(self, "prefer", tuple(dict.fromkeys(self.prefer)))
 
 
 class CapabilityResolver(BackendResolver):
     """Select the first available candidate that supports every required capability.
 
     Args:
-        prefer: Capabilities that are not required but break ties: among the
-            candidates satisfying the policy, the one supporting the most preferred
-            capabilities wins, and earlier candidates win equal counts. The policy's
-            own ``preferred_capabilities`` are added to this list.
-        max_evidence_age: Refuse candidates whose discovery evidence is older than
-            this many seconds.
+        configuration: Tie-breaking preferences and evidence-age bound; defaults to
+            ``CapabilityResolverConfiguration()``.
     """
 
-    def __init__(
-        self, *, prefer: Sequence[Capability] = (), max_evidence_age: float | None = None
-    ) -> None:
-        if isinstance(prefer, (str, bytes)) or not all(
-            isinstance(item, Capability) for item in prefer
-        ):
-            raise TypeError("prefer must be a sequence of Capability values")
-        if max_evidence_age is not None and (
-            isinstance(max_evidence_age, bool)
-            or not isinstance(max_evidence_age, (int, float))
-            or not max_evidence_age > 0
-            or max_evidence_age == float("inf")
-        ):
-            raise ValueError("max_evidence_age must be a positive, finite number of seconds")
-        self._prefer = tuple(dict.fromkeys(prefer))
-        self._max_age = max_evidence_age
+    def __init__(self, configuration: CapabilityResolverConfiguration | None = None, /) -> None:
+        if configuration is None:
+            configuration = CapabilityResolverConfiguration()
+        if not isinstance(configuration, CapabilityResolverConfiguration):
+            raise TypeError("configuration must be a CapabilityResolverConfiguration")
+        self._prefer = tuple(configuration.prefer)
+        self._max_age = configuration.max_evidence_age
 
     def _score(self, policy: SandboxPolicy, candidate: Candidate) -> int:
         assert candidate.report is not None
@@ -142,18 +237,16 @@ class CapabilityResolver(BackendResolver):
             and evidence.state is CapabilityState.SUPPORTED
         )
 
-    async def resolve(self, policy: SandboxPolicy, candidates: Sequence[Candidate]) -> Backend:
+    async def resolve(self, request: ResolutionRequest, /) -> Backend:
         """Return the best satisfying candidate or explain every refusal."""
-        age = self._max_age
-        eligible = [
-            candidate
-            for candidate in candidates
-            if not candidate.unsatisfied(policy, max_evidence_age=age)
-        ]
+        if not isinstance(request, ResolutionRequest):
+            raise TypeError("request must be a ResolutionRequest")
+        policy, candidates = request.policy, request.candidates
+        requirement = PolicyRequirement(policy, self._max_age)
+        eligible = [candidate for candidate in candidates if not candidate.unsatisfied(requirement)]
         if not eligible:
             reasons = "; ".join(
-                f"#{index} {_name(candidate)}: "
-                f"{', '.join(candidate.unsatisfied(policy, max_evidence_age=age))}"
+                f"#{index} {_name(candidate)}: {', '.join(candidate.unsatisfied(requirement))}"
                 for index, candidate in enumerate(candidates, 1)
             )
             raise SandboxCapabilityError(f"no backend satisfies the policy ({reasons})")
@@ -178,46 +271,58 @@ async def _discover(backend: Backend) -> Candidate:
     return Candidate(backend, report)
 
 
-async def select_backend(
-    policy: SandboxPolicy,
-    backends: Sequence[Backend],
-    *,
-    resolver: BackendResolver | None = None,
-) -> Backend:
-    """Discover every backend concurrently and let ``resolver`` choose one.
+@dataclass(frozen=True, slots=True)
+class BackendSelectionRequest:
+    """The policy and constructed backends passed to :func:`select_backend`.
 
-    Args:
+    Attributes:
         policy: The policy the chosen backend must enforce.
-        backends: Constructed candidate backends, in preference order.
+        backends: 1 to 64 distinct constructed candidate backends, in preference
+            order; normalized to a tuple.
         resolver: Defaults to ``CapabilityResolver()``.
+    """
+
+    policy: SandboxPolicy
+    backends: Sequence[Backend]
+    resolver: BackendResolver | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+        if isinstance(self.backends, (str, bytes)) or not isinstance(self.backends, Sequence):
+            raise TypeError("backends must be a sequence of Backend")
+        backends = tuple(self.backends)
+        if not backends or len(backends) > MAX_CANDIDATES:
+            raise ValueError(f"backends must contain 1 to {MAX_CANDIDATES} candidates")
+        if not all(isinstance(backend, Backend) for backend in backends):
+            raise TypeError("backends must contain Backend instances")
+        if len({id(backend) for backend in backends}) != len(backends):
+            raise ValueError("backends must not repeat a backend instance")
+        if self.resolver is not None and not isinstance(self.resolver, BackendResolver):
+            raise TypeError("resolver must be a BackendResolver")
+        object.__setattr__(self, "backends", backends)
+
+
+async def select_backend(request: BackendSelectionRequest, /) -> Backend:
+    """Discover every backend concurrently and let the resolver choose one.
 
     Returns:
-        One of ``backends``; pass it to ``SandboxConfiguration(backend=...)``. Its ``prepare()``
-        still validates the full policy.
+        One of ``request.backends``; pass it to ``SandboxConfiguration(backend=...)``.
+        Its ``prepare()`` still validates the full policy.
 
     Raises:
         SandboxCapabilityError: No candidate satisfies the policy.
-        TypeError: The arguments are invalid, or the resolver returned a backend
-            that is not one of the candidates.
+        TypeError: ``request`` is not a :class:`BackendSelectionRequest`, or the
+            resolver returned a backend that is not one of the candidates.
     """
-    if not isinstance(policy, SandboxPolicy):
-        raise TypeError("policy must be a SandboxPolicy")
-    if isinstance(backends, (str, bytes)) or not isinstance(backends, Sequence):
-        raise TypeError("backends must be a sequence of Backend")
-    candidates_in = tuple(backends)
-    if not candidates_in or len(candidates_in) > MAX_CANDIDATES:
-        raise ValueError(f"backends must contain 1 to {MAX_CANDIDATES} candidates")
-    if not all(isinstance(backend, Backend) for backend in candidates_in):
-        raise TypeError("backends must contain Backend instances")
-    if len({id(backend) for backend in candidates_in}) != len(candidates_in):
-        raise ValueError("backends must not repeat a backend instance")
-    chosen_resolver = resolver if resolver is not None else CapabilityResolver()
-    if not isinstance(chosen_resolver, BackendResolver):
-        raise TypeError("resolver must be a BackendResolver")
+    if not isinstance(request, BackendSelectionRequest):
+        raise TypeError("request must be a BackendSelectionRequest")
+    candidates_in = tuple(request.backends)
+    resolver = request.resolver if request.resolver is not None else CapabilityResolver()
     async with asyncio.TaskGroup() as group:
         tasks = [group.create_task(_discover(backend)) for backend in candidates_in]
     candidates = tuple(task.result() for task in tasks)
-    chosen = await chosen_resolver.resolve(policy, candidates)
+    chosen = await resolver.resolve(ResolutionRequest(request.policy, candidates))
     if not any(chosen is backend for backend in candidates_in):
         raise TypeError("the resolver returned a backend that is not one of the candidates")
     return chosen

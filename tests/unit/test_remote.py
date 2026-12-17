@@ -48,6 +48,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     NetworkAccess,
+    QuotaConfiguration,
     QuotaResourceController,
     ResourceBudget,
     ResourceUsage,
@@ -3456,7 +3457,7 @@ def test_unknown_remote_acceptance_can_be_reconciled_without_replaying_work(
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
-            controller = QuotaResourceController(max_instances=1)
+            controller = QuotaResourceController(QuotaConfiguration(max_instances=1))
             remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
             sandbox = Sandbox(SandboxConfiguration(backend=remote, resource_controller=controller))
             with pytest.raises(TerminationVerificationError, match="acceptance"):
@@ -3504,7 +3505,7 @@ def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_pa
     async def check() -> None:
         backend = FailedPreparation()
         async with serving(tmp_path, backend) as server:
-            controller = QuotaResourceController(max_instances=1)
+            controller = QuotaResourceController(QuotaConfiguration(max_instances=1))
             sandbox = Sandbox(
                 SandboxConfiguration(
                     backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]),

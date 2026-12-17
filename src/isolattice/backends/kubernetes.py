@@ -36,7 +36,7 @@ from ..backend import (
     _cleanup_failed_preparation,
     _recovery_backend,
 )
-from ..commands import CommandRunner, SubprocessRunner
+from ..commands import CommandRequest, CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxBackendError,
     SandboxCapabilityError,
@@ -1748,15 +1748,17 @@ class _KubernetesSession(BackendSession):
         failure: BaseException | None = None
         try:
             process = await self._cluster.runner.spawn(
-                self._cluster.command(
-                    "attach",
-                    self._pod_name(boundary),
-                    f"--container={_CONTAINER}",
-                    "--stdin",
-                    "--quiet",
-                    f"--pod-running-timeout={math.ceil(self._cluster.startup_timeout)}s",
-                ),
-                stdin=True,
+                CommandRequest(
+                    self._cluster.command(
+                        "attach",
+                        self._pod_name(boundary),
+                        f"--container={_CONTAINER}",
+                        "--stdin",
+                        "--quiet",
+                        f"--pod-running-timeout={math.ceil(self._cluster.startup_timeout)}s",
+                    ),
+                    stdin=True,
+                )
             )
             if process.stdin is None or process.stdout is None:
                 raise SandboxBackendError("Kubernetes attach client has no stdin or output pipe")

@@ -9,13 +9,15 @@ of implementations.
 | --- | --- | --- |
 | `PolicyValidator` | `BaselinePolicyValidator` | `SandboxConfiguration(policy_validators=[...])`, before any backend work |
 | `ConfigurationProvider` | `MappingConfigurationProvider`, `TomlConfigurationProvider` | Your application, to look up named `SandboxPolicy` values |
-| `BackendResolver` | `CapabilityResolver` | `select_backend(policy, backends, resolver=...)` |
+| `BackendResolver` | `CapabilityResolver` | `select_backend(BackendSelectionRequest(policy, backends, resolver=...))` |
 | `ResourceController` | `QuotaResourceController` | `SandboxConfiguration(resource_controller=..., tenant=...)`, before any backend work |
 
 ```python
 import asyncio
 
 from isolattice import (
+    BackendSelectionRequest,
+    BaselinePolicyConfiguration,
     BaselinePolicyValidator,
     Capability,
     ExecutionRequest,
@@ -24,23 +26,24 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     TomlConfigurationProvider,
+    TomlConfigurationProviderConfiguration,
     select_backend,
 )
 
 
 async def main() -> None:
-    policies = TomlConfigurationProvider("policies.toml")
+    policies = TomlConfigurationProvider(TomlConfigurationProviderConfiguration("policies.toml"))
     policy = await policies.policy("untrusted")
-    backend = await select_backend(
+    backend = await select_backend(BackendSelectionRequest(
         policy,
         [
             PodmanBackend(connection="primary", image="docker.io/library/alpine:3.22"),
             PodmanBackend(connection="fallback", image="docker.io/library/alpine:3.22"),
         ],
-    )
-    baseline = BaselinePolicyValidator(
+    ))
+    baseline = BaselinePolicyValidator(BaselinePolicyConfiguration(
         required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
-    )
+    ))
     async with Sandbox(SandboxConfiguration(backend=backend, policy_validators=[baseline])) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "ok")))
@@ -83,7 +86,9 @@ graceful_timeout = 1
 - **Contract versions.** Every extension point derives from `ExtensionPoint` and
   carries `contract_version` (default `CONTRACT_VERSION = 2`). Version 2 requires
   retry-safe backend session and resource-claim cleanup. `Backend` and
-  `BackendSession` publish version 4. Version 3 added durable recovery, and
+  `BackendSession` publish version 4; `ArtifactStore`, `ArtifactVerifier`,
+  `Redactor`, `CommandRunner` and `BackendResolver` publish version 3, whose
+  methods take one request object. For backends, version 3 added durable recovery, and
   version 4 makes every backend operation take one typed request object
   (`PreparationRequest`, `BoundaryCreationRequest`,
   `BoundaryTerminationRequest` and so on) as its only positional argument. A recoverable
@@ -98,8 +103,8 @@ graceful_timeout = 1
   `CONTRACT_VERSION` follows future upgrades rather than pinning the written-for
   version. Unpinned implementations inherit the current version and must be audited
   for compatibility before use; a matching pin is not itself proof of conformance.
-- **Trusted loading.** `load_trusted_plugin("package.module:Class", base=...,
-  trusted={...})` refuses any reference not on your explicit allowlist *before*
+- **Trusted loading.** `load_trusted_plugin(PluginLoadRequest("package.module:Class",
+  base=..., trusted={...}))` refuses any reference not on your explicit allowlist *before*
   importing it, then requires a concrete subclass of `base`. Importing runs the
   module's code with your process's privileges, so only list code you trust.
 
@@ -111,9 +116,13 @@ graceful_timeout = 1
 
 ::: isolattice.load_trusted_plugin
 
+::: isolattice.PluginLoadRequest
+
 ::: isolattice.PolicyValidator
 
 ::: isolattice.BaselinePolicyValidator
+
+::: isolattice.BaselinePolicyConfiguration
 
 ::: isolattice.ConfigurationProvider
 
@@ -121,17 +130,31 @@ graceful_timeout = 1
 
 ::: isolattice.TomlConfigurationProvider
 
+::: isolattice.TomlConfigurationProviderConfiguration
+
 ::: isolattice.policy_from_mapping
 
 ::: isolattice.BackendResolver
 
+::: isolattice.ResolutionRequest
+
 ::: isolattice.CapabilityResolver
+
+::: isolattice.CapabilityResolverConfiguration
 
 ::: isolattice.Candidate
 
 ::: isolattice.select_backend
 
+::: isolattice.BackendSelectionRequest
+
 ::: isolattice.policy_compatibility
+
+::: isolattice.CompatibilityRequest
+
+::: isolattice.PolicyRequirement
+
+::: isolattice.EvidenceFreshness
 
 ## Quotas
 
@@ -143,9 +166,14 @@ only after verified cleanup. Quotas count enforced limits, not measured use, and
 in-process: a fleet-wide quota needs a shared controller.
 
 ```python
-from isolattice import QuotaResourceController, Sandbox, SandboxConfiguration
+from isolattice import (
+    QuotaConfiguration,
+    QuotaResourceController,
+    Sandbox,
+    SandboxConfiguration,
+)
 
-quotas = QuotaResourceController(max_instances=4, max_memory_bytes=2 * 1024**3)
+quotas = QuotaResourceController(QuotaConfiguration(max_instances=4, max_memory_bytes=2 * 1024**3))
 sandbox = Sandbox(SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="team-a"))
 ```
 
@@ -153,4 +181,8 @@ sandbox = Sandbox(SandboxConfiguration(backend=backend, resource_controller=quot
 
 ::: isolattice.QuotaResourceController
 
+::: isolattice.QuotaConfiguration
+
 ::: isolattice.ResourceClaim
+
+::: isolattice.ResourceClaimRequest

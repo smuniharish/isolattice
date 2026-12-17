@@ -42,6 +42,17 @@
   `AuditLogConfiguration`; `verify_audit_log()` takes an `AuditLogVerification`;
   `FanOutEventSink` takes one sequence of sinks. Secrets and HMAC keys are
   excluded from `repr()`.
+- Advance `BackendResolver` and `CommandRunner` contracts to version 3:
+  `resolve()` takes a `ResolutionRequest` and `spawn()` a `CommandRequest`,
+  which rejects a string, empty or NUL-containing argv. `select_backend()` takes a
+  `BackendSelectionRequest`, `policy_compatibility()` a `CompatibilityRequest`,
+  `Candidate.unsatisfied()` a `PolicyRequirement` and `BackendReport.is_fresh()`
+  an `EvidenceFreshness`. `CapabilityResolver`, `BaselinePolicyValidator`,
+  `TomlConfigurationProvider` and `QuotaResourceController` take
+  `CapabilityResolverConfiguration`, `BaselinePolicyConfiguration`,
+  `TomlConfigurationProviderConfiguration` and `QuotaConfiguration`;
+  `ResourceClaim.from_policy()` takes a `ResourceClaimRequest` and
+  `load_trusted_plugin()` a `PluginLoadRequest`.
 
 ## 0.3.1
 

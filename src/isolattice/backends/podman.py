@@ -36,7 +36,7 @@ from ..backend import (
     _cleanup_failed_preparation,
     _recovery_backend,
 )
-from ..commands import CommandRunner, SubprocessRunner
+from ..commands import CommandRequest, CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
     SandboxBackendError,
@@ -1995,7 +1995,7 @@ class _PodmanSession(BackendSession):
         try:
             async with asyncio.timeout(self._engine.command_timeout):
                 process = await self._engine.runner.spawn(
-                    self._engine.command(*args), stdin=request.stdin is not None
+                    CommandRequest(self._engine.command(*args), stdin=request.stdin is not None)
                 )
                 if self._limits.controllers:
                     if process.stdout is None:
@@ -2078,14 +2078,18 @@ class _PodmanSession(BackendSession):
         mark = self._marks[boundary.boundary_id]
         try:
             return await self._engine.runner.spawn(
-                (
-                    self._engine.helper_interpreter,
-                    "-I",
-                    str(_LOG_FILTER),
-                    "" if mark is None else str(mark),
-                    *self._engine.command("logs", "--follow", "--timestamps", boundary.boundary_id),
-                ),
-                stdin=False,
+                CommandRequest(
+                    (
+                        self._engine.helper_interpreter,
+                        "-I",
+                        str(_LOG_FILTER),
+                        "" if mark is None else str(mark),
+                        *self._engine.command(
+                            "logs", "--follow", "--timestamps", boundary.boundary_id
+                        ),
+                    ),
+                    stdin=False,
+                )
             )
         except OSError as error:
             raise SandboxExecutionError(

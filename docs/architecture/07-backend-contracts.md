@@ -87,12 +87,12 @@ progress on every retry.
 | Class | Methods | Purpose |
 | --- | --- | --- |
 | `TerminationDriver` | `observe()`, `signal(*, force)`, `remove()`, `exists()` | Identity-bound control used by `terminate_boundary()`; see the [termination engine](11-termination-engine.md) |
-| `CommandRunner` | `spawn(argv, *, stdin)` | Starts engine clients for Podman, Docker and Kubernetes; `SubprocessRunner` is the default |
+| `CommandRunner` | `spawn(CommandRequest)` | Starts engine clients for Podman, Docker and Kubernetes; `SubprocessRunner` is the default |
 | `ArtifactStore` | `publish`, `fetch(..., max_bytes)`, `exists`, `delete` | Stores snapshots and checkpoints; see [snapshots](13-snapshot-architecture.md) |
 | `EventSink` | `emit(event)` | Receives redacted lifecycle events; see [observability](18-observability.md) |
 | `PolicyValidator` | `validate(policy)` | Organisation baseline checked by `Sandbox.create()` before backend work; can only refuse |
 | `ConfigurationProvider` | `policy(name)`, `names()` | Supplies named policies; `TomlConfigurationProvider` parses strictly |
-| `BackendResolver` | `resolve(policy, candidates)` | Chooses among discovered backends for `select_backend()`; advisory only |
+| `BackendResolver` | `resolve(ResolutionRequest)` | Chooses among discovered backends for `select_backend()`; advisory only |
 
 Every extension point derives from `ExtensionPoint` and has a `contract_version`.
 An implementation that pins a different version is refused when its class is

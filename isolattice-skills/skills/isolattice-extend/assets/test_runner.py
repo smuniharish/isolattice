@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING, override
+from typing import override
 
 import pytest
 from runner_template import AccountingRunner
 
-from isolattice import CommandRunner, SubprocessRunner
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from isolattice import CommandRequest, CommandRunner, SubprocessRunner
 
 
 class RecordingRunner(CommandRunner):
@@ -20,9 +17,9 @@ class RecordingRunner(CommandRunner):
         self.calls: list[tuple[tuple[str, ...], bool]] = []
 
     @override
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
-        self.calls.append((tuple(argv), stdin))
-        return await SubprocessRunner().spawn(argv, stdin=stdin)
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        self.calls.append((tuple(request.argv), request.stdin))
+        return await SubprocessRunner().spawn(request)
 
 
 def test_argv_and_stdin_reach_the_inner_runner_unchanged() -> None:
@@ -31,7 +28,7 @@ def test_argv_and_stdin_reach_the_inner_runner_unchanged() -> None:
     argv = (sys.executable, "-c", "print('ok')")
 
     async def scenario() -> bytes:
-        process = await runner.spawn(argv, stdin=False)
+        process = await runner.spawn(CommandRequest(argv, stdin=False))
         stdout, _ = await process.communicate()
         return stdout
 
@@ -45,7 +42,7 @@ def test_the_default_runner_gives_a_stdin_pipe_when_asked() -> None:
     argv = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
 
     async def scenario() -> bytes:
-        process = await runner.spawn(argv, stdin=True)
+        process = await runner.spawn(CommandRequest(argv, stdin=True))
         stdout, _ = await process.communicate(b"hello")
         return stdout
 

@@ -8,20 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING, override
+from typing import override
 
 import pytest
 
-from isolattice import CommandRunner, SandboxBackendError, SubprocessRunner
+from isolattice import CommandRequest, CommandRunner, SandboxBackendError, SubprocessRunner
 from isolattice.backends import _cli
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 class MissingExecutableRunner(CommandRunner):
     @override
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        argv = request.argv
         raise FileNotFoundError(argv[0])
 
 

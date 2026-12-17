@@ -70,7 +70,7 @@ from .models import (
     validate_artifact_key,
 )
 from .observability import InstanceDiagnostics, SandboxDiagnostics, SandboxHealth
-from .quotas import ResourceClaim, ResourceController, validate_tenant
+from .quotas import ResourceClaim, ResourceClaimRequest, ResourceController, validate_tenant
 from .resolution import unmet_preferences
 from .storage import (
     ArtifactFetch,
@@ -2045,7 +2045,9 @@ class Sandbox:
         sandbox_id = admission.sandbox_id
         claim: ResourceClaim | None = None
         if self._resource_controller is not None:
-            claim = ResourceClaim.from_policy(self._tenant, sandbox_id, selected)
+            claim = ResourceClaim.from_policy(
+                ResourceClaimRequest(self._tenant, sandbox_id, selected)
+            )
             await self._resource_controller.acquire(claim)
         try:
             session = await self._backend.prepare(PreparationRequest(selected, sandbox_id))

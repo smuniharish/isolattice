@@ -31,16 +31,24 @@ from .backends import (
     WindowsAppContainerBackend,
     WindowsJobBackend,
 )
-from .commands import CommandRunner, SubprocessRunner
+from .commands import CommandRequest, CommandRunner, SubprocessRunner
 from .configuration import (
+    BaselinePolicyConfiguration,
     BaselinePolicyValidator,
     ConfigurationProvider,
     MappingConfigurationProvider,
     PolicyValidator,
     TomlConfigurationProvider,
+    TomlConfigurationProviderConfiguration,
     policy_from_mapping,
 )
-from .contracts import CONTRACT_VERSION, ExtensionPoint, extension_points, load_trusted_plugin
+from .contracts import (
+    CONTRACT_VERSION,
+    ExtensionPoint,
+    PluginLoadRequest,
+    extension_points,
+    load_trusted_plugin,
+)
 from .errors import (
     BackendPreparationError,
     SandboxArtifactError,
@@ -69,6 +77,7 @@ from .models import (
     CheckpointRestoreRequest,
     EgressRule,
     EnvironmentInheritanceRequest,
+    EvidenceFreshness,
     ExecutionRequest,
     ExecutionResult,
     NetworkAccess,
@@ -106,11 +115,22 @@ from .observability import (
     SecretRedactorConfiguration,
     verify_audit_log,
 )
-from .quotas import QuotaResourceController, ResourceClaim, ResourceController
+from .quotas import (
+    QuotaConfiguration,
+    QuotaResourceController,
+    ResourceClaim,
+    ResourceClaimRequest,
+    ResourceController,
+)
 from .resolution import (
     BackendResolver,
+    BackendSelectionRequest,
     Candidate,
     CapabilityResolver,
+    CapabilityResolverConfiguration,
+    CompatibilityRequest,
+    PolicyRequirement,
+    ResolutionRequest,
     policy_compatibility,
     select_backend,
 )
@@ -170,7 +190,9 @@ __all__ = [
     "BackendPreparationError",
     "BackendReport",
     "BackendResolver",
+    "BackendSelectionRequest",
     "BackendSession",
+    "BaselinePolicyConfiguration",
     "BaselinePolicyValidator",
     "BindMount",
     "Boundary",
@@ -185,10 +207,13 @@ __all__ = [
     "Capability",
     "CapabilityEvidence",
     "CapabilityResolver",
+    "CapabilityResolverConfiguration",
     "CapabilityState",
     "CheckpointRequest",
     "CheckpointRestoreRequest",
+    "CommandRequest",
     "CommandRunner",
+    "CompatibilityRequest",
     "ConfigurationProvider",
     "DockerBackend",
     "DriverTerminationRequest",
@@ -196,6 +221,7 @@ __all__ = [
     "EnvironmentInheritanceRequest",
     "EventKind",
     "EventSink",
+    "EvidenceFreshness",
     "ExecutionHandle",
     "ExecutionRequest",
     "ExecutionResult",
@@ -214,10 +240,13 @@ __all__ = [
     "NetworkAccess",
     "Observation",
     "OutputChunk",
+    "PluginLoadRequest",
     "PodmanBackend",
+    "PolicyRequirement",
     "PolicyValidator",
     "PreparationRequest",
     "PythonExecutionRequest",
+    "QuotaConfiguration",
     "QuotaResourceController",
     "ReconciliationRequest",
     "RecordingEventSink",
@@ -233,8 +262,10 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "RegexRedactorConfiguration",
+    "ResolutionRequest",
     "ResourceBudget",
     "ResourceClaim",
+    "ResourceClaimRequest",
     "ResourceController",
     "ResourceUsage",
     "RestartPolicy",
@@ -274,6 +305,7 @@ __all__ = [
     "TerminationReport",
     "TerminationVerificationError",
     "TomlConfigurationProvider",
+    "TomlConfigurationProviderConfiguration",
     "TransportProtocol",
     "WindowsAppContainerBackend",
     "WindowsJobBackend",

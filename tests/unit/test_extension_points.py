@@ -23,6 +23,7 @@ from isolattice import (
     ArtifactManifest,
     ArtifactPublication,
     ArtifactStore,
+    CommandRequest,
     CommandRunner,
     EventKind,
     LocalArtifactStore,
@@ -968,14 +969,18 @@ def test_subprocess_runner_pipes_and_validates() -> None:
     async def check() -> None:
         runner: CommandRunner = SubprocessRunner()
         with pytest.raises(ValueError, match="argv"):
-            await runner.spawn([], stdin=False)
+            await runner.spawn(CommandRequest([], stdin=False))
         process = await runner.spawn(
-            [sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], stdin=True
+            CommandRequest(
+                [sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], stdin=True
+            )
         )
         stdout, stderr = await process.communicate(b"hello")
         assert (process.returncode, stdout.strip(), stderr) == (0, b"HELLO", b"")
         process = await runner.spawn(
-            [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"], stdin=False
+            CommandRequest(
+                [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"], stdin=False
+            )
         )
         stdout, _ = await process.communicate()
         assert stdout.strip() == b"''"

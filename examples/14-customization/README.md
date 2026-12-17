@@ -23,13 +23,13 @@ or imported automatically.
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `SandboxConfiguration(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
 | `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServer(backend, authenticator)` |
-| `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(...)` | `SandboxConfiguration(policy_validators=[...])` |
-| `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(path)` | Your application |
-| `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(prefer=...)` | `select_backend(policy, backends, resolver=...)` |
+| `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(BaselinePolicyConfiguration(...))` | `SandboxConfiguration(policy_validators=[...])` |
+| `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))` | Your application |
+| `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(CapabilityResolverConfiguration(prefer=...))` | `select_backend(BackendSelectionRequest(policy, backends, resolver=...))` |
 
 Every extension point derives from `ExtensionPoint` and carries a `contract_version`;
 pinning a different version fails when the class is defined.
-`load_trusted_plugin("pkg.mod:Class", base=..., trusted={...})` imports an
+`load_trusted_plugin(PluginLoadRequest("pkg.mod:Class", base=..., trusted={...}))` imports an
 implementation only if its reference is on your explicit allowlist.
 
 ## Prerequisites

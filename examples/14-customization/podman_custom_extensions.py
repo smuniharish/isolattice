@@ -15,7 +15,7 @@ import os
 import sqlite3
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import override
 
 from isolattice import (
     ArtifactFetch,
@@ -23,6 +23,7 @@ from isolattice import (
     ArtifactPublication,
     ArtifactStore,
     Capability,
+    CommandRequest,
     CommandRunner,
     ExecutionRequest,
     PodmanBackend,
@@ -34,9 +35,6 @@ from isolattice import (
     SubprocessRunner,
 )
 from isolattice.testing import check_artifact_store
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 CHUNK = 1024 * 1024
 
@@ -157,9 +155,9 @@ class CountingRunner(CommandRunner):
         self.starts: collections.Counter[str] = collections.Counter()
 
     @override
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
-        self.starts[Path(argv[0]).stem] += 1
-        return await self._inner.spawn(argv, stdin=stdin)
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        self.starts[Path(request.argv[0]).stem] += 1
+        return await self._inner.spawn(request)
 
 
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:

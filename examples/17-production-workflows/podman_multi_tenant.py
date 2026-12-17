@@ -16,6 +16,7 @@ import asyncio
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    QuotaConfiguration,
     QuotaResourceController,
     Sandbox,
     SandboxConfiguration,
@@ -31,7 +32,9 @@ POLICY = SandboxPolicy(memory_bytes=128 * MIB, max_concurrent_executions=1, exec
 
 
 async def main(connection: str, image: str) -> None:
-    quotas = QuotaResourceController(max_instances=2, max_memory_bytes=256 * MIB)
+    quotas = QuotaResourceController(
+        QuotaConfiguration(max_instances=2, max_memory_bytes=256 * MIB)
+    )
     backend = PodmanBackend(connection=connection, image=image)
     async with (
         Sandbox(

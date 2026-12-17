@@ -15,15 +15,18 @@ import math
 import re
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from .contracts import ExtensionPoint
 from .errors import SandboxQuotaError
+from .models import SandboxPolicy
 
-if TYPE_CHECKING:
-    from .models import SandboxPolicy
-
-__all__ = ["QuotaResourceController", "ResourceClaim", "ResourceController"]
+__all__ = [
+    "QuotaConfiguration",
+    "QuotaResourceController",
+    "ResourceClaim",
+    "ResourceClaimRequest",
+    "ResourceController",
+]
 
 _TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 
@@ -66,12 +69,15 @@ class ResourceClaim:
             raise ValueError("cpu_cores must be a positive number or None")
 
     @classmethod
-    def from_policy(cls, tenant: str, sandbox_id: str, policy: SandboxPolicy) -> ResourceClaim:
+    def from_policy(cls, request: ResourceClaimRequest, /) -> ResourceClaim:
         """Derive the worst-case claim a policy permits.
 
         An instance budget bounds every concurrent execution together; otherwise
         each per-execution limit is multiplied by ``max_concurrent_executions``.
         """
+        if not isinstance(request, ResourceClaimRequest):
+            raise TypeError("request must be a ResourceClaimRequest")
+        tenant, sandbox_id, policy = request.tenant, request.sandbox_id, request.policy
         budget = policy.instance_budget
         concurrency = policy.max_concurrent_executions
 
@@ -87,6 +93,28 @@ class ResourceClaim:
             cpu_cores=scaled(policy.cpu_cores, budget.cpu_cores if budget else None),
             processes=scaled(policy.process_limit, budget.process_limit if budget else None),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceClaimRequest:
+    """The instance whose worst-case claim :meth:`ResourceClaim.from_policy` derives.
+
+    Attributes:
+        tenant: The tenant the instance is charged to.
+        sandbox_id: The instance being admitted.
+        policy: The policy whose limits bound the claim.
+    """
+
+    tenant: str
+    sandbox_id: str
+    policy: SandboxPolicy
+
+    def __post_init__(self) -> None:
+        validate_tenant(self.tenant)
+        if not isinstance(self.sandbox_id, str) or not self.sandbox_id:
+            raise ValueError("sandbox_id must be a nonempty string")
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
 
 
 def validate_tenant(tenant: object) -> str:
@@ -124,6 +152,44 @@ class _Usage:
     processes: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class QuotaConfiguration:
+    """Per-tenant quotas for :class:`QuotaResourceController`; set at least one.
+
+    Attributes:
+        max_instances: Concurrent instances per tenant.
+        max_memory_bytes: Total claimed memory per tenant.
+        max_cpu_cores: Total claimed CPU per tenant.
+        max_processes: Total claimed processes per tenant.
+    """
+
+    max_instances: int | None = None
+    max_memory_bytes: int | None = None
+    max_cpu_cores: float | None = None
+    max_processes: int | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("max_instances", "max_memory_bytes", "max_processes"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ValueError(f"{name} must be a positive integer or None")
+        cpu = self.max_cpu_cores
+        if cpu is not None and (
+            isinstance(cpu, bool)
+            or not isinstance(cpu, (int, float))
+            or not math.isfinite(cpu)
+            or cpu <= 0
+        ):
+            raise ValueError("max_cpu_cores must be a positive number or None")
+        if (
+            self.max_instances is None
+            and self.max_memory_bytes is None
+            and cpu is None
+            and self.max_processes is None
+        ):
+            raise ValueError("a quota controller must set at least one quota")
+
+
 class QuotaResourceController(ResourceController):
     """Per-tenant quotas on instances and on the resources their policies permit.
 
@@ -131,45 +197,16 @@ class QuotaResourceController(ResourceController):
     claim without a limit for it is refused, since unbounded use cannot be counted.
 
     Args:
-        max_instances: Concurrent instances per tenant.
-        max_memory_bytes: Total claimed memory per tenant.
-        max_cpu_cores: Total claimed CPU per tenant.
-        max_processes: Total claimed processes per tenant.
+        configuration: The quotas; see :class:`QuotaConfiguration`.
     """
 
-    def __init__(
-        self,
-        *,
-        max_instances: int | None = None,
-        max_memory_bytes: int | None = None,
-        max_cpu_cores: float | None = None,
-        max_processes: int | None = None,
-    ) -> None:
-        for name, value in (
-            ("max_instances", max_instances),
-            ("max_memory_bytes", max_memory_bytes),
-            ("max_processes", max_processes),
-        ):
-            if value is not None and (type(value) is not int or value <= 0):
-                raise ValueError(f"{name} must be a positive integer or None")
-        if max_cpu_cores is not None and (
-            isinstance(max_cpu_cores, bool)
-            or not isinstance(max_cpu_cores, (int, float))
-            or not math.isfinite(max_cpu_cores)
-            or max_cpu_cores <= 0
-        ):
-            raise ValueError("max_cpu_cores must be a positive number or None")
-        if (
-            max_instances is None
-            and max_memory_bytes is None
-            and max_cpu_cores is None
-            and max_processes is None
-        ):
-            raise ValueError("a quota controller must set at least one quota")
-        self._max_instances = max_instances
-        self._max_memory = max_memory_bytes
-        self._max_cpu = max_cpu_cores
-        self._max_processes = max_processes
+    def __init__(self, configuration: QuotaConfiguration, /) -> None:
+        if not isinstance(configuration, QuotaConfiguration):
+            raise TypeError("configuration must be a QuotaConfiguration")
+        self._max_instances = configuration.max_instances
+        self._max_memory = configuration.max_memory_bytes
+        self._max_cpu = configuration.max_cpu_cores
+        self._max_processes = configuration.max_processes
         self._usage: dict[str, _Usage] = {}
         self._claims: dict[str, ResourceClaim] = {}
         self._lock = asyncio.Lock()

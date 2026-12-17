@@ -10,11 +10,10 @@ from collections import Counter
 from pathlib import PurePath
 from typing import TYPE_CHECKING, override
 
-from isolattice import CommandRunner, SubprocessRunner
+from isolattice import CommandRequest, CommandRunner, SubprocessRunner
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Sequence
 
 
 class AccountingRunner(CommandRunner):
@@ -28,7 +27,7 @@ class AccountingRunner(CommandRunner):
         self.spawned: Counter[str] = Counter()
 
     @override
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
         # Count only the executable name: the rest of argv can carry workload values.
-        self.spawned[PurePath(argv[0]).stem] += 1
-        return await self._inner.spawn(argv, stdin=stdin)
+        self.spawned[PurePath(request.argv[0]).stem] += 1
+        return await self._inner.spawn(request)

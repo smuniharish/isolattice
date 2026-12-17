@@ -19,12 +19,15 @@ from isolattice import (
     Backend,
     BackendReport,
     BackendResolver,
+    BackendSelectionRequest,
     BackendSession,
+    BaselinePolicyConfiguration,
     BaselinePolicyValidator,
     Candidate,
     Capability,
     CapabilityEvidence,
     CapabilityResolver,
+    CapabilityResolverConfiguration,
     CapabilityState,
     CommandRunner,
     ConfigurationProvider,
@@ -33,9 +36,11 @@ from isolattice import (
     ExtensionPoint,
     MappingConfigurationProvider,
     NetworkAccess,
+    PluginLoadRequest,
     PodmanBackend,
     PolicyValidator,
     Redactor,
+    ResolutionRequest,
     ResourceBudget,
     ResourceController,
     Sandbox,
@@ -46,6 +51,7 @@ from isolattice import (
     TerminationDriver,
     TerminationPolicy,
     TomlConfigurationProvider,
+    TomlConfigurationProviderConfiguration,
     TransportProtocol,
     extension_points,
     load_trusted_plugin,
@@ -61,7 +67,7 @@ from isolattice.testing import (
 from tests.unit.test_async_runtime import FakeBackend, FakeSession
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator
     from pathlib import Path
 
     from isolattice.backend import PreparationRequest
@@ -113,7 +119,9 @@ def test_every_public_extension_point_is_versioned() -> None:
         ArtifactStore: 3,
         ArtifactVerifier: 3,
         Backend: 4,
+        BackendResolver: 3,
         BackendSession: 4,
+        CommandRunner: 3,
         Redactor: 3,
     }
     for point in (
@@ -137,7 +145,9 @@ def test_every_public_extension_point_is_versioned() -> None:
         assert ExtensionPoint in point.__bases__, point
         assert point.contract_version == bumped.get(point, CONTRACT_VERSION), point
     assert extension_points(PodmanBackend) == (Backend,)
-    assert extension_points(BaselinePolicyValidator()) == (PolicyValidator,)
+    assert extension_points(BaselinePolicyValidator(BaselinePolicyConfiguration())) == (
+        PolicyValidator,
+    )
 
 
 def test_matching_contract_pins_are_accepted() -> None:
@@ -209,18 +219,22 @@ def plugin_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[s
 def test_trusted_plugins_load_explicitly(plugin_module: str) -> None:
     strict = f"{plugin_module}:Strict"
     nested = f"{plugin_module}:Holder.Nested"
-    loaded = load_trusted_plugin(strict, base=PolicyValidator, trusted={strict, nested})
+    loaded = load_trusted_plugin(
+        PluginLoadRequest(strict, base=PolicyValidator, trusted={strict, nested})
+    )
     assert loaded.__name__ == "Strict"
     assert issubclass(loaded, PolicyValidator)
-    assert load_trusted_plugin(nested, base=PolicyValidator, trusted=[nested]).__name__ == (
-        "Nested"
-    )
+    assert load_trusted_plugin(
+        PluginLoadRequest(nested, base=PolicyValidator, trusted=[nested])
+    ).__name__ == ("Nested")
 
 
 def test_untrusted_plugins_are_refused_before_import(plugin_module: str) -> None:
     reference = f"{plugin_module}:Strict"
     with pytest.raises(PermissionError, match="trusted allowlist"):
-        load_trusted_plugin(reference, base=PolicyValidator, trusted={f"{plugin_module}:Other"})
+        load_trusted_plugin(
+            PluginLoadRequest(reference, base=PolicyValidator, trusted={f"{plugin_module}:Other"})
+        )
     assert plugin_module not in sys.modules
 
 
@@ -238,7 +252,7 @@ def test_plugin_type_checks(
 ) -> None:
     reference = plugin_module + suffix
     with pytest.raises(error, match=match):
-        load_trusted_plugin(reference, base=base, trusted={reference})
+        load_trusted_plugin(PluginLoadRequest(reference, base=base, trusted={reference}))
 
 
 @pytest.mark.parametrize(
@@ -256,7 +270,7 @@ def test_plugin_arguments_are_validated(
     reference: str, base: type, trusted: object, error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        load_trusted_plugin(reference, base=base, trusted=trusted)  # pyrefly: ignore[bad-argument-type]
+        load_trusted_plugin(PluginLoadRequest(reference, base=base, trusted=trusted))  # pyrefly: ignore[bad-argument-type]
 
 
 # Configuration
@@ -352,7 +366,7 @@ def test_toml_provider_reads_named_policies(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    provider = TomlConfigurationProvider(path)
+    provider = TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))
 
     async def check() -> None:
         await check_configuration_provider(provider)
@@ -385,18 +399,22 @@ def test_toml_provider_refuses_whole_invalid_files(
     path = tmp_path / "policies.toml"
     path.write_text(content, encoding="utf-8")
     with pytest.raises(error, match=match):
-        asyncio.run(TomlConfigurationProvider(path).names())
+        asyncio.run(TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path)).names())
 
 
 def test_toml_provider_bounds_the_file_size(tmp_path: Path) -> None:
     path = tmp_path / "policies.toml"
     path.write_text("# " + "x" * 200 + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="larger than 64 bytes"):
-        asyncio.run(TomlConfigurationProvider(path, max_bytes=64).names())
+        asyncio.run(
+            TomlConfigurationProvider(
+                TomlConfigurationProviderConfiguration(path, max_bytes=64)
+            ).names()
+        )
     with pytest.raises(ValueError, match="max_bytes"):
-        TomlConfigurationProvider(path, max_bytes=0)
+        TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path, max_bytes=0))
     with pytest.raises(TypeError):
-        TomlConfigurationProvider(3)  # pyrefly: ignore[bad-argument-type]
+        TomlConfigurationProvider(TomlConfigurationProviderConfiguration(3))  # pyrefly: ignore[bad-argument-type]
 
 
 def test_mapping_provider_and_its_conformance() -> None:
@@ -423,11 +441,13 @@ def test_mapping_provider_and_its_conformance() -> None:
 
 def test_baseline_validator_lists_every_violation() -> None:
     baseline = BaselinePolicyValidator(
-        required_capabilities=(Capability.PROCESS_ISOLATION,),
-        allowed_network=(NetworkAccess.NONE,),
-        max_execution_timeout=60,
-        max_memory_bytes=1024**3,
-        require_read_only_root=True,
+        BaselinePolicyConfiguration(
+            required_capabilities=(Capability.PROCESS_ISOLATION,),
+            allowed_network=(NetworkAccess.NONE,),
+            max_execution_timeout=60,
+            max_memory_bytes=1024**3,
+            require_read_only_root=True,
+        )
     )
     good = SandboxPolicy(
         required_capabilities=(Capability.PROCESS_ISOLATION,), memory_bytes=512 * 1024**2
@@ -461,7 +481,7 @@ def test_baseline_validator_lists_every_violation() -> None:
 )
 def test_baseline_validator_configuration(kwargs: dict[str, object]) -> None:
     with pytest.raises((TypeError, ValueError)):
-        BaselinePolicyValidator(**kwargs)  # pyrefly: ignore[bad-argument-type]
+        BaselinePolicyConfiguration(**kwargs)  # pyrefly: ignore[bad-argument-type]
 
 
 def test_validator_conformance_detects_wrong_decisions() -> None:
@@ -473,7 +493,7 @@ def test_validator_conformance_detects_wrong_decisions() -> None:
         check_policy_validator(AdmitsAll(), admitted=[], refused=[SandboxPolicy()])
     with pytest.raises(ConformanceError, match="refused"):
         check_policy_validator(
-            BaselinePolicyValidator(max_execution_timeout=1),
+            BaselinePolicyValidator(BaselinePolicyConfiguration(max_execution_timeout=1)),
             admitted=[SandboxPolicy()],
             refused=[],
         )
@@ -490,7 +510,7 @@ def test_sandbox_validators_refuse_before_backend_work() -> None:
 
     async def check() -> None:
         backend = FakeBackend(FakeSession())
-        baseline = BaselinePolicyValidator(max_execution_timeout=10)
+        baseline = BaselinePolicyValidator(BaselinePolicyConfiguration(max_execution_timeout=10))
         async with Sandbox(
             SandboxConfiguration(backend=backend, policy_validators=[baseline])
         ) as sandbox:
@@ -553,12 +573,15 @@ def test_select_backend_picks_the_first_satisfying_candidate() -> None:
 
     async def check() -> None:
         candidates = [weak, missing, broken, first, second]
-        assert await select_backend(policy, candidates) is first
+        assert await select_backend(BackendSelectionRequest(policy, candidates)) is first
         assert all(backend.discovered == 1 for backend in candidates)
-        preferred = CapabilityResolver(prefer=[Capability.PAUSE])
-        assert await select_backend(policy, candidates, resolver=preferred) is second
+        preferred = CapabilityResolver(CapabilityResolverConfiguration(prefer=[Capability.PAUSE]))
+        assert (
+            await select_backend(BackendSelectionRequest(policy, candidates, resolver=preferred))
+            is second
+        )
         with pytest.raises(SandboxCapabilityError) as raised:
-            await select_backend(policy, [weak, missing, broken])
+            await select_backend(BackendSelectionRequest(policy, [weak, missing, broken]))
         message = str(raised.value)
         assert "#1 weak: memory_limit is unsupported" in message
         assert "#2 missing: unavailable: not installed" in message
@@ -571,12 +594,14 @@ def test_resolvers_cannot_return_foreign_backends() -> None:
     stranger = ReportBackend("stranger")
 
     class Rogue(BackendResolver):
-        async def resolve(self, policy: SandboxPolicy, candidates: Sequence[Candidate]) -> Backend:
+        async def resolve(self, request: ResolutionRequest, /) -> Backend:
             return stranger
 
     async def check() -> None:
         with pytest.raises(TypeError, match="not one of the candidates"):
-            await select_backend(SandboxPolicy(), [ReportBackend("a")], resolver=Rogue())
+            await select_backend(
+                BackendSelectionRequest(SandboxPolicy(), [ReportBackend("a")], resolver=Rogue())
+            )
         report = await ReportBackend("a").discover()
         with pytest.raises(ConformanceError, match="not offered"):
             await check_backend_resolver(
@@ -603,12 +628,12 @@ def test_select_backend_validates_arguments(
     args: tuple[object, ...], kwargs: dict[str, object], error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        asyncio.run(select_backend(*args, **kwargs))  # pyrefly: ignore[bad-argument-type]
+        asyncio.run(select_backend(BackendSelectionRequest(*args, **kwargs)))  # pyrefly: ignore[bad-argument-type]
 
 
 def test_select_backend_refuses_repeated_candidates() -> None:
     backend = ReportBackend("a")
     with pytest.raises(ValueError, match="repeat"):
-        asyncio.run(select_backend(SandboxPolicy(), [backend, backend]))
+        asyncio.run(select_backend(BackendSelectionRequest(SandboxPolicy(), [backend, backend])))
     with pytest.raises(TypeError):
-        CapabilityResolver(prefer=["pause"])  # pyrefly: ignore[bad-argument-type]
+        CapabilityResolver(CapabilityResolverConfiguration(prefer=["pause"]))  # pyrefly: ignore[bad-argument-type]

@@ -170,9 +170,9 @@ the [event reference](../reference/events.md).
 ## Custom command runner
 
 Container backends start engine clients (`podman`, `docker`, `kubectl`) through a
-`CommandRunner`. Its single method, `spawn(argv, *, stdin)`, returns an
-`asyncio.subprocess.Process` with piped stdout and stderr, and a piped stdin when
-`stdin` is true. The backend owns the returned process: it bounds output, enforces
+`CommandRunner`. Its single method, `spawn(request)`, receives a
+`CommandRequest(argv, stdin)` and returns an `asyncio.subprocess.Process` with piped
+stdout and stderr, and a piped stdin when `request.stdin` is true. The backend owns the returned process: it bounds output, enforces
 deadlines, and kills and reaps it.
 
 This runner records every engine invocation without logging arguments, which can
@@ -184,7 +184,7 @@ import logging
 from collections.abc import Sequence
 from pathlib import PurePath
 
-from isolattice import CommandRunner, PodmanBackend, SubprocessRunner
+from isolattice import CommandRequest, CommandRunner, PodmanBackend, SubprocessRunner
 
 audit = logging.getLogger("myapp.engine-audit")
 
@@ -193,9 +193,10 @@ class AuditingRunner(CommandRunner):
     def __init__(self, inner: CommandRunner | None = None) -> None:
         self._inner = inner if inner is not None else SubprocessRunner()
 
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        argv = request.argv
         audit.info("engine client %s with %d arguments", PurePath(argv[0]).name, len(argv) - 1)
-        return await self._inner.spawn(argv, stdin=stdin)
+        return await self._inner.spawn(request)
 
 
 backend = PodmanBackend(

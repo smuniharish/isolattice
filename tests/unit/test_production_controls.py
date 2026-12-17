@@ -25,19 +25,30 @@ from isolattice import (
     ArtifactSignature,
     BackendPreparationError,
     BackendReport,
+    BackendSelectionRequest,
     Candidate,
     Capability,
     CapabilityEvidence,
     CapabilityResolver,
+    CapabilityResolverConfiguration,
     CapabilityState,
     CheckpointRequest,
     CheckpointRestoreRequest,
+    CommandRequest,
+    CompatibilityRequest,
     EventKind,
+    EventSink,
+    EvidenceFreshness,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
+    PluginLoadRequest,
+    PolicyRequirement,
+    QuotaConfiguration,
     QuotaResourceController,
+    ResolutionRequest,
     ResourceBudget,
     ResourceClaim,
+    ResourceClaimRequest,
     ResourceController,
     ResourceUsage,
     Sandbox,
@@ -67,7 +78,7 @@ from tests.unit.test_runtime_artifacts import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from isolattice.backend import Boundary
 
@@ -162,10 +173,10 @@ def test_report_freshness_and_future_evidence() -> None:
     now = 1_000_000.0
     fresh = report(observed_at=now - 5)
     assert fresh.age(now=now) == pytest.approx(5)
-    assert fresh.is_fresh(10, now=now)
-    assert not fresh.is_fresh(1, now=now)
-    assert not report(observed_at=now + 60).is_fresh(3600, now=now)
-    assert report().is_fresh(60)
+    assert fresh.is_fresh(EvidenceFreshness(10, now=now))
+    assert not fresh.is_fresh(EvidenceFreshness(1, now=now))
+    assert not report(observed_at=now + 60).is_fresh(EvidenceFreshness(3600, now=now))
+    assert report().is_fresh(EvidenceFreshness(60))
     with pytest.raises(ValueError, match="finite, nonnegative"):
         report(observed_at=float("nan"))
     with pytest.raises(TypeError, match="observed_at must be a number"):
@@ -175,15 +186,26 @@ def test_report_freshness_and_future_evidence() -> None:
 def test_policy_compatibility_explains_staleness_and_missing_evidence() -> None:
     policy = SandboxPolicy(required_capabilities=(Capability.CHECKPOINTS,))
     now = time.time()
-    assert policy_compatibility(policy, report((Capability.CHECKPOINTS,))) == ()
+    assert (
+        policy_compatibility(
+            CompatibilityRequest(PolicyRequirement(policy), report((Capability.CHECKPOINTS,)))
+        )
+        == ()
+    )
     stale = report((Capability.CHECKPOINTS,), observed_at=now - 600)
-    (reason,) = policy_compatibility(policy, stale, max_evidence_age=60, now=now)
+    (reason,) = policy_compatibility(
+        CompatibilityRequest(PolicyRequirement(policy, max_evidence_age=60, now=now), stale)
+    )
     assert "600s old" in reason
-    assert policy_compatibility(policy, report()) == ("checkpoints is unsupported",)
-    (unavailable,) = policy_compatibility(policy, report(available=False))
+    assert policy_compatibility(CompatibilityRequest(PolicyRequirement(policy), report())) == (
+        "checkpoints is unsupported",
+    )
+    (unavailable,) = policy_compatibility(
+        CompatibilityRequest(PolicyRequirement(policy), report(available=False))
+    )
     assert unavailable.startswith("unavailable")
     preferred = SandboxPolicy(preferred_capabilities=(Capability.CHECKPOINTS,))
-    assert policy_compatibility(preferred, report()) == ()
+    assert policy_compatibility(CompatibilityRequest(PolicyRequirement(preferred), report())) == ()
 
 
 def test_resolver_refuses_stale_evidence_and_scores_policy_preferences() -> None:
@@ -196,17 +218,25 @@ def test_resolver_refuses_stale_evidence_and_scores_policy_preferences() -> None
     policy = SandboxPolicy(preferred_capabilities=(Capability.CHECKPOINTS,))
 
     async def check() -> None:
-        assert await CapabilityResolver().resolve(SandboxPolicy(), candidates) is plain
-        assert await CapabilityResolver().resolve(policy, candidates) is checkpointing
+        assert (
+            await CapabilityResolver().resolve(ResolutionRequest(SandboxPolicy(), candidates))
+            is plain
+        )
+        assert (
+            await CapabilityResolver().resolve(ResolutionRequest(policy, candidates))
+            is checkpointing
+        )
         old = (Candidate(stale, report(observed_at=now - 3600)),)
         with pytest.raises(SandboxCapabilityError, match="old"):
-            await CapabilityResolver(max_evidence_age=60).resolve(SandboxPolicy(), old)
-        assert await CapabilityResolver().resolve(SandboxPolicy(), old) is stale
+            await CapabilityResolver(CapabilityResolverConfiguration(max_evidence_age=60)).resolve(
+                ResolutionRequest(SandboxPolicy(), old)
+            )
+        assert await CapabilityResolver().resolve(ResolutionRequest(SandboxPolicy(), old)) is stale
 
     asyncio.run(check())
     for invalid in (0, -1, float("inf"), True):
         with pytest.raises(ValueError, match="max_evidence_age"):
-            CapabilityResolver(max_evidence_age=invalid)
+            CapabilityResolver(CapabilityResolverConfiguration(max_evidence_age=invalid))
 
 
 def test_unmet_preferences_are_refused_unless_explicitly_accepted(tmp_path: Path) -> None:
@@ -259,7 +289,7 @@ def test_resource_claim_from_policy_uses_worst_case_limits() -> None:
         process_limit=16,
         max_concurrent_executions=3,
     )
-    claim = ResourceClaim.from_policy("team-a", "id", per_execution)
+    claim = ResourceClaim.from_policy(ResourceClaimRequest("team-a", "id", per_execution))
     assert (claim.memory_bytes, claim.cpu_cores, claim.processes) == (
         3 * 64 * 1024 * 1024,
         1.5,
@@ -270,8 +300,11 @@ def test_resource_claim_from_policy_uses_worst_case_limits() -> None:
         max_concurrent_executions=3,
         instance_budget=ResourceBudget(memory_bytes=100 * 1024 * 1024),
     )
-    assert ResourceClaim.from_policy("t", "id", budgeted).memory_bytes == 100 * 1024 * 1024
-    unbounded = ResourceClaim.from_policy("t", "id", SandboxPolicy())
+    assert (
+        ResourceClaim.from_policy(ResourceClaimRequest("t", "id", budgeted)).memory_bytes
+        == 100 * 1024 * 1024
+    )
+    unbounded = ResourceClaim.from_policy(ResourceClaimRequest("t", "id", SandboxPolicy()))
     assert (unbounded.memory_bytes, unbounded.cpu_cores, unbounded.processes) == (None,) * 3
     for tenant in ("", "-x", "a b", "x" * 129):
         with pytest.raises(ValueError, match="tenant"):
@@ -283,7 +316,7 @@ def test_resource_claim_from_policy_uses_worst_case_limits() -> None:
 
 
 def test_quota_controller_counts_per_tenant_and_refuses_unbounded_claims() -> None:
-    controller = QuotaResourceController(max_instances=2, max_memory_bytes=1000)
+    controller = QuotaResourceController(QuotaConfiguration(max_instances=2, max_memory_bytes=1000))
 
     async def check() -> None:
         first = ResourceClaim("a", "1", 600, None, None)
@@ -308,11 +341,11 @@ def test_quota_controller_counts_per_tenant_and_refuses_unbounded_claims() -> No
 
     asyncio.run(check())
     with pytest.raises(ValueError, match="at least one quota"):
-        QuotaResourceController()
+        QuotaConfiguration()
     with pytest.raises(ValueError, match="max_cpu_cores"):
-        QuotaResourceController(max_cpu_cores=0)
+        QuotaResourceController(QuotaConfiguration(max_cpu_cores=0))
     with pytest.raises(ValueError, match="max_instances"):
-        QuotaResourceController(max_instances=True)
+        QuotaResourceController(QuotaConfiguration(max_instances=True))
 
 
 @settings(max_examples=60, deadline=None)
@@ -325,7 +358,7 @@ def test_quota_controller_counts_per_tenant_and_refuses_unbounded_claims() -> No
 def test_quota_usage_never_exceeds_limits_and_returns_to_zero(
     steps: list[tuple[str, int, bool]],
 ) -> None:
-    controller = QuotaResourceController(max_instances=3, max_memory_bytes=1000)
+    controller = QuotaResourceController(QuotaConfiguration(max_instances=3, max_memory_bytes=1000))
 
     async def check() -> None:
         held: list[ResourceClaim] = []
@@ -456,7 +489,7 @@ def test_failed_claim_release_retains_ownership_for_retry() -> None:
 def test_slow_claim_release_is_bounded_and_not_started_twice() -> None:
     class GatedController(QuotaResourceController):
         def __init__(self) -> None:
-            super().__init__(max_instances=1)
+            super().__init__(QuotaConfiguration(max_instances=1))
             self.started = asyncio.Event()
             self.release_gate = asyncio.Event()
             self.calls = 0
@@ -1164,3 +1197,38 @@ def test_artifact_store_listing_defaults_to_unsupported() -> None:
 
     with pytest.raises(SandboxCapabilityError, match="cannot list"):
         asyncio.run(Minimal().list())
+
+
+@pytest.mark.parametrize(
+    ("build", "error"),
+    [
+        (lambda: CommandRequest("podman"), TypeError),
+        (lambda: CommandRequest(()), ValueError),
+        (lambda: CommandRequest(("pod\0man",)), ValueError),
+        (lambda: CommandRequest(("podman",), stdin=1), TypeError),  # pyrefly: ignore[bad-argument-type]
+        (lambda: ResolutionRequest(SandboxPolicy(), ("backend",)), TypeError),  # pyrefly: ignore[bad-argument-type]
+        (lambda: BackendSelectionRequest(SandboxPolicy(), ()), ValueError),
+        (lambda: EvidenceFreshness(-1.0), ValueError),
+        (lambda: EvidenceFreshness(1.0, now=float("nan")), TypeError),
+        (lambda: QuotaConfiguration(), ValueError),
+        (lambda: ResourceClaimRequest("", "sandbox", SandboxPolicy()), ValueError),
+        (lambda: PluginLoadRequest("a.b:C", base=EventSink, trusted="a.b:C"), TypeError),
+        (lambda: PluginLoadRequest("no-colon", base=EventSink, trusted={"no-colon"}), ValueError),
+    ],
+)
+def test_single_object_requests_reject_invalid_input(
+    build: Callable[[], object], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        build()
+
+
+def test_single_object_requests_normalize_mutable_input() -> None:
+    argv = ["podman", "info"]
+    command = CommandRequest(argv)
+    argv.append("--debug")
+    assert command.argv == ("podman", "info")
+    trusted = ["a.b:C"]
+    plugin = PluginLoadRequest("a.b:C", base=EventSink, trusted=trusted)
+    trusted.append("x.y:Z")
+    assert plugin.trusted == frozenset({"a.b:C"})

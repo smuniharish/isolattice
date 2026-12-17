@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
 from .._async import discard_remaining, raise_combined, raise_with_cleanup, settle
+from ..commands import CommandRequest
 from ..errors import SandboxBackendError, TerminationVerificationError
 
 if TYPE_CHECKING:
@@ -100,7 +101,7 @@ async def run_command(
     deadline = asyncio.get_running_loop().time() + timeout
     try:
         async with asyncio.timeout_at(deadline):
-            process = await runner.spawn(argv, stdin=stdin is not None)
+            process = await runner.spawn(CommandRequest(argv, stdin=stdin is not None))
     except TimeoutError as spawn_error:
         raise CommandError(
             f"{product} client startup for {operation} exceeded its deadline; "
@@ -196,7 +197,7 @@ async def transfer_command(
     deadline = asyncio.get_running_loop().time() + timeout
     try:
         async with asyncio.timeout_at(deadline):
-            process = await runner.spawn(argv, stdin=source is not None)
+            process = await runner.spawn(CommandRequest(argv, stdin=source is not None))
     except TimeoutError as spawn_error:
         raise CommandError(
             f"{product} client startup for {operation} exceeded its deadline; "

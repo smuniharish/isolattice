@@ -15,7 +15,7 @@ from .configuration import ConfigurationProvider, PolicyValidator
 from .errors import SandboxArtifactError, SandboxCapabilityError
 from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk, SandboxPolicy
 from .observability import RedactionRequest, Redactor
-from .resolution import BackendResolver, Candidate
+from .resolution import BackendResolver, Candidate, ResolutionRequest
 from .storage import ArtifactFetch, ArtifactPublication, ArtifactStore
 
 if TYPE_CHECKING:
@@ -196,13 +196,13 @@ async def check_backend_resolver(
     offered = tuple(candidates)
     for _ in range(2):
         try:
-            chosen = await resolver.resolve(policy, offered)
+            chosen = await resolver.resolve(ResolutionRequest(policy, offered))
         except SandboxCapabilityError:
             continue
         if not any(chosen is candidate.backend for candidate in offered):
             raise ConformanceError("the resolver returned a backend it was not offered")
     try:
-        await resolver.resolve(policy, ())
+        await resolver.resolve(ResolutionRequest(policy, ()))
     except SandboxCapabilityError:
         return
     raise ConformanceError("the resolver accepted an empty candidate list")

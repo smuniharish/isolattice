@@ -18,9 +18,12 @@ import tempfile
 from pathlib import Path
 
 from isolattice import (
+    BackendSelectionRequest,
+    BaselinePolicyConfiguration,
     BaselinePolicyValidator,
     Capability,
     ExecutionRequest,
+    PluginLoadRequest,
     PodmanBackend,
     PolicyValidator,
     Sandbox,
@@ -29,6 +32,7 @@ from isolattice import (
     SandboxCreateRequest,
     ShellExecutionRequest,
     TomlConfigurationProvider,
+    TomlConfigurationProviderConfiguration,
     load_trusted_plugin,
     select_backend,
 )
@@ -56,7 +60,7 @@ async def main(connection: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "policies.toml"
         path.write_text(POLICIES, encoding="utf-8")
-        provider = TomlConfigurationProvider(path)
+        provider = TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))
         await check_configuration_provider(provider)
         print("Provider conformance: passed")
         print(f"Policies: {', '.join(await provider.names())}")
@@ -64,23 +68,29 @@ async def main(connection: str, image: str) -> None:
         loose = await provider.policy("loose")
 
     try:
-        load_trusted_plugin("os:system", base=PolicyValidator, trusted=TRUSTED_PLUGINS)
+        load_trusted_plugin(
+            PluginLoadRequest("os:system", base=PolicyValidator, trusted=TRUSTED_PLUGINS)
+        )
     except PermissionError:
         print("Untrusted plugin refused: True")
     baseline_type = load_trusted_plugin(
-        "isolattice.configuration:BaselinePolicyValidator",
-        base=BaselinePolicyValidator,
-        trusted=TRUSTED_PLUGINS,
+        PluginLoadRequest(
+            "isolattice.configuration:BaselinePolicyValidator",
+            base=BaselinePolicyValidator,
+            trusted=TRUSTED_PLUGINS,
+        )
     )
     baseline = baseline_type(
-        required_capabilities=(Capability.MEMORY_LIMIT,),
-        max_execution_timeout=120,
-        require_read_only_root=True,
+        BaselinePolicyConfiguration(
+            required_capabilities=(Capability.MEMORY_LIMIT,),
+            max_execution_timeout=120,
+            require_read_only_root=True,
+        )
     )
 
     missing = PodmanBackend(connection="isolattice-example-missing-connection", image=image)
     real = PodmanBackend(connection=connection, image=image)
-    backend = await select_backend(untrusted, [missing, real])
+    backend = await select_backend(BackendSelectionRequest(untrusted, [missing, real]))
     print(f"Selected the reachable backend: {backend is real}")
 
     async with Sandbox(

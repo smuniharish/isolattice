@@ -20,7 +20,7 @@ import os
 import tomllib
 from abc import abstractmethod
 from collections.abc import Collection, Mapping
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -39,11 +39,13 @@ from .models import (
 )
 
 __all__ = [
+    "BaselinePolicyConfiguration",
     "BaselinePolicyValidator",
     "ConfigurationProvider",
     "MappingConfigurationProvider",
     "PolicyValidator",
     "TomlConfigurationProvider",
+    "TomlConfigurationProviderConfiguration",
     "policy_from_mapping",
 ]
 
@@ -65,10 +67,11 @@ class PolicyValidator(ExtensionPoint):
         """Raise ``SandboxCapabilityError`` when ``policy`` is not admissible."""
 
 
-class BaselinePolicyValidator(PolicyValidator):
-    """Refuse policies weaker than an organization-wide baseline.
+@dataclass(frozen=True, slots=True)
+class BaselinePolicyConfiguration:
+    """An organization-wide baseline enforced by :class:`BaselinePolicyValidator`.
 
-    Args:
+    Attributes:
         required_capabilities: Capabilities every policy must list as required, so
             the backend fails closed when it cannot enforce them.
         allowed_network: Network modes a policy may use; ``None`` allows all.
@@ -77,43 +80,60 @@ class BaselinePolicyValidator(PolicyValidator):
         require_read_only_root: Refuse policies with a writable root filesystem.
     """
 
-    def __init__(
-        self,
-        *,
-        required_capabilities: Collection[Capability] = (),
-        allowed_network: Collection[NetworkAccess] | None = None,
-        max_execution_timeout: float | None = None,
-        max_memory_bytes: int | None = None,
-        require_read_only_root: bool = False,
-    ) -> None:
-        if isinstance(required_capabilities, (str, bytes)) or not all(
-            isinstance(item, Capability) for item in required_capabilities
-        ):
+    required_capabilities: Collection[Capability] = frozenset()
+    allowed_network: Collection[NetworkAccess] | None = None
+    max_execution_timeout: float | None = None
+    max_memory_bytes: int | None = None
+    require_read_only_root: bool = False
+
+    def __post_init__(self) -> None:
+        required = self.required_capabilities
+        if isinstance(required, (str, bytes)) or not isinstance(required, Collection):
             raise TypeError("required_capabilities must contain Capability values")
-        if allowed_network is not None and (
-            isinstance(allowed_network, (str, bytes))
-            or not allowed_network
-            or not all(isinstance(item, NetworkAccess) for item in allowed_network)
+        if not all(isinstance(item, Capability) for item in required):
+            raise TypeError("required_capabilities must contain Capability values")
+        network = self.allowed_network
+        if network is not None and (
+            isinstance(network, (str, bytes))
+            or not isinstance(network, Collection)
+            or not network
+            or not all(isinstance(item, NetworkAccess) for item in network)
         ):
             raise TypeError("allowed_network must be a nonempty collection of NetworkAccess")
-        if max_execution_timeout is not None and (
-            isinstance(max_execution_timeout, bool)
-            or not isinstance(max_execution_timeout, (int, float))
-            or not math.isfinite(max_execution_timeout)
-            or max_execution_timeout <= 0
+        timeout = self.max_execution_timeout
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
         ):
             raise ValueError("max_execution_timeout must be a finite positive number")
-        if max_memory_bytes is not None and (
-            type(max_memory_bytes) is not int or max_memory_bytes <= 0
-        ):
+        memory = self.max_memory_bytes
+        if memory is not None and (type(memory) is not int or memory <= 0):
             raise ValueError("max_memory_bytes must be a positive integer")
-        if type(require_read_only_root) is not bool:
+        if type(self.require_read_only_root) is not bool:
             raise TypeError("require_read_only_root must be a bool")
-        self._required = frozenset(required_capabilities)
-        self._network = None if allowed_network is None else frozenset(allowed_network)
-        self._timeout = max_execution_timeout
-        self._memory = max_memory_bytes
-        self._read_only = require_read_only_root
+        object.__setattr__(self, "required_capabilities", frozenset(required))
+        if network is not None:
+            object.__setattr__(self, "allowed_network", frozenset(network))
+
+
+class BaselinePolicyValidator(PolicyValidator):
+    """Refuse policies weaker than an organization-wide baseline.
+
+    Args:
+        configuration: The baseline; see :class:`BaselinePolicyConfiguration`.
+    """
+
+    def __init__(self, configuration: BaselinePolicyConfiguration, /) -> None:
+        if not isinstance(configuration, BaselinePolicyConfiguration):
+            raise TypeError("configuration must be a BaselinePolicyConfiguration")
+        network = configuration.allowed_network
+        self._required = frozenset(configuration.required_capabilities)
+        self._network = None if network is None else frozenset(network)
+        self._timeout = configuration.max_execution_timeout
+        self._memory = configuration.max_memory_bytes
+        self._read_only = configuration.require_read_only_root
 
     def validate(self, policy: SandboxPolicy) -> None:
         """Refuse ``policy`` with every baseline violation listed."""
@@ -266,6 +286,26 @@ class MappingConfigurationProvider(ConfigurationProvider):
         return tuple(sorted(self._policies))
 
 
+@dataclass(frozen=True, slots=True)
+class TomlConfigurationProviderConfiguration:
+    """The TOML file read by :class:`TomlConfigurationProvider`.
+
+    Attributes:
+        path: The TOML file; normalized to a :class:`~pathlib.Path`.
+        max_bytes: Refuse files larger than this many bytes.
+    """
+
+    path: str | os.PathLike[str]
+    max_bytes: int = MAX_CONFIGURATION_BYTES
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, (str, os.PathLike)):
+            raise TypeError("path must be a path")
+        if type(self.max_bytes) is not int or self.max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        object.__setattr__(self, "path", Path(self.path))
+
+
 class TomlConfigurationProvider(ConfigurationProvider):
     """Named policies under ``[policies.<name>]`` tables in a TOML file.
 
@@ -275,15 +315,11 @@ class TomlConfigurationProvider(ConfigurationProvider):
     invalid instead of silently skipping it.
     """
 
-    def __init__(
-        self, path: str | os.PathLike[str], *, max_bytes: int = MAX_CONFIGURATION_BYTES
-    ) -> None:
-        if not isinstance(path, (str, os.PathLike)):
-            raise TypeError("path must be a path")
-        if type(max_bytes) is not int or max_bytes <= 0:
-            raise ValueError("max_bytes must be a positive integer")
-        self._path = Path(path)
-        self._max_bytes = max_bytes
+    def __init__(self, configuration: TomlConfigurationProviderConfiguration, /) -> None:
+        if not isinstance(configuration, TomlConfigurationProviderConfiguration):
+            raise TypeError("configuration must be a TomlConfigurationProviderConfiguration")
+        self._path = Path(configuration.path)
+        self._max_bytes = configuration.max_bytes
 
     def _read(self) -> dict[str, SandboxPolicy]:
         with self._path.open("rb") as handle:

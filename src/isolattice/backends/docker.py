@@ -34,7 +34,7 @@ from ..backend import (
     _cleanup_failed_preparation,
     _recovery_backend,
 )
-from ..commands import CommandRunner, SubprocessRunner
+from ..commands import CommandRequest, CommandRunner, SubprocessRunner
 from ..errors import (
     SandboxArtifactError,
     SandboxBackendError,
@@ -1068,7 +1068,7 @@ class _DockerSession(BackendSession):
         try:
             async with asyncio.timeout(self._engine.command_timeout):
                 process = await self._engine.runner.spawn(
-                    self._engine.command(*args), stdin=request.stdin is not None
+                    CommandRequest(self._engine.command(*args), stdin=request.stdin is not None)
                 )
                 if process.stdout is None:
                     raise SandboxBackendError("Docker attach client has no output pipe")

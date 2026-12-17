@@ -152,15 +152,38 @@ class BackendReport:
         """Return the evidence age in seconds; negative when observed in the future."""
         return (time.time() if now is None else now) - self.observed_at
 
-    def is_fresh(self, max_age: float, *, now: float | None = None) -> bool:
+    def is_fresh(self, freshness: EvidenceFreshness, /) -> bool:
         """Whether the evidence is at most ``max_age`` seconds old and not from the future.
 
         A report stamped more than one second in the future is never fresh, because
         a skewed or forged clock must not extend the validity of evidence.
         """
-        _positive_number(max_age, "max_age")
-        age = self.age(now=now)
-        return -1.0 <= age <= max_age
+        if not isinstance(freshness, EvidenceFreshness):
+            raise TypeError("freshness must be an EvidenceFreshness")
+        age = self.age(now=freshness.now)
+        return -1.0 <= age <= freshness.max_age
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceFreshness:
+    """A freshness bound for discovery evidence.
+
+    Attributes:
+        max_age: The oldest acceptable evidence, in seconds; positive and finite.
+        now: The reference wall-clock time; ``None`` uses ``time.time()``.
+    """
+
+    max_age: float
+    now: float | None = None
+
+    def __post_init__(self) -> None:
+        _positive_number(self.max_age, "max_age")
+        if self.now is not None and (
+            isinstance(self.now, bool)
+            or not isinstance(self.now, (int, float))
+            or not math.isfinite(self.now)
+        ):
+            raise TypeError("now must be a finite number or None")
 
 
 class NetworkAccess(StrEnum):

@@ -22,11 +22,13 @@ from isolattice import (
     AuditLogConfiguration,
     AuditLogEventSink,
     AuditLogVerification,
+    BaselinePolicyConfiguration,
     BaselinePolicyValidator,
     Capability,
     ExecutionRequest,
     NetworkAccess,
     PodmanBackend,
+    QuotaConfiguration,
     QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
@@ -38,6 +40,7 @@ from isolattice import (
     SecretRedactorConfiguration,
     ShellExecutionRequest,
     TomlConfigurationProvider,
+    TomlConfigurationProviderConfiguration,
     shutdown_on_signals,
     verify_audit_log,
 )
@@ -103,15 +106,21 @@ async def serve(
 
 async def main(connection: str, image: str, root: Path) -> None:
     (root / "policies.toml").write_text(POLICIES, encoding="utf-8")
-    provider = TomlConfigurationProvider(root / "policies.toml")
-    baseline = BaselinePolicyValidator(
-        required_capabilities=(Capability.MEMORY_LIMIT,),
-        allowed_network=(NetworkAccess.NONE,),
-        max_execution_timeout=120,
-        max_memory_bytes=256 * 1024 * 1024,
-        require_read_only_root=True,
+    provider = TomlConfigurationProvider(
+        TomlConfigurationProviderConfiguration(root / "policies.toml")
     )
-    quotas = QuotaResourceController(max_instances=2, max_memory_bytes=512 * 1024 * 1024)
+    baseline = BaselinePolicyValidator(
+        BaselinePolicyConfiguration(
+            required_capabilities=(Capability.MEMORY_LIMIT,),
+            allowed_network=(NetworkAccess.NONE,),
+            max_execution_timeout=120,
+            max_memory_bytes=256 * 1024 * 1024,
+            require_read_only_root=True,
+        )
+    )
+    quotas = QuotaResourceController(
+        QuotaConfiguration(max_instances=2, max_memory_bytes=512 * 1024 * 1024)
+    )
     key, token = secrets.token_bytes(32), secrets.token_hex(16)
     audit_path = root / "audit.jsonl"
     queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()

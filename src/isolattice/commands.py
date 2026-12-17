@@ -11,16 +11,43 @@ from __future__ import annotations
 
 import asyncio
 from abc import abstractmethod
-from typing import TYPE_CHECKING, override
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import ClassVar, override
 
 from .contracts import ExtensionPoint
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-__all__ = ["CommandRunner", "SubprocessRunner"]
+__all__ = ["CommandRequest", "CommandRunner", "SubprocessRunner"]
 
 STREAM_LIMIT = 65536
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRequest:
+    """An engine client process to start without a shell.
+
+    Attributes:
+        argv: The client executable and its arguments; nonempty strings, normalized
+            to a tuple.
+        stdin: Whether the caller writes to the process's standard input.
+    """
+
+    argv: Sequence[str]
+    stdin: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.argv, (str, bytes)) or not isinstance(self.argv, Sequence):
+            raise TypeError("argv must be a sequence of strings")
+        argv = tuple(self.argv)
+        if not all(isinstance(item, str) for item in argv):
+            raise TypeError("argv must contain strings")
+        if not argv or not argv[0]:
+            raise ValueError("argv must name an executable")
+        if any("\0" in item for item in argv):
+            raise ValueError("argv must not contain NUL characters")
+        if type(self.stdin) is not bool:
+            raise TypeError("stdin must be a bool")
+        object.__setattr__(self, "argv", argv)
 
 
 class CommandRunner(ExtensionPoint):
@@ -31,13 +58,11 @@ class CommandRunner(ExtensionPoint):
     the process: it bounds its output, enforces deadlines, and kills and reaps it.
     """
 
-    @abstractmethod
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
-        """Start ``argv`` without a shell.
+    contract_version: ClassVar[int] = 3
 
-        Args:
-            argv: The client executable and its arguments.
-            stdin: Whether the caller writes to the process's standard input.
+    @abstractmethod
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        """Start ``request.argv`` without a shell.
 
         Returns:
             The started client process.
@@ -51,13 +76,13 @@ class SubprocessRunner(CommandRunner):
     """Start clients as direct child processes with :mod:`asyncio` pipes."""
 
     @override
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process:
-        """Start ``argv`` as a direct child process without a shell."""
-        if not argv:
-            raise ValueError("argv must name an executable")
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process:
+        """Start ``request.argv`` as a direct child process without a shell."""
+        if not isinstance(request, CommandRequest):
+            raise TypeError("request must be a CommandRequest")
         return await asyncio.create_subprocess_exec(
-            *argv,
-            stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
+            *request.argv,
+            stdin=asyncio.subprocess.PIPE if request.stdin else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=STREAM_LIMIT,

@@ -13,6 +13,7 @@ from isolattice import (
     CapabilityEvidence,
     CapabilityState,
     ExecutionRequest,
+    QuotaConfiguration,
     QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
@@ -440,7 +441,7 @@ class GatedCloseSession(FakeSession):
 def test_session_close_deadline_keeps_cleanup_and_quota_owned() -> None:
     async def check() -> None:
         session = GatedCloseSession()
-        controller = QuotaResourceController(max_instances=1)
+        controller = QuotaResourceController(QuotaConfiguration(max_instances=1))
         sandbox = Sandbox(
             SandboxConfiguration(backend=FakeBackend(session), resource_controller=controller)
         )

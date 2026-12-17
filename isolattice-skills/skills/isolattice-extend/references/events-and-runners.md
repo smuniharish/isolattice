@@ -44,14 +44,22 @@ Promises:
 
 ```python
 class CommandRunner(ABC):
+    contract_version: ClassVar[int] = 3
+
     @abstractmethod
-    async def spawn(self, argv: Sequence[str], *, stdin: bool) -> asyncio.subprocess.Process: ...
+    async def spawn(self, request: CommandRequest, /) -> asyncio.subprocess.Process: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRequest:
+    argv: Sequence[str]  # nonempty, normalized to a tuple
+    stdin: bool = False
 ```
 
 `PodmanBackend`, `DockerBackend` and `KubernetesBackend` start every engine
 client (`podman`, `docker`, `kubectl`) through their `runner`. The default
 `SubprocessRunner` starts a direct child with stdout and stderr pipes, and a
-stdin pipe when `stdin` is true.
+stdin pipe when `request.stdin` is true.
 
 Promises:
 

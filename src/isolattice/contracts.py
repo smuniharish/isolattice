@@ -21,6 +21,7 @@ import inspect
 import re
 from abc import ABC
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import ClassVar
 
 CONTRACT_VERSION = 2
@@ -77,34 +78,49 @@ def extension_points(implementation: type | object) -> tuple[type[ExtensionPoint
     return tuple(root for root in _roots(cls) if root is not cls)
 
 
-def load_trusted_plugin[T](reference: str, *, base: type[T], trusted: Collection[str]) -> type[T]:
-    """Import an explicitly trusted implementation class of an extension point.
+@dataclass(frozen=True, slots=True)
+class PluginLoadRequest[T]:
+    """An explicitly trusted extension-point implementation to import.
 
-    Args:
+    Attributes:
         reference: ``"package.module:QualifiedName"`` naming a concrete class.
         base: The extension point the class must implement, such as ``Backend``.
         trusted: The exact references the caller trusts; anything else is refused
-            before any import happens.
+            before any import happens. Normalized to a frozenset.
+    """
+
+    reference: str
+    base: type[T]
+    trusted: Collection[str]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reference, str) or not _REFERENCE.fullmatch(self.reference):
+            raise ValueError("plugin reference must look like 'package.module:QualifiedName'")
+        if isinstance(self.trusted, str) or not isinstance(self.trusted, Collection):
+            raise TypeError("trusted must be a collection of plugin references")
+        if not all(isinstance(item, str) for item in self.trusted):
+            raise TypeError("trusted must contain plugin reference strings")
+        if not isinstance(self.base, type) or ExtensionPoint not in self.base.__mro__:
+            raise TypeError("base must be an Isolattice extension point class")
+        object.__setattr__(self, "trusted", frozenset(self.trusted))
+
+
+def load_trusted_plugin[T](request: PluginLoadRequest[T], /) -> type[T]:
+    """Import an explicitly trusted implementation class of an extension point.
 
     Returns:
         The class; the caller constructs and injects it explicitly.
 
     Raises:
-        PermissionError: The reference is not listed in ``trusted``.
-        ValueError: The reference is malformed.
-        TypeError: The object is not a concrete subclass of ``base``, or ``base`` is
-            not an extension point.
+        PermissionError: The reference is not listed in ``request.trusted``.
+        TypeError: ``request`` is not a :class:`PluginLoadRequest`, or the object is
+            not a concrete subclass of ``request.base``.
         ImportError: The module or attribute cannot be imported.
     """
-    if not isinstance(reference, str) or not _REFERENCE.fullmatch(reference):
-        raise ValueError("plugin reference must look like 'package.module:QualifiedName'")
-    if isinstance(trusted, str) or not isinstance(trusted, Collection):
-        raise TypeError("trusted must be a collection of plugin references")
-    if not all(isinstance(item, str) for item in trusted):
-        raise TypeError("trusted must contain plugin reference strings")
-    if not isinstance(base, type) or ExtensionPoint not in base.__mro__:
-        raise TypeError("base must be an Isolattice extension point class")
-    if reference not in trusted:
+    if not isinstance(request, PluginLoadRequest):
+        raise TypeError("request must be a PluginLoadRequest")
+    reference, base = request.reference, request.base
+    if reference not in request.trusted:
         raise PermissionError(f"plugin {reference!r} is not in the trusted allowlist")
     module_name, _, qualified = reference.partition(":")
     target: object = importlib.import_module(module_name)
