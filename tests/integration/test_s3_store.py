@@ -34,7 +34,6 @@ from isolattice import (
 )
 from isolattice._artifacts import WORKSPACE_FORMAT, seal
 from isolattice.s3 import S3ArtifactStore, S3Credentials
-from isolattice.signing import Ed25519SignerConfiguration, Ed25519VerifierConfiguration
 from isolattice.testing import ArtifactStoreCheck, check_artifact_store
 
 pytestmark = pytest.mark.s3
@@ -382,10 +381,10 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
     signing = pytest.importorskip("isolattice.signing")
     ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     signer = signing.Ed25519ArtifactSigner(
-        Ed25519SignerConfiguration("rustfs-test-key", ed25519.Ed25519PrivateKey.generate())
+        signing.Ed25519SignerConfiguration("rustfs-test-key", ed25519.Ed25519PrivateKey.generate())
     )
     verifier = signing.Ed25519ArtifactVerifier(
-        Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
+        signing.Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
     connection, image = podman_config
     policy = SandboxPolicy(
