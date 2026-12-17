@@ -16,7 +16,7 @@ from isolattice import (
     SandboxPolicy,
     TerminationPolicy,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import BoundaryStartRequest, ExitCodeRequest
 from isolattice.backends import podman
 
 pytestmark = pytest.mark.podman
@@ -87,10 +87,9 @@ def test_real_memory_over_budget_is_oom_killed(
         original = podman._PodmanSession.exit_code
         oom: list[object] = []
 
-        async def exit_code(
-            session: podman._PodmanSession, boundary: Boundary, client_exit_code: int
-        ) -> int:
-            code = await original(session, boundary, client_exit_code)
+        async def exit_code(session: podman._PodmanSession, query: ExitCodeRequest, /) -> int:
+            code = await original(session, query)
+            boundary = query.boundary
             data = await session._inspect(boundary)
             state = data["State"]
             assert isinstance(state, dict)
@@ -206,10 +205,11 @@ def test_real_mismatched_kernel_limit_prevents_workload_exec(
             return tuple(command)
 
         async def start(
-            session: podman._PodmanSession, boundary: Boundary, request: ExecutionRequest
+            session: podman._PodmanSession, start_request: BoundaryStartRequest, /
         ) -> asyncio.subprocess.Process:
+            boundary = start_request.boundary
             try:
-                return await original_start(session, boundary, request)
+                return await original_start(session, start_request)
             except SandboxCapabilityError:
                 data = await session._inspect(boundary)
                 state = data["State"]

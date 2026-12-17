@@ -27,6 +27,14 @@ from isolattice import (
 )
 from isolattice.backend import (
     Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryCreationRequest,
+    BoundaryRestoreRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    RecoverableReconciliationRequest,
     RecoveryBoundary,
     RecoveryContext,
     RecoveryResource,
@@ -177,7 +185,8 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
             0,
         )
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -211,10 +220,16 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
         ),
     )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(sandbox_id, SandboxPolicy().termination, evidence)
+            )
+        )
     assert closes == 0
     reports = asyncio.run(
-        target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+        target.reconcile_recoverable(
+            RecoverableReconciliationRequest(sandbox_id, SandboxPolicy().termination, evidence)
+        )
     )
     assert len(reports) == 1
     assert reports[0].resources_released
@@ -339,7 +354,8 @@ def test_durable_podman_recovery_rejects_ambiguous_identity(
             0,
         )
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         terminated.append(boundary.boundary_id)
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
@@ -348,14 +364,20 @@ def test_durable_podman_recovery_rejects_ambiguous_identity(
     monkeypatch.setattr(podman._PodmanSession, "terminate", terminate)
     if problem == "none":
         reports = asyncio.run(
-            target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(sandbox_id, SandboxPolicy().termination, evidence)
+            )
         )
         assert len(reports) == 1
         assert terminated == [identifier]
     else:
         with pytest.raises((SandboxBackendError, TerminationVerificationError)):
             asyncio.run(
-                target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+                target.reconcile_recoverable(
+                    RecoverableReconciliationRequest(
+                        sandbox_id, SandboxPolicy().termination, evidence
+                    )
+                )
             )
         assert terminated == []
         assert not any("removal" in operation for operation in operations)
@@ -469,7 +491,9 @@ def test_unprepared_podman_recovery_reconciles_only_confirmed_evidence(
     monkeypatch.setattr(PodmanBackend, "_probe", probe)
     monkeypatch.setattr(podman, "_invoke", invoke)
     monkeypatch.setattr(podman._PodmanSession, "close", close)
-    reconcile = target.reconcile_recoverable(sandbox_id, SandboxPolicy().termination, evidence)
+    reconcile = target.reconcile_recoverable(
+        RecoverableReconciliationRequest(sandbox_id, SandboxPolicy().termination, evidence)
+    )
     if problem in ("no-allocation", "pod-confirmed", "probe-confirmed"):
         assert asyncio.run(reconcile) == ()
         assert closes == (0 if problem == "no-allocation" else 1)
@@ -631,10 +655,12 @@ def test_uncertain_creation_does_not_adopt_a_same_named_container(
             TerminationVerificationError, match="isolattice-sandbox-execution"
         ) as raised:
             await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo", "hello")),
-                "sandbox",
-                "execution",
-                registered.append,
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=("/bin/echo", "hello")),
+                    "sandbox",
+                    "execution",
+                    registered.append,
+                )
             )
         assert registered == []
         assert operations == ["container creation"]
@@ -838,10 +864,12 @@ def test_oversized_creation_output_preserves_unknown_ownership(
         registered: list[Boundary] = []
         with pytest.raises((SandboxError, BaseExceptionGroup)) as raised:
             await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo", "hello")),
-                "sandbox",
-                "execution",
-                registered.append,
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=("/bin/echo", "hello")),
+                    "sandbox",
+                    "execution",
+                    registered.append,
+                )
             )
 
         errors = exception_tree(raised.value)
@@ -870,10 +898,12 @@ def test_creation_spawn_failure_is_not_reported_as_accepted(
         monkeypatch.setattr(podman, "_invoke", invoke)
         with pytest.raises(_cli.CommandError, match="injected spawn failure"):
             await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo", "hello")),
-                "sandbox",
-                "execution",
-                lambda _: None,
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=("/bin/echo", "hello")),
+                    "sandbox",
+                    "execution",
+                    lambda _: None,
+                )
             )
 
     asyncio.run(check())
@@ -899,10 +929,12 @@ def test_interrupted_creation_preserves_cancellation_and_ownership_uncertainty(
         registered: list[Boundary] = []
         with pytest.raises((asyncio.CancelledError, BaseExceptionGroup)) as raised:
             await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo", "hello")),
-                "sandbox",
-                "execution",
-                registered.append,
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=("/bin/echo", "hello")),
+                    "sandbox",
+                    "execution",
+                    registered.append,
+                )
             )
         errors = exception_tree(raised.value)
         assert any(isinstance(error, asyncio.CancelledError) for error in errors)
@@ -943,10 +975,12 @@ def test_environment_file_is_removed_and_not_exposed_in_client_arguments(
         registered: list[Boundary] = []
         with pytest.raises(SandboxCapabilityError):
             await session.create_boundary(
-                ExecutionRequest(argv=("/bin/echo",), environment={"TOKEN": "sensitive-value"}),
-                "sandbox",
-                "execution",
-                registered.append,
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=("/bin/echo",), environment={"TOKEN": "sensitive-value"}),
+                    "sandbox",
+                    "execution",
+                    registered.append,
+                )
             )
         assert len(registered) == 1
         assert observed_file is not None
@@ -1030,7 +1064,9 @@ def test_resource_flags_and_bootstrap_are_inspected_before_start(
         monkeypatch.setattr(podman, "_invoke", invoke)
         monkeypatch.setattr(session, "_inspect", inspect)
         registered: list[Boundary] = []
-        created = await session.create_boundary(request, "sandbox", "execution", registered.append)
+        created = await session.create_boundary(
+            BoundaryCreationRequest(request, "sandbox", "execution", registered.append)
+        )
         assert registered == [created]
         for flag, value in {
             "--memory": "67108864",
@@ -1102,12 +1138,14 @@ def test_missing_controller_rejects_resource_policy(
         monkeypatch.setattr(backend, "_probe", probe)
         with pytest.raises(SandboxCapabilityError, match=missing):
             await backend.prepare(
-                SandboxPolicy(
-                    memory_bytes=67108864,
-                    cpu_cores=0.25,
-                    process_limit=8,
-                ),
-                "sandbox",
+                PreparationRequest(
+                    SandboxPolicy(
+                        memory_bytes=67108864,
+                        cpu_cores=0.25,
+                        process_limit=8,
+                    ),
+                    "sandbox",
+                )
             )
 
     asyncio.run(check())
@@ -1195,7 +1233,9 @@ def test_resource_startup_handshake_and_failed_client_cleanup(
         monkeypatch.setattr(podman._Engine, "command", command)
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         task = asyncio.create_task(
-            session.start_boundary(boundary(), ExecutionRequest(argv=("/bin/echo", "hello")))
+            session.start_boundary(
+                BoundaryStartRequest(boundary(), ExecutionRequest(argv=("/bin/echo", "hello")))
+            )
         )
         if reply == "cancelled":
             await started.wait()
@@ -1293,10 +1333,10 @@ def test_exit_code_waits_a_bounded_time_for_the_recorded_exit(
         monkeypatch.setattr(podman, "_EXIT_SETTLE_SECONDS", 0.2)
         monkeypatch.setattr(podman, "_EXIT_SETTLE_INTERVAL", 0.01)
         if settles:
-            assert await session.exit_code(boundary(), 3) == 3
+            assert await session.exit_code(ExitCodeRequest(boundary(), 3)) == 3
         else:
             with pytest.raises(SandboxExecutionError, match="without an exited container"):
-                await session.exit_code(boundary(), 3)
+                await session.exit_code(ExitCodeRequest(boundary(), 3))
 
     asyncio.run(check())
 
@@ -1371,9 +1411,13 @@ def test_checkpoint_and_restore_flags_keep_the_owned_name(
         monkeypatch.setattr(session, "artifact_environment", environment)
         monkeypatch.setattr(podman, "_invoke", invoke)
         monkeypatch.setattr(podman, "_inspect_checkpoint", lambda *_: podman._Checkpoint(0, None))
-        await session.checkpoint(boundary(), archive, leave_running=leave_running)
+        await session.checkpoint(
+            BoundaryCheckpointRequest(boundary(), archive, leave_running=leave_running)
+        )
         with pytest.raises(_cli.CommandError):
-            await session.restore_boundary(archive, "a" * 32, "b" * 32, lambda _: None)
+            await session.restore_boundary(
+                BoundaryRestoreRequest(archive, "a" * 32, "b" * 32, lambda _: None)
+            )
         checkpoint, restore = calls
         assert ("--leave-running" in checkpoint) is leave_running
         # Only runtimes that close TCP on restore may dump established connections;
@@ -1451,7 +1495,9 @@ def test_keeping_connections_restores_under_the_checkpointed_name_then_renames(
         session = _keep_session(monkeypatch, calls)
         registered: list[Boundary] = []
         restored = await session.restore_boundary(
-            tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+            BoundaryRestoreRequest(
+                tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+            )
         )
         assert registered == [restored]
         assert restored.boundary_id == _RESTORED_ID
@@ -1476,7 +1522,9 @@ def test_failed_rename_keeps_the_restored_container_owned(
         registered: list[Boundary] = []
         with pytest.raises(_cli.CommandError, match="rename failed"):
             await session.restore_boundary(
-                tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+                BoundaryRestoreRequest(
+                    tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+                )
             )
         # Registered before the rename, under whichever name the container really has.
         [owned] = registered
@@ -1507,7 +1555,9 @@ def test_keeping_connections_refuses_before_restoring(
         registered: list[Boundary] = []
         with pytest.raises(error, match=message):
             await session.restore_boundary(
-                tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+                BoundaryRestoreRequest(
+                    tmp_path / "c.tar", "a" * 32, "b" * 32, registered.append, keep_connections=True
+                )
             )
         assert registered == []
         assert not any("restore" in call for call in calls)
@@ -1527,7 +1577,13 @@ def test_keeping_connections_needs_an_isolattice_checkpoint_name(
             )
             with pytest.raises(SandboxArtifactError, match="no Isolattice container name"):
                 await session.restore_boundary(
-                    tmp_path / "c.tar", "a" * 32, "b" * 32, lambda _: None, keep_connections=True
+                    BoundaryRestoreRequest(
+                        tmp_path / "c.tar",
+                        "a" * 32,
+                        "b" * 32,
+                        lambda _: None,
+                        keep_connections=True,
+                    )
                 )
         assert calls == []
 
@@ -1547,7 +1603,9 @@ def test_workspace_checkpoints_leave_the_volume_with_the_instance(
             return podman._Checkpoint(None, _ORIGINAL)
 
         monkeypatch.setattr(podman, "_inspect_checkpoint", inspect)
-        await session.restore_boundary(tmp_path / "c.tar", "a" * 32, "b" * 32, lambda _: None)
+        await session.restore_boundary(
+            BoundaryRestoreRequest(tmp_path / "c.tar", "a" * 32, "b" * 32, lambda _: None)
+        )
         [restore] = calls
         assert "--ignore-volumes" in restore
         assert inspected == [session._volume]

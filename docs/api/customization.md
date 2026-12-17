@@ -82,7 +82,10 @@ graceful_timeout = 1
 - **Contract versions.** Every extension point derives from `ExtensionPoint` and
   carries `contract_version` (default `CONTRACT_VERSION = 2`). Version 2 requires
   retry-safe backend session and resource-claim cleanup. `Backend` and
-  `BackendSession` publish version 3, which adds durable recovery: a recoverable
+  `BackendSession` publish version 4. Version 3 added durable recovery, and
+  version 4 makes every backend operation take one typed request object
+  (`PreparationRequest`, `BoundaryCreationRequest`,
+  `BoundaryTerminationRequest` and so on) as its only positional argument. A recoverable
   backend journals original resource and boundary identities through
   `prepare_recoverable()` and reconciles restarted sessions only from that
   evidence with `reconcile_recoverable()`. Record a `<kind>-intent` resource before
@@ -90,7 +93,7 @@ graceful_timeout = 1
   returns. `RecoveryState.ready` only means preparation completed; with it false,
   reconcile when every intent is confirmed and refuse otherwise. An implementation may pin
   the version it was written for; a mismatch raises `TypeError` when the class is
-  defined. Use a literal such as `contract_version = 3`: assigning the imported
+  defined. Use a literal such as `contract_version = 4`: assigning the imported
   `CONTRACT_VERSION` follows future upgrades rather than pinning the written-for
   version. Unpinned implementations inherit the current version and must be audited
   for compatibility before use; a matching pin is not itself proof of conformance.

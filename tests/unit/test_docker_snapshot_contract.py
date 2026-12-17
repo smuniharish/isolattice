@@ -23,7 +23,14 @@ from isolattice import (
     SandboxPolicy,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary, RecoveryContext, RecoveryResource
+from isolattice.backend import (
+    Boundary,
+    BoundarySnapshotRequest,
+    PreparationRequest,
+    ReconciliationRequest,
+    RecoveryContext,
+    RecoveryResource,
+)
 from isolattice.backends import _cli, docker
 from isolattice.commands import SubprocessRunner
 
@@ -254,7 +261,7 @@ def test_workspace_allocation_journals_intent_before_and_identity_after_creation
     context = RecoveryContext("ab" * 32, record)
     fake.volume_labels = {
         _OWNER: _SANDBOX,
-        docker._ALLOCATION_LABEL: context.resource_token("volume", _VOLUME),
+        docker._ALLOCATION_LABEL: context.resource_token(RecoveryResource("volume", _VOLUME)),
     }
     session = docker._DockerSession(
         _engine(),
@@ -626,7 +633,7 @@ def test_root_snapshot_pauses_exports_and_resumes(
     fake.statuses = ["running", "paused", "running"]
     session = _session(monkeypatch, fake)
     destination = tmp_path / "root"
-    asyncio.run(session.snapshot_boundary(_boundary(), destination))
+    asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(_boundary(), destination)))
     assert _verbs(fake) == ["container inspect", "pause", "container inspect", "export", "unpause"]
     assert ("export", "--output", str(destination), _CONTAINER) in fake.calls
     assert destination.is_file()
@@ -641,7 +648,9 @@ def test_a_failed_root_export_still_resumes_the_workload(
     fake.failing.add("export")
     session = _session(monkeypatch, fake)
     with pytest.raises(SandboxBackendError, match="export failed"):
-        asyncio.run(session.snapshot_boundary(_boundary(), tmp_path / "root"))
+        asyncio.run(
+            session.snapshot_boundary(BoundarySnapshotRequest(_boundary(), tmp_path / "root"))
+        )
     assert _verbs(fake)[-1] == "unpause"
     assert not session._paused
 
@@ -652,7 +661,11 @@ def test_root_snapshot_refuses_a_container_that_is_not_running(
     fake = FakeDocker()
     fake.statuses = ["exited"]
     with pytest.raises(SandboxExecutionError, match="only a running"):
-        asyncio.run(_session(monkeypatch, fake).snapshot_boundary(_boundary(), tmp_path / "r"))
+        asyncio.run(
+            _session(monkeypatch, fake).snapshot_boundary(
+                BoundarySnapshotRequest(_boundary(), tmp_path / "r")
+            )
+        )
     assert "pause" not in _verbs(fake)
 
 
@@ -665,7 +678,9 @@ def test_root_snapshots_fail_closed_without_a_qualified_freezer(
     fake = FakeDocker()
     session = _session(monkeypatch, fake, **engine)
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(session.snapshot_boundary(_boundary(), tmp_path / "root"))
+        asyncio.run(
+            session.snapshot_boundary(BoundarySnapshotRequest(_boundary(), tmp_path / "root"))
+        )
     assert not fake.calls
 
 
@@ -768,7 +783,9 @@ def test_podmans_docker_api_refuses_workspaces_and_writable_roots(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     with pytest.raises(SandboxCapabilityError, match="native Podman backend"):
-        asyncio.run(DockerBackend(host="h", image="i").prepare(policy, _SANDBOX))
+        asyncio.run(
+            DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, _SANDBOX))
+        )
     assert not fake.calls
 
 
@@ -783,13 +800,15 @@ def test_prepare_allocates_the_workspace_and_cleans_up_on_failure(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     backend = DockerBackend(host="h", image="i")
-    session = asyncio.run(backend.prepare(SandboxPolicy(workspace=True), _SANDBOX))
+    session = asyncio.run(
+        backend.prepare(PreparationRequest(SandboxPolicy(workspace=True), _SANDBOX))
+    )
     assert session.workspace_path == "/workspace"
     asyncio.run(session.close())
     assert not fake.volumes
     fake.owner = (0, 0)
     with pytest.raises(SandboxCapabilityError, match="ownership"):
-        asyncio.run(backend.prepare(SandboxPolicy(workspace=True), _SANDBOX))
+        asyncio.run(backend.prepare(PreparationRequest(SandboxPolicy(workspace=True), _SANDBOX)))
     assert not fake.volumes
     assert not fake.helpers
 
@@ -815,7 +834,9 @@ def test_disk_limit_cannot_be_required_with_unquoted_storage(
 
     monkeypatch.setattr(DockerBackend, "_probe", forbidden)
     with pytest.raises(SandboxCapabilityError, match="no quota"):
-        asyncio.run(DockerBackend(host="h", image="i").prepare(policy, _SANDBOX))
+        asyncio.run(
+            DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, _SANDBOX))
+        )
 
 
 def test_reconcile_without_original_evidence_does_not_remove_resources(
@@ -831,7 +852,9 @@ def test_reconcile_without_original_evidence_does_not_remove_resources(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     with pytest.raises(SandboxCapabilityError, match="cannot reconcile"):
-        asyncio.run(DockerBackend(host="h", image="i").reconcile(_SANDBOX, _policy()))
+        asyncio.run(
+            DockerBackend(host="h", image="i").reconcile(ReconciliationRequest(_SANDBOX, _policy()))
+        )
     assert _VOLUME in fake.volumes
     assert _IMPORTED in fake.images
     assert not fake.calls

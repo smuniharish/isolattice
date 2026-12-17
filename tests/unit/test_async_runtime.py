@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +25,16 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
-from isolattice.backend import Backend, BackendSession, Boundary
+from isolattice.backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+)
 
 
 class FakeSession(BackendSession):
@@ -48,13 +56,10 @@ class FakeSession(BackendSession):
         self.fail_termination = False
         self.fail_creation_unknown = False
 
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         boundary = Boundary(execution_id, "fake", sandbox_id, execution_id)
         if self.fail_creation_unknown:
             self.registered.set()
@@ -76,9 +81,9 @@ class FakeSession(BackendSession):
             await self.create_gate.wait()
         return boundary
 
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         boundary.start_requested = True
         self.launching.set()
         if self.start_gate is not None:
@@ -98,15 +103,13 @@ class FakeSession(BackendSession):
     async def workload_exited(self, boundary: Boundary) -> None:
         return None
 
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        client_exit_code = query.client_exit_code
         return client_exit_code
 
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        force_requested = termination.force_requested
         self.terminations += 1
         self.force_event = force_requested
         self.terminating.set()
@@ -138,7 +141,7 @@ class FakeBackend(Backend):
             },
         )
 
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
         self.preparing.set()
         if self.prepare_gate is not None:
             await self.prepare_gate.wait()
@@ -545,13 +548,13 @@ def test_unknown_backend_report_is_not_a_successful_execution() -> None:
     class UnknownReportSession(FakeSession):
         unknown = True
 
-        async def terminate(
-            self,
-            boundary: Boundary,
-            policy: TerminationPolicy,
-            force_requested: asyncio.Event,
-        ) -> TerminationReport:
-            report = await super().terminate(boundary, policy, force_requested)
+        async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+            boundary = termination.boundary
+            policy = termination.policy
+            force_requested = termination.force_requested
+            report = await super().terminate(
+                BoundaryTerminationRequest(boundary, policy, force_requested)
+            )
             if self.unknown:
                 return TerminationReport(report.boundary_id, 1, 1, "unknown", False)
             return report
@@ -625,36 +628,36 @@ class StallingSession(FakeSession):
         self.stage = stage
         self.release = asyncio.Event()
 
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
-        boundary = await super().create_boundary(request, sandbox_id, execution_id, register)
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
+        boundary = await super().create_boundary(
+            BoundaryCreationRequest(request, sandbox_id, execution_id, register)
+        )
         if self.stage == "create":
             await _ignore_cancellation(self.release)
         return boundary
 
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         if self.stage == "start":
             self.launching.set()
             await _ignore_cancellation(self.release)
-        return await super().start_boundary(boundary, request)
+        return await super().start_boundary(BoundaryStartRequest(boundary, request))
 
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         if self.stage == "terminate":
             self.terminating.set()
             await _ignore_cancellation(self.release)
-        return await super().terminate(boundary, policy, force_requested)
+        return await super().terminate(
+            BoundaryTerminationRequest(boundary, policy, force_requested)
+        )
 
 
 def _deadline_policy(**overrides: Any) -> SandboxPolicy:
@@ -741,13 +744,10 @@ class ReconcilingSession(FakeSession):
         self.allocated = asyncio.Event()
         self.reconciled = False
 
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         boundary = Boundary(execution_id, "fake", sandbox_id, execution_id)
         self.allocated.set()
         try:

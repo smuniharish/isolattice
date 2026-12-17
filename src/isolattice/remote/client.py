@@ -17,7 +17,19 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .._async import raise_with_cleanup, settle
-from ..backend import Backend, BackendSession, Boundary
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryCreationRequest,
+    BoundaryRestoreRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    ReconciliationRequest,
+)
 from ..backends._cli import reap_client
 from ..errors import (
     SandboxArtifactError,
@@ -33,17 +45,15 @@ from ..models import (
     Capability,
     CapabilityEvidence,
     CapabilityState,
-    ExecutionRequest,
     ResourceUsage,
     SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
 )
 from . import _wire
 from ._placement import EndpointStatus, LeastLoadedPlacement, PlacementStrategy
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 __all__ = ["RemoteBackend", "RemoteEndpoint"]
@@ -514,7 +524,9 @@ class RemoteBackend(Backend):
         return [status.endpoint for status in ordered], problems
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         _reject_unproxied(policy)
         _wire.identifier(sandbox_id, "sandbox_id")
         if sandbox_id in self._uncertain_preparations:
@@ -569,8 +581,10 @@ class RemoteBackend(Backend):
 
     @override
     async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
+        self, reconciliation: ReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconciliation.sandbox_id
+        policy = reconciliation.policy
         pending = self._uncertain_preparations.get(sandbox_id)
         if pending is None:
             raise SandboxCapabilityError("no uncertain remote admission is recorded for this ID")
@@ -666,13 +680,11 @@ class _RemoteSession(BackendSession):
         )
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         boundary = self._boundary(sandbox_id, execution_id)
         # Registered before the request, so an unknown outcome is still terminated.
         register(boundary)
@@ -685,15 +697,12 @@ class _RemoteSession(BackendSession):
         return boundary
 
     @override
-    async def restore_boundary(
-        self,
-        source: Path,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-        *,
-        keep_connections: bool = False,
-    ) -> Boundary:
+    async def restore_boundary(self, restore: BoundaryRestoreRequest, /) -> Boundary:
+        source = restore.source
+        sandbox_id = restore.sandbox_id
+        execution_id = restore.execution_id
+        register = restore.register
+        keep_connections = restore.keep_connections
         boundary = self._boundary(sandbox_id, execution_id)
         # Registered before the upload, so an unknown outcome is still terminated.
         register(boundary)
@@ -706,9 +715,10 @@ class _RemoteSession(BackendSession):
         return boundary
 
     @override
-    async def checkpoint(
-        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-    ) -> None:
+    async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+        boundary = checkpoint.boundary
+        destination = checkpoint.destination
+        leave_running = checkpoint.leave_running
         await self._api.download(
             self._execution_path(boundary) + "/checkpoint",
             {"leave_running": leave_running},
@@ -746,9 +756,9 @@ class _RemoteSession(BackendSession):
             raise SandboxBackendError(f"the remote usage reading is invalid: {error}") from error
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         boundary.start_requested = True
         response = await self._api.retry(
             "POST",
@@ -808,7 +818,9 @@ class _RemoteSession(BackendSession):
         return
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        boundary = query.boundary
+        client_exit_code = query.client_exit_code
         if client_exit_code == _wire.ATTACH_LOST:
             raise SandboxBackendError(
                 "the remote attach connection was lost before the workload exit was received"
@@ -826,12 +838,10 @@ class _RemoteSession(BackendSession):
         return code
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         path = self._execution_path(boundary)
 
         async def forward_force() -> None:

@@ -22,7 +22,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
 )
-from isolattice.backend import RecoveryContext, RecoveryResource
+from isolattice.backend import PreparationRequest, RecoveryContext, RecoveryResource
 from isolattice.backends import _podman_log_filter as log_filter
 from isolattice.backends import podman
 
@@ -316,7 +316,7 @@ def test_unsupported_instance_policies_fail_before_engine_access(
 
     async def check() -> None:
         with pytest.raises(SandboxCapabilityError, match=message):
-            await backend.prepare(policy, "0" * 32)
+            await backend.prepare(PreparationRequest(policy, "0" * 32))
 
     asyncio.run(check())
 
@@ -437,7 +437,9 @@ def test_workspace_allocation_journals_each_intent_before_and_identity_after_cre
         events.append((resource.kind, len(fake.calls)))
 
     context = RecoveryContext("ab" * 32, record)
-    token = f"{podman._ALLOCATION_LABEL}={context.resource_token('volume', _HOLDER)}"
+    token = (
+        f"{podman._ALLOCATION_LABEL}={context.resource_token(RecoveryResource('volume', _HOLDER))}"
+    )
 
     async def invoke(engine: object, operation: str, *args: object, **kwargs: object) -> object:
         if args[:2] != ("volume", "create"):
@@ -572,7 +574,9 @@ def test_non_root_linux_client_rejects_checkpoint_policies(
     async def check() -> None:
         with pytest.raises(SandboxCapabilityError, match="runs as root"):
             await backend.prepare(
-                SandboxPolicy(required_capabilities=(Capability.CHECKPOINTS,)), "0" * 32
+                PreparationRequest(
+                    SandboxPolicy(required_capabilities=(Capability.CHECKPOINTS,)), "0" * 32
+                )
             )
 
     asyncio.run(check())

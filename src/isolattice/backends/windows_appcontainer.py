@@ -31,21 +31,28 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, raise_with_cleanup, run_owned, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    _cleanup_failed_preparation,
+)
 from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
 from ..models import (
     BackendReport,
     Capability,
     CapabilityEvidence,
     CapabilityState,
-    ExecutionRequest,
     NetworkAccess,
     ResourceUsage,
-    SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
 )
-from ..termination import terminate_boundary
+from ..termination import DriverTerminationRequest, terminate_boundary
 from ._native import export_tree, import_tree
 from .windows import (
     _NO_GRACEFUL_STOP,
@@ -59,7 +66,7 @@ from .windows import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
 BACKEND_NAME = "windows-appcontainer"
 # Windows 10 1703: LPAC and PROC_THREAD_ATTRIBUTE_JOB_LIST.
@@ -666,7 +673,8 @@ class WindowsAppContainerBackend(Backend):
             raise SandboxCapabilityError(f"the AppContainer probe exited with status {code}")
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
         problem = _supported_host()
         if problem is not None:
             raise SandboxCapabilityError(problem)
@@ -844,13 +852,11 @@ class _AppContainerSession(BackendSession):
         }
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         _, root, _ = self._require()
         executable = PureWindowsPath(request.argv[0])
         if not executable.drive or not executable.is_absolute():
@@ -890,9 +896,9 @@ class _AppContainerSession(BackendSession):
         return boundary
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         sid, _, instance = self._require()
         job = self._jobs.get(boundary.boundary_id)
         scratch = self._scratch.get(boundary.boundary_id)
@@ -926,25 +932,26 @@ class _AppContainerSession(BackendSession):
             self._descendants_terminated.add(boundary.boundary_id)
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        client_exit_code = query.client_exit_code
         return client_exit_code
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         job = self._jobs.get(boundary.boundary_id)
         if job is None:
             raise SandboxBackendError("the boundary is not owned by this AppContainer session")
         driver = _JobDriver(boundary, job)
         report = await terminate_boundary(
-            driver,
-            replace(policy, graceful_timeout=0),
-            force_requested,
-            progress=boundary.termination_progress,
+            DriverTerminationRequest(
+                driver,
+                replace(policy, graceful_timeout=0),
+                force_requested,
+                progress=boundary.termination_progress,
+            )
         )
         del self._jobs[boundary.boundary_id]
         notes = list(report.notes)

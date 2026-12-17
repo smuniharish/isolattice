@@ -30,6 +30,11 @@ from isolattice import (
 )
 from isolattice.backend import (
     Boundary,
+    BoundaryTerminationRequest,
+    PreparationRequest,
+    ReconciliationRequest,
+    RecoverablePreparationRequest,
+    RecoverableReconciliationRequest,
     RecoveryBoundary,
     RecoveryContext,
     RecoveryResource,
@@ -629,7 +634,7 @@ def test_unsupported_policies_are_rejected_before_contacting_the_cluster(
 
     monkeypatch.setattr(KubernetesBackend, "_probe", forbidden)
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(backend().prepare(policy, SANDBOX))
+        asyncio.run(backend().prepare(PreparationRequest(policy, SANDBOX)))
 
 
 @pytest.mark.parametrize(
@@ -645,7 +650,7 @@ def test_required_limited_capabilities_fail_closed(
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     policy = enabled(required_capabilities=(capability,), scratch_bytes=4096)
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(backend().prepare(policy, SANDBOX))
+        asyncio.run(backend().prepare(PreparationRequest(policy, SANDBOX)))
 
 
 def test_required_memory_and_cpu_are_accepted_with_budgets(
@@ -660,7 +665,7 @@ def test_required_memory_and_cpu_are_accepted_with_budgets(
         cpu_cores=0.25,
         required_capabilities=(Capability.MEMORY_LIMIT, Capability.CPU_LIMIT),
     )
-    session = asyncio.run(backend().prepare(policy, SANDBOX))
+    session = asyncio.run(backend().prepare(PreparationRequest(policy, SANDBOX)))
     assert session.backend_name == "kubernetes"
 
 
@@ -1001,7 +1006,8 @@ def test_recovery_refuses_all_pods_if_one_is_unrecorded(monkeypatch: pytest.Monk
         selectors.extend(arg for arg in args if arg.startswith("--selector="))
         return listing, b"", 0
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         terminated.append(boundary)
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
@@ -1017,7 +1023,11 @@ def test_recovery_refuses_all_pods_if_one_is_unrecorded(monkeypatch: pytest.Monk
         (RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),),
     )
     with pytest.raises(TerminationVerificationError, match="unrecorded"):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
     assert selectors == [f"--selector={kubernetes._OWNER_LABEL}={SANDBOX}"]
     assert terminated == []
 
@@ -1030,10 +1040,14 @@ def test_reconcile_without_durable_evidence_never_contacts_the_cluster(
 
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     with pytest.raises(SandboxCapabilityError, match="cannot reconcile"):
-        asyncio.run(backend().reconcile(SANDBOX, SandboxPolicy().termination))
+        asyncio.run(
+            backend().reconcile(ReconciliationRequest(SANDBOX, SandboxPolicy().termination))
+        )
     with pytest.raises(ValueError, match="sandbox_id"):
         asyncio.run(
-            backend().reconcile_recoverable("not-a-sandbox", SandboxPolicy().termination, None)
+            backend().reconcile_recoverable(
+                RecoverableReconciliationRequest("not-a-sandbox", SandboxPolicy().termination, None)
+            )
         )
 
 
@@ -1494,8 +1508,9 @@ def test_job_recovery_refuses_an_unrecorded_pod_before_deleting_the_job(
         return listing(controlled, *pods), b"", 0
 
     async def terminate(
-        self: kubernetes._KubernetesSession, boundary: Boundary, *args: object
+        self: kubernetes._KubernetesSession, request: BoundaryTerminationRequest, /
     ) -> TerminationReport:
+        boundary = request.boundary
         terminated.append((self._cluster.jobs, boundary))
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
@@ -1514,7 +1529,11 @@ def test_job_recovery_refuses_an_unrecorded_pod_before_deleting_the_job(
         (RecoveryBoundary(EXECUTION, "job", NAME, POD_UID),),
     )
     with pytest.raises(TerminationVerificationError, match="unrecorded"):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
     assert operations == ["owned Job recovery listing", "owned Pod recovery listing"]
     assert terminated == []
 
@@ -1578,7 +1597,7 @@ def test_workspace_cannot_require_a_disk_limit(monkeypatch: pytest.MonkeyPatch) 
         workspace=True, scratch_bytes=4096, required_capabilities=(Capability.DISK_LIMIT,)
     )
     with pytest.raises(SandboxCapabilityError, match="StorageClass"):
-        asyncio.run(workspace_backend().prepare(policy, SANDBOX))
+        asyncio.run(workspace_backend().prepare(PreparationRequest(policy, SANDBOX)))
 
 
 def admitted_claim(manifest: dict[str, Any], uid: str = CLAIM_UID) -> dict[str, Any]:
@@ -1722,7 +1741,9 @@ def test_failed_allocation_releases_the_claim_through_prepare(
     monkeypatch.setattr(KubernetesBackend, "_probe", probe)
     monkeypatch.setattr(kubernetes, "_invoke", api)
     with pytest.raises(SandboxCapabilityError, match="workspace claim"):
-        asyncio.run(workspace_backend().prepare(enabled(workspace=True), SANDBOX))
+        asyncio.run(
+            workspace_backend().prepare(PreparationRequest(enabled(workspace=True), SANDBOX))
+        )
     assert api.deletions == [
         {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": CLAIM_UID}}
     ]
@@ -1900,7 +1921,11 @@ def test_recovery_releases_original_claim_after_identity_checks(
         (),
     )
     assert (
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
         == ()
     )
     assert order[:3] == [
@@ -1913,7 +1938,11 @@ def test_recovery_releases_original_claim_after_identity_checks(
     ]
     # A second pass finds nothing left to release.
     order.clear()
-    asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+    asyncio.run(
+        target.reconcile_recoverable(
+            RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+        )
+    )
     assert "PersistentVolumeClaim deletion" not in order
 
 
@@ -1971,7 +2000,11 @@ def test_recovery_does_not_delete_a_claim_replaced_after_inspection(
         (),
     )
     with pytest.raises(TerminationVerificationError, match="could not be verified"):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
     assert api.deletions == []
     assert api.claim is not None
     assert api.claim["metadata"]["uid"] == replacement_uid
@@ -2020,7 +2053,9 @@ def test_durable_workspace_recovery_uses_the_original_claim_uid(
             await journal.record_resource(SANDBOX, resource)
 
         await target.prepare_recoverable(
-            enabled(workspace=True), SANDBOX, RecoveryContext(token, record)
+            RecoverablePreparationRequest(
+                enabled(workspace=True), SANDBOX, RecoveryContext(token, record)
+            )
         )
         if prepared:
             await journal.recovery_ready(SANDBOX)
@@ -2039,14 +2074,18 @@ def test_durable_workspace_recovery_uses_the_original_claim_uid(
             if replaced:
                 with pytest.raises(TerminationVerificationError, match="unrecorded"):
                     await target.reconcile_recoverable(
-                        SANDBOX, SandboxPolicy().termination, recovery
+                        RecoverableReconciliationRequest(
+                            SANDBOX, SandboxPolicy().termination, recovery
+                        )
                     )
                 assert api.claim is not None
                 assert api.deletions == []
             else:
                 assert (
                     await target.reconcile_recoverable(
-                        SANDBOX, SandboxPolicy().termination, recovery
+                        RecoverableReconciliationRequest(
+                            SANDBOX, SandboxPolicy().termination, recovery
+                        )
                     )
                     == ()
                 )
@@ -2103,7 +2142,11 @@ def test_durable_recovery_rejects_ambiguous_evidence_before_deletion(
     if problem == "missing":
         evidence = None
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+            )
+        )
     assert all("deletion" not in operation for operation in calls)
 
 
@@ -2133,7 +2176,9 @@ def test_unprepared_recovery_without_allocation_intents_contacts_nothing(
         (),
     )
     reports = asyncio.run(
-        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+        target.reconcile_recoverable(
+            RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+        )
     )
     assert reports == ()
     assert calls == []
@@ -2180,7 +2225,11 @@ def test_durable_recovery_refuses_an_existing_claim_without_an_original_uid(
         (),
     )
     with pytest.raises(TerminationVerificationError, match="unrecorded"):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
     assert api.claim is not None
     assert api.deletions == []
 
@@ -2279,7 +2328,8 @@ def test_durable_pod_recovery_validates_every_identity_before_termination(
         assert operation == "PersistentVolumeClaim reconciliation"
         return b"", b"", 0
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         terminated.append(boundary.boundary_id)
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
@@ -2288,14 +2338,18 @@ def test_durable_pod_recovery_validates_every_identity_before_termination(
     monkeypatch.setattr(kubernetes._KubernetesSession, "terminate", terminate)
     if problem in ("none", "gone"):
         reports = asyncio.run(
-            target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
         )
         assert len(reports) == 1
         assert terminated == [POD_UID]
     else:
         with pytest.raises((SandboxBackendError, TerminationVerificationError)):
             asyncio.run(
-                target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+                target.reconcile_recoverable(
+                    RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+                )
             )
         assert terminated == []
 
@@ -2352,7 +2406,8 @@ def test_reconcile_retains_workspace_until_pod_release_is_verified(
             return b"", b"", 0
         return await api(config, operation, *args, **kwargs)
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -2380,11 +2435,17 @@ def test_reconcile_retains_workspace_until_pod_release_is_verified(
         (RecoveryBoundary(EXECUTION, "pod", NAME, POD_UID),),
     )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )
     assert api.claim is not None
     assert api.deletions == []
     reports = asyncio.run(
-        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery)
+        target.reconcile_recoverable(
+            RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+        )
     )
     assert len(reports) == 1
     assert reports[0].resources_released
@@ -2424,4 +2485,8 @@ def test_reconcile_refuses_a_misnamed_owner_labelled_claim(
         (),
     )
     with pytest.raises(TerminationVerificationError, match="unrecorded"):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, recovery))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, recovery)
+            )
+        )

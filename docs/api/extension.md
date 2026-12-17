@@ -13,6 +13,33 @@ boundary identities. See [Custom backends](../guides/custom-backend.md).
 
 ::: isolattice.Boundary
 
+## Operation requests
+
+Every backend operation takes one immutable, validated request object as its
+only positional argument.
+
+::: isolattice.PreparationRequest
+
+::: isolattice.RecoverablePreparationRequest
+
+::: isolattice.ReconciliationRequest
+
+::: isolattice.RecoverableReconciliationRequest
+
+::: isolattice.BoundaryCreationRequest
+
+::: isolattice.BoundaryStartRequest
+
+::: isolattice.ExitCodeRequest
+
+::: isolattice.BoundaryTerminationRequest
+
+::: isolattice.BoundaryRestoreRequest
+
+::: isolattice.BoundaryCheckpointRequest
+
+::: isolattice.BoundarySnapshotRequest
+
 ## Verified termination
 
 ::: isolattice.TerminationDriver
@@ -20,6 +47,8 @@ boundary identities. See [Custom backends](../guides/custom-backend.md).
 ::: isolattice.BoundaryState
 
 ::: isolattice.Observation
+
+::: isolattice.DriverTerminationRequest
 
 ::: isolattice.terminate_boundary
 

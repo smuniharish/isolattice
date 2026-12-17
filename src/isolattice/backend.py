@@ -12,35 +12,57 @@ import hashlib
 import hmac
 from abc import abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from ._async import raise_with_cleanup, settle
 from .contracts import ExtensionPoint
 from .errors import BackendPreparationError, SandboxCapabilityError
+from .models import ExecutionRequest, SandboxPolicy, TerminationPolicy
 from .termination import TerminationProgress
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
-    from pathlib import Path
 
-    from .models import (
-        BackendReport,
-        ExecutionRequest,
-        ResourceUsage,
-        SandboxPolicy,
-        TerminationPolicy,
-        TerminationReport,
-    )
+    from .models import BackendReport, ResourceUsage, TerminationReport
 
 __all__ = [
     "Backend",
     "BackendSession",
     "Boundary",
+    "BoundaryCheckpointRequest",
+    "BoundaryCreationRequest",
+    "BoundaryRestoreRequest",
+    "BoundarySnapshotRequest",
+    "BoundaryStartRequest",
+    "BoundaryTerminationRequest",
+    "ExitCodeRequest",
+    "PreparationRequest",
+    "ReconciliationRequest",
+    "RecoverablePreparationRequest",
+    "RecoverableReconciliationRequest",
     "RecoveryBoundary",
     "RecoveryContext",
     "RecoveryResource",
     "RecoveryState",
 ]
+
+
+def _require_identifier(value: object, name: str) -> None:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if not value:
+        raise ValueError(f"{name} must not be empty")
+
+
+def _require_type(value: object, expected: type, name: str) -> None:
+    if not isinstance(value, expected):
+        raise TypeError(f"{name} must be a {expected.__name__}")
+
+
+def _require_bool(value: object, name: str) -> None:
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be a bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +126,14 @@ class RecoveryContext:
     allocation_token: str = field(repr=False)
     record_resource: Callable[[RecoveryResource], Awaitable[None]] = field(repr=False)
 
-    def resource_token(self, kind: str, name: str) -> str:
-        """Derive a distinct token for a named resource in this allocation."""
-        message = f"{kind}\0{name}".encode()
+    def resource_token(self, resource: RecoveryResource, /) -> str:
+        """Derive a distinct token for a named resource in this allocation.
+
+        Only ``resource.kind`` and ``resource.name`` contribute; the token must be
+        derivable before the backend assigns an identifier.
+        """
+        _require_type(resource, RecoveryResource, "resource")
+        message = f"{resource.kind}\0{resource.name}".encode()
         return hmac.new(bytes.fromhex(self.allocation_token), message, hashlib.sha256).hexdigest()
 
 
@@ -136,6 +163,180 @@ class Boundary:
         self.termination_progress = TerminationProgress(self.boundary_id)
 
 
+@dataclass(frozen=True, slots=True)
+class PreparationRequest:
+    """Policy and instance identity for :meth:`Backend.prepare`."""
+
+    policy: SandboxPolicy
+    sandbox_id: str
+
+    def __post_init__(self) -> None:
+        _require_type(self.policy, SandboxPolicy, "policy")
+        _require_identifier(self.sandbox_id, "sandbox_id")
+
+
+@dataclass(frozen=True, slots=True)
+class RecoverablePreparationRequest:
+    """Policy, instance identity and journal context for durable preparation."""
+
+    policy: SandboxPolicy
+    sandbox_id: str
+    recovery: RecoveryContext
+
+    def __post_init__(self) -> None:
+        _require_type(self.policy, SandboxPolicy, "policy")
+        _require_identifier(self.sandbox_id, "sandbox_id")
+        _require_type(self.recovery, RecoveryContext, "recovery")
+
+    def preparation(self) -> PreparationRequest:
+        """Return the equivalent non-recoverable preparation request."""
+        return PreparationRequest(self.policy, self.sandbox_id)
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationRequest:
+    """Lost instance identity and the termination policy for its boundaries."""
+
+    sandbox_id: str
+    policy: TerminationPolicy
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.sandbox_id, "sandbox_id")
+        _require_type(self.policy, TerminationPolicy, "policy")
+
+
+@dataclass(frozen=True, slots=True)
+class RecoverableReconciliationRequest:
+    """Lost instance identity, termination policy and its durable evidence.
+
+    ``recovery`` is ``None`` when the journal recorded the allocation but no
+    backend evidence; implementations must then prove that nothing remains.
+    """
+
+    sandbox_id: str
+    policy: TerminationPolicy
+    recovery: RecoveryState | None
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.sandbox_id, "sandbox_id")
+        _require_type(self.policy, TerminationPolicy, "policy")
+        if self.recovery is not None:
+            _require_type(self.recovery, RecoveryState, "recovery")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryCreationRequest:
+    """Execution to allocate an unstarted boundary for, and its registration callback.
+
+    Attributes:
+        execution: The execution to prepare.
+        sandbox_id: Owning sandbox instance.
+        execution_id: Owning execution.
+        register: Hands the boundary to the runtime; call it as soon as the backend
+            may have accepted the allocation.
+    """
+
+    execution: ExecutionRequest
+    sandbox_id: str
+    execution_id: str
+    register: Callable[[Boundary], None] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _require_type(self.execution, ExecutionRequest, "execution")
+        _require_identifier(self.sandbox_id, "sandbox_id")
+        _require_identifier(self.execution_id, "execution_id")
+        if not callable(self.register):
+            raise TypeError("register must be callable")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryRestoreRequest:
+    """Verified checkpoint to allocate a boundary from, and its registration callback.
+
+    With ``keep_connections`` the established TCP connections captured in the
+    checkpoint must be restored open.
+    """
+
+    source: Path
+    sandbox_id: str
+    execution_id: str
+    register: Callable[[Boundary], None] = field(repr=False)
+    keep_connections: bool = False
+
+    def __post_init__(self) -> None:
+        _require_type(self.source, Path, "source")
+        _require_identifier(self.sandbox_id, "sandbox_id")
+        _require_identifier(self.execution_id, "execution_id")
+        if not callable(self.register):
+            raise TypeError("register must be callable")
+        _require_bool(self.keep_connections, "keep_connections")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryStartRequest:
+    """Registered boundary to start and the execution it runs."""
+
+    boundary: Boundary
+    execution: ExecutionRequest
+
+    def __post_init__(self) -> None:
+        _require_type(self.boundary, Boundary, "boundary")
+        _require_type(self.execution, ExecutionRequest, "execution")
+
+
+@dataclass(frozen=True, slots=True)
+class ExitCodeRequest:
+    """Exited boundary and the exit code its attached client reported."""
+
+    boundary: Boundary
+    client_exit_code: int
+
+    def __post_init__(self) -> None:
+        _require_type(self.boundary, Boundary, "boundary")
+        if type(self.client_exit_code) is not int:
+            raise TypeError("client_exit_code must be an int")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryTerminationRequest:
+    """Boundary to terminate, its policy and the event that requests forcing."""
+
+    boundary: Boundary
+    policy: TerminationPolicy
+    force_requested: asyncio.Event = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _require_type(self.boundary, Boundary, "boundary")
+        _require_type(self.policy, TerminationPolicy, "policy")
+        _require_type(self.force_requested, asyncio.Event, "force_requested")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryCheckpointRequest:
+    """Running boundary, archive destination and whether it keeps running."""
+
+    boundary: Boundary
+    destination: Path
+    leave_running: bool = True
+
+    def __post_init__(self) -> None:
+        _require_type(self.boundary, Boundary, "boundary")
+        _require_type(self.destination, Path, "destination")
+        _require_bool(self.leave_running, "leave_running")
+
+
+@dataclass(frozen=True, slots=True)
+class BoundarySnapshotRequest:
+    """Running boundary and the root-filesystem archive destination."""
+
+    boundary: Boundary
+    destination: Path
+
+    def __post_init__(self) -> None:
+        _require_type(self.boundary, Boundary, "boundary")
+        _require_type(self.destination, Path, "destination")
+
+
 class BackendSession(ExtensionPoint):
     """Trusted, cancellation-safe handoff of registered resources to the runtime.
 
@@ -154,7 +355,7 @@ class BackendSession(ExtensionPoint):
     """
 
     backend_name: str
-    contract_version = 3
+    contract_version = 4
 
     def recovery_boundary_kind(self) -> str:
         """Return the backend resource type used for a recorded execution boundary."""
@@ -166,30 +367,18 @@ class BackendSession(ExtensionPoint):
         return None
 
     @abstractmethod
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, request: BoundaryCreationRequest, /) -> Boundary:
         """Allocate an unstarted boundary and register it before returning.
 
-        Args:
-            request: The execution to prepare.
-            sandbox_id: Owning sandbox instance.
-            execution_id: Owning execution.
-            register: Callback that hands the boundary to the runtime; call it as
-                soon as the backend may have accepted the allocation.
+        Call ``request.register`` as soon as the backend may have accepted the
+        allocation.
 
         Returns:
             The registered boundary.
         """
 
     @abstractmethod
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, request: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
         """Start the boundary and return the attached client process.
 
         The process must expose stdout and stderr pipes, and stdin when the
@@ -205,16 +394,11 @@ class BackendSession(ExtensionPoint):
         """
 
     @abstractmethod
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, request: ExitCodeRequest, /) -> int:
         """Return the workload's authoritative exit code."""
 
     @abstractmethod
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, request: BoundaryTerminationRequest, /) -> TerminationReport:
         """Terminate and release the boundary, verifying it is empty.
 
         A failed attempt retains the original identity and can be retried.
@@ -245,10 +429,8 @@ class BackendSession(ExtensionPoint):
         """
         raise SandboxCapabilityError("this backend session has no workspace to restore")
 
-    async def checkpoint(
-        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-    ) -> None:
-        """Checkpoint a running boundary to ``destination``.
+    async def checkpoint(self, request: BoundaryCheckpointRequest, /) -> None:
+        """Checkpoint a running boundary to ``request.destination``.
 
         With ``leave_running=False`` the workload must not run after its state was
         captured, so a restore elsewhere moves it instead of duplicating it; the
@@ -287,15 +469,7 @@ class BackendSession(ExtensionPoint):
         """
         raise SandboxCapabilityError("this backend session does not report resource usage")
 
-    async def restore_boundary(
-        self,
-        source: Path,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-        *,
-        keep_connections: bool = False,
-    ) -> Boundary:
+    async def restore_boundary(self, request: BoundaryRestoreRequest, /) -> Boundary:
         """Allocate a boundary from a verified checkpoint; starting it resumes it.
 
         With ``keep_connections=True`` the established TCP connections captured in the
@@ -330,7 +504,7 @@ class BackendSession(ExtensionPoint):
         """
         raise SandboxCapabilityError("this backend session does not support pause and resume")
 
-    async def snapshot_boundary(self, boundary: Boundary, destination: Path) -> None:
+    async def snapshot_boundary(self, request: BoundarySnapshotRequest, /) -> None:
         """Write a quiesced root-filesystem tar of a running boundary, leaving it running.
 
         Raises:
@@ -350,15 +524,15 @@ class BackendSession(ExtensionPoint):
 class Backend(ExtensionPoint):
     """Discovers its capabilities and prepares policy-enforcing sessions."""
 
-    contract_version = 3
+    contract_version = 4
 
     @abstractmethod
     async def discover(self) -> BackendReport:
         """Return verified capability evidence for this backend's current host."""
 
     @abstractmethod
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
-        """Validate ``policy`` and prepare a session that enforces it.
+    async def prepare(self, request: PreparationRequest, /) -> BackendSession:
+        """Validate ``request.policy`` and prepare a session that enforces it.
 
         If cleanup of a partially allocated session fails, raise a
         :class:`~isolattice.BackendPreparationError` retaining that session and
@@ -372,7 +546,7 @@ class Backend(ExtensionPoint):
         """
 
     async def prepare_recoverable(
-        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+        self, request: RecoverablePreparationRequest, /
     ) -> BackendSession:
         """Prepare a remotely journaled session.
 
@@ -382,17 +556,14 @@ class Backend(ExtensionPoint):
         work. The default permits normal execution but does not enable automatic
         crash recovery.
         """
-        return await self.prepare(policy, sandbox_id)
+        return await self.prepare(request.preparation())
 
     async def reconcile_recoverable(
-        self,
-        sandbox_id: str,
-        policy: TerminationPolicy,
-        recovery: RecoveryState | None,
+        self, request: RecoverableReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
         """Reconcile a lost session using its original durable evidence.
 
-        ``recovery`` may describe an interrupted preparation (``ready`` is false).
+        ``request.recovery`` may describe an interrupted preparation (``ready`` is false).
         A backend may then release only resources with confirmed, verified
         identity. It must reject missing, ambiguous or mismatched evidence, and any
         unconfirmed ``-intent``, unless it can independently prove that no owned
@@ -407,9 +578,7 @@ class Backend(ExtensionPoint):
             f"{type(self).__name__} cannot reconcile with durable identity evidence"
         )
 
-    async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
-    ) -> tuple[TerminationReport, ...]:
+    async def reconcile(self, request: ReconciliationRequest, /) -> tuple[TerminationReport, ...]:
         """Terminate and release every resource still owned by a lost session.
 
         A backend may implement this only when it can independently prove original
@@ -417,10 +586,9 @@ class Backend(ExtensionPoint):
         sufficient evidence. Backends unable to prove identity must refuse.
         Remote servers use :meth:`reconcile_recoverable` with durable evidence.
 
-        Args:
-            sandbox_id: The 32-character lowercase hexadecimal ID passed to
-                :meth:`prepare` for the lost session.
-            policy: Termination attempts and deadlines for each owned boundary.
+        ``request.sandbox_id`` is the 32-character lowercase hexadecimal ID passed
+        to :meth:`prepare` for the lost session; ``request.policy`` bounds the
+        termination of each owned boundary.
 
         Returns:
             One verified report per boundary that still existed.

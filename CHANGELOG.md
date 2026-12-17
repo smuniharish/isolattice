@@ -13,6 +13,16 @@
   instance or pool, execution, and optional restart policy.
 - `inherit_environment()` now takes an `EnvironmentInheritanceRequest` and
   snapshots only allowlisted variables.
+- Advance `Backend` and `BackendSession` contracts to version 4: every backend
+  operation takes one validated, immutable request object as its only
+  positional argument (`PreparationRequest`, `RecoverablePreparationRequest`,
+  `ReconciliationRequest`, `RecoverableReconciliationRequest`,
+  `BoundaryCreationRequest`, `BoundaryRestoreRequest`, `BoundaryStartRequest`,
+  `ExitCodeRequest`, `BoundaryTerminationRequest`, `BoundaryCheckpointRequest`
+  and `BoundarySnapshotRequest`). Implementations pinned to version 3 are
+  rejected when the class is defined.
+- `terminate_boundary()` now takes a `DriverTerminationRequest`, and
+  `RecoveryContext.resource_token()` takes a single `RecoveryResource`.
 
 ## 0.3.1
 

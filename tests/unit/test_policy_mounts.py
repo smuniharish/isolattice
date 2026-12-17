@@ -22,6 +22,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
 )
+from isolattice.backend import PreparationRequest
 from isolattice.backends import (
     _mounts,
     docker,
@@ -414,9 +415,9 @@ def test_podman_selects_an_explicit_enabled_network(
         policy = SandboxPolicy(network=NetworkAccess.ENABLED)
         if expected is None:
             with pytest.raises(SandboxCapabilityError, match="user-mode network"):
-                await backend.prepare(policy, "sandbox")
+                await backend.prepare(PreparationRequest(policy, "sandbox"))
             return
-        session = await backend.prepare(policy, "sandbox")
+        session = await backend.prepare(PreparationRequest(policy, "sandbox"))
         assert isinstance(session, podman._PodmanSession)
         assert session._network == expected
 
@@ -428,19 +429,23 @@ def test_podman_refuses_allowlists_and_checkpointed_mounts(tmp_path: Path) -> No
         backend = PodmanBackend(connection="not-contacted", image="not-contacted")
         with pytest.raises(SandboxCapabilityError, match="allowlist"):
             await backend.prepare(
-                SandboxPolicy(
-                    network=NetworkAccess.ALLOWLIST,
-                    egress_allowlist=(EgressRule("192.0.2.0/24"),),
-                ),
-                "sandbox",
+                PreparationRequest(
+                    SandboxPolicy(
+                        network=NetworkAccess.ALLOWLIST,
+                        egress_allowlist=(EgressRule("192.0.2.0/24"),),
+                    ),
+                    "sandbox",
+                )
             )
         with pytest.raises(SandboxCapabilityError, match="bind mounts"):
             await backend.prepare(
-                SandboxPolicy(
-                    mounts=(BindMount(str(tmp_path), "/data"),),
-                    required_capabilities=(Capability.CHECKPOINTS,),
-                ),
-                "sandbox",
+                PreparationRequest(
+                    SandboxPolicy(
+                        mounts=(BindMount(str(tmp_path), "/data"),),
+                        required_capabilities=(Capability.CHECKPOINTS,),
+                    ),
+                    "sandbox",
+                )
             )
 
     asyncio.run(check())

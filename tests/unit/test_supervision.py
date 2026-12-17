@@ -21,7 +21,6 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCreateRequest,
-    SandboxPolicy,
     SandboxPool,
     SandboxStateError,
     SandboxTimeoutError,
@@ -34,6 +33,8 @@ from tests.unit.test_async_runtime import FakeBackend, FakeSession, exceptions, 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from isolattice.backend import PreparationRequest
+
 
 class SessionFactory(FakeBackend):
     """Creates a separate test-double session for every prepared instance."""
@@ -43,7 +44,7 @@ class SessionFactory(FakeBackend):
         self.sessions: list[FakeSession] = []
         self.fail_at = fail_at
 
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
         if self.fail_at is not None and len(self.sessions) == self.fail_at:
             self.sessions.append(FakeSession())
             raise SandboxBackendError("injected preparation failure")

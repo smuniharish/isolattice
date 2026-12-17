@@ -11,6 +11,10 @@
   owned boundary.
 - Optional features that a backend cannot provide raise `SandboxCapabilityError`;
   they never succeed as no-ops.
+- Every public operation takes at most one explicit input object: a validated,
+  frozen request or configuration model. There are no variadic or `**kwargs`
+  business inputs. `tests/unit/test_public_api_contract.py` enforces this for every
+  exported callable; its allowlist names each justified exception.
 
 The generated reference is in the [API section](../api/index.md); this page is the
 architectural contract.
@@ -26,8 +30,8 @@ architectural contract.
 | Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
-| Backend extension | `Backend`, `BackendSession`, `Boundary` |
-| Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `terminate_boundary` |
+| Backend extension | `Backend`, `BackendSession`, `Boundary`, `PreparationRequest`, `RecoverablePreparationRequest`, `ReconciliationRequest`, `RecoverableReconciliationRequest`, `BoundaryCreationRequest`, `BoundaryStartRequest`, `ExitCodeRequest`, `BoundaryTerminationRequest`, `BoundaryRestoreRequest`, `BoundaryCheckpointRequest`, `BoundarySnapshotRequest` |
+| Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `DriverTerminationRequest`, `terminate_boundary` |
 | Command extension | `CommandRunner`, `SubprocessRunner` |
 | Artifacts | `ArtifactStore`, `ArtifactSigner`, `ArtifactVerifier`, `LocalArtifactStore`, `S3ArtifactStore`, `S3Credentials`, `ArtifactManifest`, `ArtifactSignature`, `ArtifactKind`, `validate_artifact_key` |
 | Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `RecordingEventSink`, `RedactingEventSink`, `AuditLogEventSink`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |

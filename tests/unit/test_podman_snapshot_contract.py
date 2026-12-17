@@ -19,7 +19,7 @@ from isolattice import (
     SandboxExecutionError,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, BoundarySnapshotRequest
 from isolattice.backends import _cli, podman
 
 if TYPE_CHECKING:
@@ -104,7 +104,7 @@ def test_snapshot_pauses_exports_and_resumes(
         return _result(state() if args[:2] == ("container", "inspect") else b"")
 
     fake, boundary, session = _session(monkeypatch, script)
-    asyncio.run(session.snapshot_boundary(boundary, destination))
+    asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(boundary, destination)))
     assert fake.verbs() == ["container", "pause", "container", "export", "unpause"]
 
 
@@ -113,7 +113,7 @@ def test_snapshot_rejects_a_stopped_container(
 ) -> None:
     fake, boundary, session = _session(monkeypatch, lambda args: _result(_container("exited")))
     with pytest.raises(SandboxExecutionError, match="running"):
-        asyncio.run(session.snapshot_boundary(boundary, tmp_path / "x"))
+        asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(boundary, tmp_path / "x")))
     assert "pause" not in fake.verbs()
 
 
@@ -129,7 +129,7 @@ def test_export_failure_still_resumes_and_is_retained(
 
     fake, boundary, session = _session(monkeypatch, script)
     with pytest.raises(SandboxBackendError, match="container export"):
-        asyncio.run(session.snapshot_boundary(boundary, tmp_path / "x"))
+        asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(boundary, tmp_path / "x")))
     assert fake.verbs()[-1] == "unpause"
 
 
@@ -150,7 +150,7 @@ def test_failed_resume_of_a_paused_container_surfaces(
 
     _, boundary, session = _session(monkeypatch, script)
     with pytest.raises((SandboxError, BaseExceptionGroup)) as raised:
-        asyncio.run(session.snapshot_boundary(boundary, destination))
+        asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(boundary, destination)))
     assert "container unpause" in repr(raised.value)
 
 
@@ -170,7 +170,7 @@ def test_unpause_after_concurrent_stop_is_not_an_error(
         return _result(state() if args[:2] == ("container", "inspect") else b"")
 
     _, boundary, session = _session(monkeypatch, script)
-    asyncio.run(session.snapshot_boundary(boundary, destination))
+    asyncio.run(session.snapshot_boundary(BoundarySnapshotRequest(boundary, destination)))
 
 
 def _image(identifier: str, owner: str) -> bytes:

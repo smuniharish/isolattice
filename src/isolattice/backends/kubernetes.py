@@ -17,16 +17,22 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Literal, override
+from typing import Literal, override
 
 from .._async import raise_combined, settle
 from ..backend import (
     Backend,
     BackendSession,
     Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    RecoverablePreparationRequest,
+    RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
-    RecoveryState,
     _cleanup_failed_preparation,
     _recovery_backend,
 )
@@ -45,12 +51,12 @@ from ..models import (
     ExecutionRequest,
     NetworkAccess,
     SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
     _positive_number,
 )
 from ..termination import (
     BoundaryState,
+    DriverTerminationRequest,
     Observation,
     TerminationDriver,
     _require_terminated,
@@ -68,9 +74,6 @@ from ._cli import (
     run_command,
     string_list,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 _PRODUCT = "Kubernetes"
 _OWNER_LABEL = "io.isolattice.sandbox"
@@ -591,13 +594,18 @@ class KubernetesBackend(Backend):
         )
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         return await self._prepare(policy, sandbox_id, None)
 
     @override
     async def prepare_recoverable(
-        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+        self, preparation: RecoverablePreparationRequest, /
     ) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
+        recovery = preparation.recovery
         return await self._prepare(policy, sandbox_id, recovery)
 
     async def _prepare(
@@ -690,8 +698,11 @@ class KubernetesBackend(Backend):
 
     @override
     async def reconcile_recoverable(
-        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+        self, reconciliation: RecoverableReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconciliation.sandbox_id
+        policy = reconciliation.policy
+        recovery = reconciliation.recovery
         sandbox_id = reconcilable_id(sandbox_id)
         if recovery is None or recovery.backend != _recovery_backend(self):
             raise TerminationVerificationError("Kubernetes recovery evidence is incomplete")
@@ -873,7 +884,9 @@ class KubernetesBackend(Backend):
 
         reports: list[TerminationReport] = []
         for boundary in boundaries.values():
-            report = await session.terminate(boundary, policy, asyncio.Event())
+            report = await session.terminate(
+                BoundaryTerminationRequest(boundary, policy, asyncio.Event())
+            )
             reports.append(_require_terminated(report, boundary.boundary_id))
         if claim is not None:
             await session.close()
@@ -1183,13 +1196,11 @@ class _KubernetesSession(BackendSession):
         }
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         name = f"isolattice-{execution_id}"
         if _DNS_LABEL.fullmatch(name) is None or _DNS_LABEL.fullmatch(sandbox_id) is None:
             raise SandboxBackendError("Isolattice identifiers are not valid Kubernetes names")
@@ -1694,9 +1705,9 @@ class _KubernetesSession(BackendSession):
             raise SandboxCapabilityError("the owned NetworkPolicy disappeared before exec")
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         boundary.start_requested = True
         driver = _KubernetesDriver(self._cluster, self, boundary)
         try:
@@ -1818,7 +1829,9 @@ class _KubernetesSession(BackendSession):
         return None
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        boundary = query.boundary
+        client_exit_code = query.client_exit_code
         if client_exit_code != 0:
             raise SandboxExecutionError(
                 "Kubernetes attach failed; workload output may be incomplete"
@@ -1829,17 +1842,17 @@ class _KubernetesSession(BackendSession):
         return observation.exit_code
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         report = await terminate_boundary(
-            _KubernetesDriver(self._cluster, self, boundary),
-            policy,
-            force_requested,
-            progress=boundary.termination_progress,
+            DriverTerminationRequest(
+                _KubernetesDriver(self._cluster, self, boundary),
+                policy,
+                force_requested,
+                progress=boundary.termination_progress,
+            )
         )
         try:
             await self._release_network(boundary)

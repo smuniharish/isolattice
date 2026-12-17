@@ -19,6 +19,7 @@ from .models import TerminationPolicy, TerminationReport
 
 __all__ = [
     "BoundaryState",
+    "DriverTerminationRequest",
     "Observation",
     "TerminationDriver",
     "TerminationProgress",
@@ -118,20 +119,39 @@ class TerminationDriver(ExtensionPoint):
         """Return whether the boundary still exists after removal."""
 
 
-async def terminate_boundary(
-    driver: TerminationDriver,
-    policy: TerminationPolicy,
-    force_requested: asyncio.Event,
-    *,
-    progress: TerminationProgress | None = None,
-) -> TerminationReport:
-    """Stop, observe twice, and release one immutable backend boundary.
+@dataclass(frozen=True, slots=True)
+class DriverTerminationRequest:
+    """Inputs of :func:`terminate_boundary`.
 
-    Args:
+    Attributes:
         driver: Control of the boundary.
         policy: Graceful, forced and total deadlines and retry budget.
         force_requested: Set to skip or cut short the graceful phase.
-        progress: A trusted, identity-bound record retained across cleanup retries.
+        progress: A trusted, identity-bound record retained across cleanup retries;
+            it must belong to ``driver.boundary_id``.
+    """
+
+    driver: TerminationDriver
+    policy: TerminationPolicy
+    force_requested: asyncio.Event = field(repr=False)
+    progress: TerminationProgress | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.driver, TerminationDriver):
+            raise TypeError("driver must be a TerminationDriver")
+        if not isinstance(self.policy, TerminationPolicy):
+            raise TypeError("policy must be a TerminationPolicy")
+        if not isinstance(self.force_requested, asyncio.Event):
+            raise TypeError("force_requested must be an asyncio.Event")
+        if self.progress is not None:
+            if not isinstance(self.progress, TerminationProgress):
+                raise TypeError("progress must be a TerminationProgress or None")
+            if self.progress.boundary_id != self.driver.boundary_id:
+                raise ValueError("termination progress belongs to a different boundary")
+
+
+async def terminate_boundary(request: DriverTerminationRequest, /) -> TerminationReport:
+    """Stop, observe twice, and release one immutable backend boundary.
 
     Returns:
         A report of a verified-empty, released boundary.
@@ -140,10 +160,14 @@ async def terminate_boundary(
         TerminationVerificationError: Emptiness or release could not be verified
             within the policy; the report records ``non_empty`` or ``unknown``.
     """
-    if progress is None:
-        progress = TerminationProgress(driver.boundary_id)
-    elif progress.boundary_id != driver.boundary_id:
-        raise ValueError("termination progress belongs to a different boundary")
+    if not isinstance(request, DriverTerminationRequest):
+        raise TypeError("request must be a DriverTerminationRequest")
+    driver, policy, force_requested = request.driver, request.policy, request.force_requested
+    progress = (
+        request.progress
+        if request.progress is not None
+        else TerminationProgress(driver.boundary_id)
+    )
     attempts = 0
     observations = 0
     last = [BoundaryState.UNKNOWN]

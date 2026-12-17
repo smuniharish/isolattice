@@ -21,9 +21,18 @@ from ..backend import (
     Backend,
     BackendSession,
     Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryCreationRequest,
+    BoundaryRestoreRequest,
+    BoundarySnapshotRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    RecoverablePreparationRequest,
+    RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
-    RecoveryState,
     _cleanup_failed_preparation,
     _recovery_backend,
 )
@@ -46,12 +55,12 @@ from ..models import (
     ResourceBudget,
     ResourceUsage,
     SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
     _positive_number,
 )
 from ..termination import (
     BoundaryState,
+    DriverTerminationRequest,
     Observation,
     TerminationDriver,
     _require_terminated,
@@ -71,7 +80,7 @@ from ._mounts import ResolvedMount, resolve_mounts
 from ._podman_log_filter import parse_timestamp
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _PRODUCT = "Podman"
@@ -614,13 +623,18 @@ class PodmanBackend(Backend):
         return _report(True, engine=engine)
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         return await self._prepare(policy, sandbox_id, None)
 
     @override
     async def prepare_recoverable(
-        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+        self, preparation: RecoverablePreparationRequest, /
     ) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
+        recovery = preparation.recovery
         return await self._prepare(policy, sandbox_id, recovery)
 
     async def _prepare(
@@ -736,8 +750,11 @@ class PodmanBackend(Backend):
 
     @override
     async def reconcile_recoverable(
-        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+        self, reconciliation: RecoverableReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconciliation.sandbox_id
+        policy = reconciliation.policy
+        recovery = reconciliation.recovery
         sandbox_id = reconcilable_id(sandbox_id)
         if recovery is None or recovery.backend != _recovery_backend(self):
             raise TerminationVerificationError("Podman recovery evidence is incomplete")
@@ -926,7 +943,9 @@ class PodmanBackend(Backend):
             )
         reports: list[TerminationReport] = []
         for boundary in boundaries.values():
-            report = await session.terminate(boundary, policy, asyncio.Event())
+            report = await session.terminate(
+                BoundaryTerminationRequest(boundary, policy, asyncio.Event())
+            )
             reports.append(_require_terminated(report, boundary.boundary_id))
         if probe is not None:
             await _remove_probe(engine, sandbox_id, probe_name, probe)
@@ -1389,7 +1408,8 @@ class _PodmanSession(BackendSession):
             or (
                 kind == "volume"
                 and self._recovery is not None
-                and labels.get(_ALLOCATION_LABEL) != self._recovery.resource_token("volume", name)
+                and labels.get(_ALLOCATION_LABEL)
+                != self._recovery.resource_token(RecoveryResource("volume", name))
             )
         ):
             raise SandboxBackendError(f"refusing to operate on a {kind} without ownership labels")
@@ -1468,7 +1488,9 @@ class _PodmanSession(BackendSession):
                 labels.extend(
                     (
                         "--label",
-                        f"{_ALLOCATION_LABEL}={self._recovery.resource_token('volume', volume)}",
+                        f"{_ALLOCATION_LABEL}={
+                            self._recovery.resource_token(RecoveryResource('volume', volume))
+                        }",
                     )
                 )
             try:
@@ -1655,13 +1677,11 @@ class _PodmanSession(BackendSession):
         return tuple(args)
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         name = f"isolattice-{sandbox_id}-{execution_id}"
         env_file = _environment_file(request.environment)
         boundary: Boundary | None = None
@@ -1960,9 +1980,9 @@ class _PodmanSession(BackendSession):
                 )
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         if boundary.restore_source is not None:
             return await self._follow_restored(boundary)
         boundary.start_requested = True
@@ -2016,7 +2036,9 @@ class _PodmanSession(BackendSession):
         return None
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        boundary = query.boundary
+        client_exit_code = query.client_exit_code
         driver = _PodmanDriver(self._engine, self, boundary)
         observation = await driver.observe()
         # The engine can record the exit slightly after attach returns, passing through
@@ -2077,9 +2099,10 @@ class _PodmanSession(BackendSession):
             )
 
     @override
-    async def checkpoint(
-        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-    ) -> None:
+    async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+        boundary = checkpoint.boundary
+        destination = checkpoint.destination
+        leave_running = checkpoint.leave_running
         self._require_checkpoints()
         observation = await _PodmanDriver(self._engine, self, boundary).observe()
         if observation.state is not BoundaryState.RUNNING:
@@ -2116,15 +2139,12 @@ class _PodmanSession(BackendSession):
         return runtime.rsplit("/", 1)[-1] in _TCP_CLOSE_RUNTIMES
 
     @override
-    async def restore_boundary(
-        self,
-        source: Path,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-        *,
-        keep_connections: bool = False,
-    ) -> Boundary:
+    async def restore_boundary(self, restore: BoundaryRestoreRequest, /) -> Boundary:
+        source = restore.source
+        sandbox_id = restore.sandbox_id
+        execution_id = restore.execution_id
+        register = restore.register
+        keep_connections = restore.keep_connections
         self._require_checkpoints()
         workspace = self._volume if self._volume_ready else None
         if workspace is not None:
@@ -2263,7 +2283,9 @@ class _PodmanSession(BackendSession):
         )
 
     @override
-    async def snapshot_boundary(self, boundary: Boundary, destination: Path) -> None:
+    async def snapshot_boundary(self, snapshot: BoundarySnapshotRequest, /) -> None:
+        boundary = snapshot.boundary
+        destination = snapshot.destination
         data = await self._inspect(boundary)
         if _mapping(data.get("State"), "container state").get("Status") != "running":
             raise SandboxExecutionError("only a running Podman container can be snapshotted")
@@ -2410,7 +2432,7 @@ class _PodmanSession(BackendSession):
         self._import_pending = True
         labels = ["--change", f"LABEL={_OWNER_LABEL}={self._sandbox_id}"]
         if self._recovery is not None:
-            token = self._recovery.resource_token("image", "snapshot")
+            token = self._recovery.resource_token(RecoveryResource("image", "snapshot"))
             labels.extend(("--change", f"LABEL={_ALLOCATION_LABEL}={token}"))
         try:
             result = await _invoke(
@@ -2450,7 +2472,7 @@ class _PodmanSession(BackendSession):
             or (
                 self._recovery is not None
                 and labels.get(_ALLOCATION_LABEL)
-                != self._recovery.resource_token("image", "snapshot")
+                != self._recovery.resource_token(RecoveryResource("image", "snapshot"))
             )
         ):
             raise SandboxBackendError("Podman did not create an owned image from the snapshot")
@@ -2510,7 +2532,7 @@ class _PodmanSession(BackendSession):
             or (
                 self._recovery is not None
                 and labels.get(_ALLOCATION_LABEL)
-                != self._recovery.resource_token("image", "snapshot")
+                != self._recovery.resource_token(RecoveryResource("image", "snapshot"))
             )
         ):
             raise TerminationVerificationError("Podman snapshot image identity is ambiguous")
@@ -2519,12 +2541,10 @@ class _PodmanSession(BackendSession):
             raise TerminationVerificationError("an owned Podman snapshot image still exists")
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         thaw: BaseException | None = None
         if boundary.boundary_id in self._paused:
             # A frozen workload cannot handle SIGTERM, so graceful termination needs a resume.
@@ -2535,10 +2555,12 @@ class _PodmanSession(BackendSession):
                 thaw = error
         try:
             report = await terminate_boundary(
-                _PodmanDriver(self._engine, self, boundary),
-                policy,
-                force_requested,
-                progress=boundary.termination_progress,
+                DriverTerminationRequest(
+                    _PodmanDriver(self._engine, self, boundary),
+                    policy,
+                    force_requested,
+                    progress=boundary.termination_progress,
+                )
             )
         except BaseException as error:
             raise_with_cleanup("Podman resume and termination failed", error, thaw)

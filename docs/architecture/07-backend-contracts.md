@@ -15,9 +15,17 @@ explicitly. There are no entry points, plugin registries or automatic discovery.
 ```text
 class Backend(ABC):
     async discover() -> BackendReport
-    async prepare(policy: SandboxPolicy, sandbox_id: str) -> BackendSession
-    async reconcile(sandbox_id: str, policy: TerminationPolicy) -> tuple[TerminationReport, ...]
+    async prepare(PreparationRequest(policy, sandbox_id), /) -> BackendSession
+    async reconcile(ReconciliationRequest(sandbox_id, policy), /) -> tuple[TerminationReport, ...]
+    # durable recovery
+    async prepare_recoverable(RecoverablePreparationRequest(policy, sandbox_id, recovery), /)
+    async reconcile_recoverable(RecoverableReconciliationRequest(sandbox_id, policy, recovery), /)
 ```
+
+Every backend operation takes exactly one immutable, validated request object from
+`isolattice.backend` as a positional-only argument (contract version 4). Request
+fields keep the order of the former parameters, and implementations may name the
+parameter freely.
 
 `discover()` returns capability evidence for the current host. `prepare()` validates
 the policy, rejects anything it cannot enforce with `SandboxCapabilityError`, and
@@ -38,17 +46,17 @@ that cannot reconcile must report that limitation, not imply success.
 class BackendSession(ABC):
     backend_name: str
     workspace_path -> str | None                        # default None
-    async create_boundary(request, sandbox_id, execution_id, register) -> Boundary
-    async start_boundary(boundary, request) -> asyncio.subprocess.Process
+    async create_boundary(BoundaryCreationRequest(execution, sandbox_id, execution_id, register)) -> Boundary
+    async start_boundary(BoundaryStartRequest(boundary, execution)) -> asyncio.subprocess.Process
     async workload_exited(boundary) -> None
-    async exit_code(boundary, client_exit_code) -> int
-    async terminate(boundary, policy, force_requested: asyncio.Event) -> TerminationReport
+    async exit_code(ExitCodeRequest(boundary, client_exit_code)) -> int
+    async terminate(BoundaryTerminationRequest(boundary, policy, force_requested)) -> TerminationReport
     async close() -> None                               # default no-op
     # optional; the defaults raise SandboxCapabilityError
     async export_workspace(destination) / import_workspace(source)
-    async checkpoint(boundary, destination)
-    async restore_boundary(source, sandbox_id, execution_id, register) -> Boundary
-    async snapshot_boundary(boundary, destination) / import_root(source)
+    async checkpoint(BoundaryCheckpointRequest(boundary, destination, leave_running))
+    async restore_boundary(BoundaryRestoreRequest(source, sandbox_id, execution_id, register, keep_connections)) -> Boundary
+    async snapshot_boundary(BoundarySnapshotRequest(boundary, destination)) / import_root(source)
 ```
 
 Contract rules:

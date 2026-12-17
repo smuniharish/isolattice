@@ -35,10 +35,11 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
 )
+from isolattice.backend import RecoverablePreparationRequest
 from isolattice.remote import RemoteBackend, RemoteEndpoint, RemoteServer, TokenAuthenticator, _wire
 
 if TYPE_CHECKING:
-    from isolattice.backend import BackendSession, RecoveryContext
+    from isolattice.backend import BackendSession
 
 pytestmark = pytest.mark.podman
 
@@ -76,10 +77,15 @@ class RecordingPodman(PodmanBackend):
 
     @override
     async def prepare_recoverable(
-        self, policy: SandboxPolicy, sandbox_id: str, recovery: RecoveryContext
+        self, preparation: RecoverablePreparationRequest, /
     ) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
+        recovery = preparation.recovery
         self.prepared.append(sandbox_id)
-        return await super().prepare_recoverable(policy, sandbox_id, recovery)
+        return await super().prepare_recoverable(
+            RecoverablePreparationRequest(policy, sandbox_id, recovery)
+        )
 
 
 async def owned_containers(connection: str, sandbox_id: str) -> list[str]:

@@ -36,7 +36,13 @@ from isolattice import (
 from isolattice import _artifacts as artifact_module
 from isolattice import _async as async_module
 from isolattice import runtime as runtime_module
-from isolattice.backend import Boundary
+from isolattice.backend import (
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    PreparationRequest,
+)
 from isolattice.backends import linux, macos, windows_appcontainer
 from isolattice.backends.windows import _JobHandle, _JobLimits
 from tests.unit.test_async_runtime import (
@@ -49,7 +55,6 @@ from tests.unit.test_async_runtime import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
 _SLEEP = "import time; time.sleep(30)"
@@ -151,7 +156,7 @@ def test_cancelled_native_preparation_waits_for_allocation_before_cleanup(
             backend = windows_appcontainer.WindowsAppContainerBackend(read_only_paths=())
         monkeypatch.setattr(target, "allocate", allocate)
         monkeypatch.setattr(target, "close", close)
-        task = asyncio.create_task(backend.prepare(SandboxPolicy(), "a" * 32))
+        task = asyncio.create_task(backend.prepare(PreparationRequest(SandboxPolicy(), "a" * 32)))
         try:
             await asyncio.wait_for(started.wait(), 2)
             task.cancel()
@@ -253,7 +258,12 @@ def test_cancelled_native_boundary_allocation_hands_off_its_resource(
             )
         task = asyncio.create_task(
             current.create_boundary(
-                ExecutionRequest(argv=(r"C:\safe.exe",)), "sandbox", "execution", registered.append
+                BoundaryCreationRequest(
+                    ExecutionRequest(argv=(r"C:\safe.exe",)),
+                    "sandbox",
+                    "execution",
+                    registered.append,
+                )
             )
         )
         try:
@@ -267,14 +277,16 @@ def test_cancelled_native_boundary_allocation_hands_off_its_resource(
             await task
         assert len(registered) == 1
         report = await current.terminate(
-            registered[0],
-            TerminationPolicy(
-                graceful_timeout=0,
-                force_timeout=0.1,
-                verification_interval=0.01,
-                total_timeout=1,
-            ),
-            asyncio.Event(),
+            BoundaryTerminationRequest(
+                registered[0],
+                TerminationPolicy(
+                    graceful_timeout=0,
+                    force_timeout=0.1,
+                    verification_interval=0.01,
+                    total_timeout=1,
+                ),
+                asyncio.Event(),
+            )
         )
         assert report.state == "terminated"
         assert report.resources_released
@@ -396,14 +408,14 @@ def test_store_returning_no_manifest_is_rejected(tmp_path: Path) -> None:
 
 class _ReplacingSession(FakeSession):
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
-        boundary = await super().create_boundary(request, sandbox_id, execution_id, register)
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
+        boundary = await super().create_boundary(
+            BoundaryCreationRequest(request, sandbox_id, execution_id, register)
+        )
         register(boundary)
         register(Boundary("other", "fake", sandbox_id, execution_id))
         return boundary
@@ -431,13 +443,7 @@ class _UnregisteredStall(FakeSession):
         self.release = asyncio.Event()
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
         self.registered.set()
         while not self.release.is_set():
             try:
@@ -475,10 +481,11 @@ def test_late_cleanup_without_a_boundary_reports_the_execution() -> None:
 
 class _FailingLateTermination(StallingSession):
     @override
-    async def terminate(
-        self, boundary: Boundary, policy: TerminationPolicy, force_requested: asyncio.Event
-    ) -> TerminationReport:
-        await super().terminate(boundary, policy, force_requested)
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
+        await super().terminate(BoundaryTerminationRequest(boundary, policy, force_requested))
         task = asyncio.current_task()
         if task is not None and task.cancelling():
             # Honour the cancellation that arrived while the stall ignored it.
@@ -537,10 +544,10 @@ class _PipelessSession(FakeSession):
         self.missing = missing
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
-        process = await super().start_boundary(boundary, request)
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
+        process = await super().start_boundary(BoundaryStartRequest(boundary, request))
         if self.missing == "stdout":
             process.stdout = None
         else:
@@ -570,10 +577,10 @@ def test_attach_processes_must_provide_their_pipes(missing: str, message: str) -
 
 class _StdinCloseFails(FakeSession):
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
-        process = await super().start_boundary(boundary, request)
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
+        process = await super().start_boundary(BoundaryStartRequest(boundary, request))
         stdin = process.stdin
         assert stdin is not None
         real_close = stdin.close
@@ -623,10 +630,10 @@ class _OpenPipeSession(FakeSession):
     """Returns an attach client whose output pipe never reaches end of file."""
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
-        process = await super().start_boundary(boundary, request)
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
+        process = await super().start_boundary(BoundaryStartRequest(boundary, request))
         process.stdout = asyncio.StreamReader()
         return process
 
@@ -692,10 +699,13 @@ class _ReportlessSession(FakeSession):
     return_report = False
 
     @override
-    async def terminate(
-        self, boundary: Boundary, policy: TerminationPolicy, force_requested: asyncio.Event
-    ) -> TerminationReport:
-        report = await super().terminate(boundary, policy, force_requested)
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
+        report = await super().terminate(
+            BoundaryTerminationRequest(boundary, policy, force_requested)
+        )
         if self.return_report:
             return report
         return None  # pyrefly: ignore[bad-return]

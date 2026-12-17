@@ -19,7 +19,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, override
 
-from ..backend import Backend, BackendSession, Boundary
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+)
 from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
 from ..models import (
     BackendReport,
@@ -31,13 +40,18 @@ from ..models import (
     ResourceBudget,
     ResourceUsage,
     SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    DriverTerminationRequest,
+    Observation,
+    TerminationDriver,
+    terminate_boundary,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
 _MINIMUM_BUILD = 9200  # Windows 8 / Server 2012: nested Job Objects.
 _TERMINATED_EXIT_CODE = 1
@@ -747,7 +761,8 @@ class WindowsJobBackend(Backend):
         _new_job(_JobLimits(64 * 1024 * 1024, 5000, 1)).close()
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
         problem = _supported_host()
         if problem is not None:
             raise SandboxCapabilityError(problem)
@@ -830,13 +845,11 @@ class _WindowsJobSession(BackendSession):
         return directory
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         executable = PureWindowsPath(request.argv[0])
         if not executable.drive or not executable.is_absolute():
             raise SandboxExecutionError(
@@ -852,9 +865,9 @@ class _WindowsJobSession(BackendSession):
         return boundary
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         job = self._jobs[boundary.boundary_id]
         boundary.start_requested = True
         if self._restricted_token:
@@ -910,25 +923,26 @@ class _WindowsJobSession(BackendSession):
             self._descendants_terminated.add(boundary.boundary_id)
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        client_exit_code = query.client_exit_code
         return client_exit_code
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         job = self._jobs.get(boundary.boundary_id)
         if job is None:
             raise SandboxBackendError("the boundary is not owned by this Windows session")
         driver = _JobDriver(boundary, job)
         report = await terminate_boundary(
-            driver,
-            replace(policy, graceful_timeout=0),
-            force_requested,
-            progress=boundary.termination_progress,
+            DriverTerminationRequest(
+                driver,
+                replace(policy, graceful_timeout=0),
+                force_requested,
+                progress=boundary.termination_progress,
+            )
         )
         del self._jobs[boundary.boundary_id]
         notes = list(report.notes)

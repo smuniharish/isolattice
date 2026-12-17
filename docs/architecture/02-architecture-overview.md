@@ -41,7 +41,7 @@ discovered through entry points or global registries.
 ## Creation transaction
 
 `Sandbox.create(SandboxCreateRequest(policy=...))` validates arguments, then calls
-`Backend.prepare(policy, sandbox_id)`. The backend checks the policy settings it
+`Backend.prepare(PreparationRequest(policy, sandbox_id))`. The backend checks the policy settings it
 supports and every required capability, and allocates
 instance-wide resources such as a workspace or an instance budget. Optional
 workspace and container snapshots are fetched, verified and imported. Only then is a

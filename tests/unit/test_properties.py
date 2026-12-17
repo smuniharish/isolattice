@@ -16,6 +16,7 @@ from isolattice.backends.podman import _Limits
 from isolattice.runtime import _capture
 from isolattice.termination import (
     BoundaryState,
+    DriverTerminationRequest,
     Observation,
     TerminationDriver,
     terminate_boundary,
@@ -129,7 +130,9 @@ def test_termination_never_succeeds_without_stable_empty_and_release(
         )
         outcome: TerminationReport | TerminationVerificationError
         try:
-            outcome = await terminate_boundary(driver, policy, asyncio.Event())
+            outcome = await terminate_boundary(
+                DriverTerminationRequest(driver, policy, asyncio.Event())
+            )
         except TerminationVerificationError as error:
             outcome = error
         if isinstance(outcome, TerminationVerificationError):

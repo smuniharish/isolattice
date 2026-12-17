@@ -63,6 +63,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
     from pathlib import Path
 
+    from isolattice.backend import PreparationRequest
+
 
 def evidence(*supported: Capability) -> dict[Capability, CapabilityEvidence]:
     return {
@@ -95,7 +97,7 @@ class ReportBackend(Backend):
             error=None if self.available else "not installed",
         )
 
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
         raise SandboxCapabilityError("this backend enforces nothing")
 
 
@@ -105,6 +107,8 @@ class ReportBackend(Backend):
 def test_every_public_extension_point_is_versioned() -> None:
     from isolattice.remote import Authenticator, PlacementStrategy, RemoteAdmission
 
+    # Only extension points whose method contracts changed incompatibly are bumped.
+    bumped: dict[type[ExtensionPoint], int] = {Backend: 4, BackendSession: 4}
     for point in (
         ArtifactSigner,
         ArtifactStore,
@@ -124,9 +128,7 @@ def test_every_public_extension_point_is_versioned() -> None:
         TerminationDriver,
     ):
         assert ExtensionPoint in point.__bases__, point
-        assert point.contract_version == (
-            3 if point in (Backend, BackendSession) else CONTRACT_VERSION
-        )
+        assert point.contract_version == bumped.get(point, CONTRACT_VERSION), point
     assert extension_points(PodmanBackend) == (Backend,)
     assert extension_points(BaselinePolicyValidator()) == (PolicyValidator,)
 

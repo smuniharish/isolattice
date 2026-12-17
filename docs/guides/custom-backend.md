@@ -138,13 +138,11 @@ class ExampleSession(BackendSession):
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         name = f"example-{sandbox_id}-{execution_id}"
         labels = {"io.example.sandbox": sandbox_id, "io.example.execution": execution_id}
         identifier = await self._engine.create(name, request, labels)
@@ -152,9 +150,9 @@ class ExampleSession(BackendSession):
         register(boundary)
         return boundary
 
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         boundary.start_requested = True
         return await self._engine.attach(boundary.boundary_id, stdin=request.stdin is not None)
 
@@ -163,20 +161,19 @@ class ExampleSession(BackendSession):
         if observation.state is BoundaryState.RUNNING:
             await self._engine.stop(boundary.boundary_id, force=True)
 
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        boundary = query.boundary
         observation = await self._engine.observe(boundary.boundary_id)
         if observation.state is not BoundaryState.EXITED or observation.exit_code is None:
             raise SandboxBackendError("the engine did not report the workload's exit code")
         return observation.exit_code
 
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         driver = ExampleDriver(self._engine, boundary)
-        return await terminate_boundary(driver, policy, force_requested)
+        return await terminate_boundary(DriverTerminationRequest(driver, policy, force_requested))
 ```
 
 Session rules:
@@ -227,7 +224,8 @@ class ExampleBackend(Backend):
             ),
         )
 
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
         if policy.network is not NetworkAccess.NONE:
             raise SandboxCapabilityError("only network=NONE is implemented")
         unsupported = {

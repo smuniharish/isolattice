@@ -32,7 +32,17 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, raise_with_cleanup, run_owned, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    _cleanup_failed_preparation,
+)
 from ..errors import (
     SandboxBackendError,
     SandboxCapabilityError,
@@ -49,10 +59,15 @@ from ..models import (
     ResourceBudget,
     ResourceUsage,
     SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    DriverTerminationRequest,
+    Observation,
+    TerminationDriver,
+    terminate_boundary,
+)
 from ._native import (
     export_tree,
     import_tree,
@@ -64,7 +79,7 @@ from ._native import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
 BACKEND_NAME = "linux-namespaces"
 DEFAULT_READ_ONLY_PATHS = (
@@ -529,7 +544,9 @@ class LinuxNamespaceBackend(Backend):
                 await asyncio.to_thread(_kill_and_remove, leaf)
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         host = await asyncio.to_thread(_inspect_host, self._cgroup_root)
         if host.problem is not None:
             raise SandboxCapabilityError(host.problem)
@@ -676,13 +693,10 @@ class _LinuxSession(BackendSession):
             budget.verify(instance)
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         if self._instance is None:
             raise SandboxBackendError("the Linux instance is not allocated")
         boundary = Boundary(
@@ -735,9 +749,9 @@ class _LinuxSession(BackendSession):
         }
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         leaf = self._leaves.get(boundary.boundary_id)
         if leaf is None:
             raise SandboxBackendError("the boundary is not owned by this Linux session")
@@ -767,7 +781,8 @@ class _LinuxSession(BackendSession):
             self._descendants_terminated.add(boundary.boundary_id)
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        client_exit_code = query.client_exit_code
         return client_exit_code
 
     def _owned_leaf(self, boundary: Boundary) -> Path:
@@ -799,12 +814,10 @@ class _LinuxSession(BackendSession):
         self._paused.discard(boundary.boundary_id)
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         leaf = self._leaves.get(boundary.boundary_id)
         if leaf is None:
             raise SandboxBackendError("the boundary is not owned by this Linux session")
@@ -819,7 +832,9 @@ class _LinuxSession(BackendSession):
         driver = _CgroupDriver(boundary, leaf)
         try:
             report = await terminate_boundary(
-                driver, policy, force_requested, progress=boundary.termination_progress
+                DriverTerminationRequest(
+                    driver, policy, force_requested, progress=boundary.termination_progress
+                )
             )
         except BaseException as error:
             raise_with_cleanup("Linux thaw and termination failed", error, thaw)

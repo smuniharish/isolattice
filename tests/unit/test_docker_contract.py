@@ -24,7 +24,16 @@ from isolattice import (
     TerminationReport,
     TerminationVerificationError,
 )
-from isolattice.backend import Boundary, RecoveryBoundary, RecoveryResource, RecoveryState
+from isolattice.backend import (
+    Boundary,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    RecoverableReconciliationRequest,
+    RecoveryBoundary,
+    RecoveryResource,
+    RecoveryState,
+)
 from isolattice.backends import _bootstrap, docker
 
 IMAGE_ID = "a" * 64
@@ -173,7 +182,8 @@ def test_durable_recovery_refuses_ambiguous_docker_resources(
             }
         ).encode(), 0
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         terminated.append(boundary.boundary_id)
         return TerminationReport(boundary.boundary_id, 1, 2, "terminated", True)
 
@@ -182,14 +192,18 @@ def test_durable_recovery_refuses_ambiguous_docker_resources(
     monkeypatch.setattr(docker._DockerSession, "terminate", terminate)
     if problem in ("none", "gone"):
         reports = asyncio.run(
-            target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+            )
         )
         assert len(reports) == 1
         assert terminated == [identifier]
     else:
         with pytest.raises((SandboxBackendError, TerminationVerificationError)):
             asyncio.run(
-                target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+                target.reconcile_recoverable(
+                    RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+                )
             )
         assert terminated == []
 
@@ -252,7 +266,9 @@ def test_unprepared_docker_recovery_reconciles_only_confirmed_evidence(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     monkeypatch.setattr(docker, "_invoke", invoke)
-    reconcile = target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+    reconcile = target.reconcile_recoverable(
+        RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+    )
     if problem in ("no-allocation", "volume-released"):
         assert asyncio.run(reconcile) == ()
         # Without an allocation intent nothing was requested, so the engine is not contacted.
@@ -294,7 +310,8 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
         }
         return json.dumps(inspection).encode(), b""
 
-    async def terminate(self: object, boundary: Boundary, *args: object) -> TerminationReport:
+    async def terminate(self: object, request: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = request.boundary
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -323,9 +340,15 @@ def test_reconcile_retains_instance_resources_until_container_release_is_verifie
         ),
     )
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence))
+        asyncio.run(
+            target.reconcile_recoverable(
+                RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+            )
+        )
     reports = asyncio.run(
-        target.reconcile_recoverable(SANDBOX, SandboxPolicy().termination, evidence)
+        target.reconcile_recoverable(
+            RecoverableReconciliationRequest(SANDBOX, SandboxPolicy().termination, evidence)
+        )
     )
     assert len(reports) == 1
     assert reports[0].resources_released
@@ -409,7 +432,7 @@ def test_unsupported_policies_are_rejected_before_contacting_the_engine(
     monkeypatch.setattr(DockerBackend, "_probe", forbidden)
     backend = DockerBackend(host="unix:///run/docker.sock", image="alpine:3.22")
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(backend.prepare(policy, SANDBOX))
+        asyncio.run(backend.prepare(PreparationRequest(policy, SANDBOX)))
 
 
 @pytest.mark.parametrize(
@@ -429,7 +452,7 @@ def test_required_limited_capabilities_fail_closed(
         required_capabilities=(capability,),
     )
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(DockerBackend(host="h", image="i").prepare(policy, SANDBOX))
+        asyncio.run(DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, SANDBOX)))
 
 
 @pytest.mark.parametrize("podman", [True, False])
@@ -441,7 +464,7 @@ def test_inode_caps_are_rejected_on_podmans_docker_api(
 
     monkeypatch.setattr(DockerBackend, "_probe", probe)
     policy = SandboxPolicy(scratch_bytes=1024 * 1024, scratch_inodes=16)
-    prepare = DockerBackend(host="h", image="i").prepare(policy, SANDBOX)
+    prepare = DockerBackend(host="h", image="i").prepare(PreparationRequest(policy, SANDBOX))
     if podman:
         with pytest.raises(SandboxCapabilityError, match="inode count"):
             asyncio.run(prepare)
@@ -684,9 +707,9 @@ def test_exit_code_waits_a_bounded_time_for_the_recorded_exit(
         monkeypatch.setattr(docker, "_EXIT_SETTLE_SECONDS", 0.2)
         monkeypatch.setattr(docker, "_EXIT_SETTLE_INTERVAL", 0.01)
         if settles:
-            assert await session.exit_code(boundary, 3) == 3
+            assert await session.exit_code(ExitCodeRequest(boundary, 3)) == 3
         else:
             with pytest.raises(SandboxExecutionError, match="observed running"):
-                await session.exit_code(boundary, 3)
+                await session.exit_code(ExitCodeRequest(boundary, 3))
 
     asyncio.run(check())

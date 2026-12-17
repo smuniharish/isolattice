@@ -32,7 +32,15 @@ from isolattice import (
     TerminationPolicy,
     TerminationVerificationError,
 )
-from isolattice.backend import BackendSession, Boundary, RecoveryContext, RecoveryResource
+from isolattice.backend import (
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    RecoverablePreparationRequest,
+    RecoverableReconciliationRequest,
+    RecoveryContext,
+    RecoveryResource,
+)
 from isolattice.backends import kubernetes
 
 if TYPE_CHECKING:
@@ -124,7 +132,7 @@ async def prepare_journaled(
         await journal.record_resource(sandbox_id, resource)
 
     session = await backend.prepare_recoverable(
-        requested, sandbox_id, RecoveryContext(token, record)
+        RecoverablePreparationRequest(requested, sandbox_id, RecoveryContext(token, record))
     )
     await journal.recovery_ready(sandbox_id)
     return session
@@ -136,7 +144,9 @@ async def create_journaled_boundary(
     await journal.begin_boundary(sandbox_id, execution_id)
     registered: list[Boundary] = []
     boundary = await session.create_boundary(
-        ExecutionRequest(("/bin/sleep", "600")), sandbox_id, execution_id, registered.append
+        BoundaryCreationRequest(
+            ExecutionRequest(("/bin/sleep", "600")), sandbox_id, execution_id, registered.append
+        )
     )
     assert registered == [boundary]
     await journal.record_boundary(
@@ -580,7 +590,9 @@ def test_real_reconcile_refuses_unrecorded_pods(
                 stdin=orphan(impostor, uuid.uuid4().hex),
             )
             with pytest.raises(TerminationVerificationError, match="unrecorded"):
-                await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
+                await backend.reconcile_recoverable(
+                    RecoverableReconciliationRequest(sandbox_id, fast_termination(), recovery)
+                )
             remaining = json.loads(
                 await kubectl(
                     kubernetes_config,
@@ -596,7 +608,9 @@ def test_real_reconcile_refuses_unrecorded_pods(
                 f"isolattice-{execution_id}",
             }
             await kubectl(kubernetes_config, "delete", "pod", impostor, "--wait=true")
-            reports = await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
+            reports = await backend.reconcile_recoverable(
+                RecoverableReconciliationRequest(sandbox_id, fast_termination(), recovery)
+            )
             assert [report.state for report in reports] == ["terminated"]
         finally:
             await journal.close()
@@ -718,7 +732,9 @@ def test_real_reconcile_removes_orphaned_jobs_and_their_pods(
             await journal.open()
             recovery = await journal.recovery(sandbox_id)
             assert recovery is not None
-            reports = await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery)
+            reports = await backend.reconcile_recoverable(
+                RecoverableReconciliationRequest(sandbox_id, fast_termination(), recovery)
+            )
             assert [report.state for report in reports] == ["terminated"]
             await wait_released(kubernetes_config, before)
         finally:
@@ -839,7 +855,10 @@ def test_real_orphaned_workspace_claim_is_reconciled(
             assert pvc[0].name == claim
             assert pvc[0].identifier
             assert (
-                await backend.reconcile_recoverable(sandbox_id, fast_termination(), recovery) == ()
+                await backend.reconcile_recoverable(
+                    RecoverableReconciliationRequest(sandbox_id, fast_termination(), recovery)
+                )
+                == ()
             )
             stdout = await kubectl(
                 kubernetes_config, "get", "pvc", claim, "--ignore-not-found", "--output=name"

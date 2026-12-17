@@ -7,6 +7,7 @@ import pytest
 from isolattice import SandboxBackendError, TerminationPolicy, TerminationVerificationError
 from isolattice.termination import (
     BoundaryState,
+    DriverTerminationRequest,
     Observation,
     TerminationDriver,
     TerminationProgress,
@@ -69,7 +70,9 @@ def policy(**values: float | int) -> TerminationPolicy:
 def test_graceful_stop_requires_two_exited_observations_and_release() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.RUNNING, BoundaryState.EXITED, BoundaryState.EXITED])
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert report.resources_released
         assert report.attempts == 1
@@ -84,7 +87,7 @@ def test_unknown_is_not_success_and_three_means_three_total_attempts() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.UNKNOWN])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         report = raised.value.report
         assert report is not None
         assert report.attempts == 3
@@ -102,7 +105,7 @@ def test_force_skips_grace_and_verifies_stability() -> None:
         driver = Driver([BoundaryState.RUNNING, BoundaryState.EXITED, BoundaryState.EXITED])
         force = asyncio.Event()
         force.set()
-        report = await terminate_boundary(driver, policy(), force)
+        report = await terminate_boundary(DriverTerminationRequest(driver, policy(), force))
         assert report.state == "terminated"
         assert driver.signals == [True]
 
@@ -120,7 +123,9 @@ def test_stability_regression_is_retried() -> None:
                 BoundaryState.EXITED,
             ]
         )
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.attempts == 2
         assert driver.signals == [False]
 
@@ -131,7 +136,9 @@ def test_failed_signal_is_recorded_if_boundary_then_exits() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.RUNNING, BoundaryState.EXITED, BoundaryState.EXITED])
         driver.fail_signal = True
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert "backend signal failed (SandboxBackendError)" in report.notes
         assert "signal rejected" not in str(report.notes)
@@ -144,7 +151,7 @@ def test_failed_removal_never_reports_success() -> None:
         driver = Driver([BoundaryState.EXITED])
         driver.fail_removal = True
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         report = raised.value.report
         assert report is not None
         assert report.attempts == 3
@@ -163,7 +170,7 @@ def test_invalid_existence_response_is_not_proof_of_release() -> None:
     async def check() -> None:
         driver = InvalidDriver([BoundaryState.EXITED])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         assert raised.value.report is not None
         assert raised.value.report.state == "unknown"
         assert not raised.value.report.resources_released
@@ -175,7 +182,7 @@ def test_absence_without_owned_removal_is_unknown() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.ABSENT])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         assert raised.value.report is not None
         assert raised.value.report.state == "unknown"
         assert driver.removals == 0
@@ -186,7 +193,9 @@ def test_absence_without_owned_removal_is_unknown() -> None:
 def test_pending_start_is_prevented_by_atomic_nonforced_removal() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.CREATED], start_requested=True)
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert report.observations == 1
         assert driver.removals == 1
@@ -198,7 +207,9 @@ def test_release_verification_can_recover_after_acknowledged_removal() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.EXITED, BoundaryState.EXITED, BoundaryState.ABSENT])
         driver.existence_failures = 1
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert report.attempts == 2
         assert driver.removals == 1
@@ -214,10 +225,14 @@ def test_release_acknowledgement_survives_a_failed_attempt() -> None:
         driver.existence_failures = 1
         progress = TerminationProgress(driver.boundary_id)
         with pytest.raises(TerminationVerificationError):
-            await terminate_boundary(driver, policy(attempts=1), asyncio.Event(), progress=progress)
+            await terminate_boundary(
+                DriverTerminationRequest(
+                    driver, policy(attempts=1), asyncio.Event(), progress=progress
+                )
+            )
         assert driver.removals == 1
         report = await terminate_boundary(
-            driver, policy(attempts=1), asyncio.Event(), progress=progress
+            DriverTerminationRequest(driver, policy(attempts=1), asyncio.Event(), progress=progress)
         )
         assert report.state == "terminated"
         assert report.resources_released
@@ -238,10 +253,14 @@ def test_acknowledged_removal_is_retried_when_the_owned_boundary_remains() -> No
         driver = DelayedRemoval([BoundaryState.EXITED])
         progress = TerminationProgress(driver.boundary_id)
         with pytest.raises(TerminationVerificationError):
-            await terminate_boundary(driver, policy(attempts=1), asyncio.Event(), progress=progress)
+            await terminate_boundary(
+                DriverTerminationRequest(
+                    driver, policy(attempts=1), asyncio.Event(), progress=progress
+                )
+            )
         assert driver.present
         report = await terminate_boundary(
-            driver, policy(attempts=1), asyncio.Event(), progress=progress
+            DriverTerminationRequest(driver, policy(attempts=1), asyncio.Event(), progress=progress)
         )
         assert report.state == "terminated"
         assert report.resources_released
@@ -254,10 +273,12 @@ def test_termination_progress_cannot_be_reused_for_another_boundary() -> None:
     async def check() -> None:
         with pytest.raises(ValueError, match="boundary"):
             await terminate_boundary(
-                Driver([BoundaryState.ABSENT]),
-                policy(),
-                asyncio.Event(),
-                progress=TerminationProgress("different-boundary"),
+                DriverTerminationRequest(
+                    Driver([BoundaryState.ABSENT]),
+                    policy(),
+                    asyncio.Event(),
+                    progress=TerminationProgress("different-boundary"),
+                )
             )
 
     asyncio.run(check())
@@ -273,9 +294,11 @@ def test_total_cleanup_deadline_reports_unknown() -> None:
     async def check() -> None:
         with pytest.raises(TerminationVerificationError) as raised:
             await terminate_boundary(
-                SlowDriver([BoundaryState.EXITED]),
-                policy(total_timeout=0.01),
-                asyncio.Event(),
+                DriverTerminationRequest(
+                    SlowDriver([BoundaryState.EXITED]),
+                    policy(total_timeout=0.01),
+                    asyncio.Event(),
+                )
             )
         assert raised.value.report is not None
         assert raised.value.report.state == "unknown"
@@ -288,7 +311,9 @@ def test_signal_releasing_driver_accepts_absence_after_acknowledged_stop() -> No
     async def check() -> None:
         driver = Driver([BoundaryState.RUNNING, BoundaryState.ABSENT])
         driver.signal_releases = True
-        report = await terminate_boundary(driver, policy(attempts=1), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(attempts=1), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert report.resources_released
         assert driver.signals == [False]
@@ -303,7 +328,9 @@ def test_signal_releasing_driver_still_requires_absence_confirmation() -> None:
         driver.signal_releases = True
         driver.existence_failures = 10
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(attempts=2), asyncio.Event())
+            await terminate_boundary(
+                DriverTerminationRequest(driver, policy(attempts=2), asyncio.Event())
+            )
         assert raised.value.report is not None
         assert raised.value.report.state == "unknown"
 
@@ -316,7 +343,7 @@ def test_absence_without_a_stop_or_removal_is_not_success(releases: bool) -> Non
         driver = Driver([BoundaryState.ABSENT])
         driver.signal_releases = releases
         with pytest.raises(TerminationVerificationError):
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         assert driver.signals == []
         assert driver.removals == 0
 
@@ -329,7 +356,7 @@ def test_rejected_stop_does_not_count_as_release() -> None:
         driver.signal_releases = True
         driver.fail_signal = True
         with pytest.raises(TerminationVerificationError):
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         assert driver.removals == 0
 
     asyncio.run(check())
@@ -344,7 +371,9 @@ def test_observation_error_is_unknown_and_recorded() -> None:
     async def check() -> None:
         driver = FailingDriver([BoundaryState.RUNNING])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(attempts=2), asyncio.Event())
+            await terminate_boundary(
+                DriverTerminationRequest(driver, policy(attempts=2), asyncio.Event())
+            )
         report = raised.value.report
         assert report is not None
         assert report.state == "unknown"
@@ -367,7 +396,9 @@ def test_repeated_backend_failures_have_bounded_diagnostics() -> None:
     async def check() -> None:
         with pytest.raises(TerminationVerificationError) as raised:
             await terminate_boundary(
-                FailingDriver([BoundaryState.UNKNOWN]), policy(attempts=80), asyncio.Event()
+                DriverTerminationRequest(
+                    FailingDriver([BoundaryState.UNKNOWN]), policy(attempts=80), asyncio.Event()
+                )
             )
         report = raised.value.report
         assert report is not None
@@ -390,7 +421,9 @@ def test_backend_observation_detail_is_bounded() -> None:
     async def check() -> None:
         with pytest.raises(TerminationVerificationError) as raised:
             await terminate_boundary(
-                VerboseDriver([BoundaryState.UNKNOWN]), policy(attempts=1), asyncio.Event()
+                DriverTerminationRequest(
+                    VerboseDriver([BoundaryState.UNKNOWN]), policy(attempts=1), asyncio.Event()
+                )
             )
         report = raised.value.report
         assert report is not None
@@ -409,7 +442,7 @@ def test_boundary_present_after_acknowledged_removal_is_not_released() -> None:
     async def check() -> None:
         driver = LingeringDriver([BoundaryState.EXITED])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         report = raised.value.report
         assert report is not None
         assert report.state == "unknown"
@@ -436,7 +469,9 @@ def test_survivor_of_graceful_stop_is_forced_and_verified() -> None:
     async def check() -> None:
         # Driven by signals rather than a poll count, which coarse clocks make vary.
         driver = ForceOnlyDriver()
-        report = await terminate_boundary(driver, policy(), asyncio.Event())
+        report = await terminate_boundary(
+            DriverTerminationRequest(driver, policy(), asyncio.Event())
+        )
         assert report.state == "terminated"
         assert report.resources_released
         assert driver.signals[0] is False
@@ -450,7 +485,7 @@ def test_survivor_of_every_attempt_is_reported_non_empty() -> None:
     async def check() -> None:
         driver = Driver([BoundaryState.RUNNING])
         with pytest.raises(TerminationVerificationError) as raised:
-            await terminate_boundary(driver, policy(), asyncio.Event())
+            await terminate_boundary(DriverTerminationRequest(driver, policy(), asyncio.Event()))
         report = raised.value.report
         assert report is not None
         assert report.state == "non_empty"

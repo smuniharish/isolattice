@@ -41,7 +41,17 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, override
 
 from .._async import raise_combined, run_owned, settle
-from ..backend import Backend, BackendSession, Boundary, _cleanup_failed_preparation
+from ..backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCreationRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    _cleanup_failed_preparation,
+)
 from ..errors import SandboxBackendError, SandboxCapabilityError, SandboxExecutionError
 from ..models import (
     BackendReport,
@@ -50,11 +60,15 @@ from ..models import (
     CapabilityState,
     ExecutionRequest,
     NetworkAccess,
-    SandboxPolicy,
-    TerminationPolicy,
     TerminationReport,
 )
-from ..termination import BoundaryState, Observation, TerminationDriver, terminate_boundary
+from ..termination import (
+    BoundaryState,
+    DriverTerminationRequest,
+    Observation,
+    TerminationDriver,
+    terminate_boundary,
+)
 from ._native import (
     export_tree,
     import_tree,
@@ -66,7 +80,7 @@ from ._native import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Iterable, Sequence
 
 BACKEND_NAME = "macos-seatbelt"
 DEFAULT_READ_ONLY_PATHS = (
@@ -620,7 +634,9 @@ class MacOSSeatbeltBackend(Backend):
             await asyncio.to_thread(remove_tree, state)
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> BackendSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         host = await asyncio.to_thread(_inspect_host)
         if host.problem is not None:
             raise SandboxCapabilityError(host.problem)
@@ -737,13 +753,11 @@ class _SeatbeltSession(BackendSession):
         raise SandboxExecutionError(f"executable {argv0!r} was not found")
 
     @override
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
         state = self._require_state()
         boundary = Boundary(
             uuid.uuid4().hex, f"isolattice-{execution_id}", sandbox_id, execution_id
@@ -771,9 +785,9 @@ class _SeatbeltSession(BackendSession):
         return boundary
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         state = self._require_state()
         execution = self._executions.get(boundary.boundary_id)
         if execution is None:
@@ -814,22 +828,23 @@ class _SeatbeltSession(BackendSession):
         return
 
     @override
-    async def exit_code(self, boundary: Boundary, client_exit_code: int) -> int:
+    async def exit_code(self, query: ExitCodeRequest, /) -> int:
+        client_exit_code = query.client_exit_code
         return client_exit_code
 
     @override
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         execution = self._executions.get(boundary.boundary_id)
         if execution is None:
             raise SandboxBackendError("the boundary is not owned by this Seatbelt session")
         driver = _SeatbeltDriver(boundary, execution)
         report = await terminate_boundary(
-            driver, policy, force_requested, progress=boundary.termination_progress
+            DriverTerminationRequest(
+                driver, policy, force_requested, progress=boundary.termination_progress
+            )
         )
         del self._executions[boundary.boundary_id]
         notes = list(report.notes)

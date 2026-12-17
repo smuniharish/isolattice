@@ -41,6 +41,14 @@ from ..backend import (
     Backend,
     BackendSession,
     Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryCreationRequest,
+    BoundaryRestoreRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    RecoverablePreparationRequest,
+    RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
     _preparation_session,
@@ -896,7 +904,9 @@ class RemoteServer:
                 await self._journal.record_resource(sandbox_id, resource)
 
             backend_session = await self._backend.prepare_recoverable(
-                policy, sandbox_id, RecoveryContext(allocation_token, record)
+                RecoverablePreparationRequest(
+                    policy, sandbox_id, RecoveryContext(allocation_token, record)
+                )
             )
             await self._journal.recovery_ready(sandbox_id)
         except asyncio.CancelledError as error:
@@ -1069,7 +1079,9 @@ class RemoteServer:
             execution.boundary = boundary
 
         boundary = await session.backend.create_boundary(
-            execution.request, session.sandbox_id, execution.execution_id, register
+            BoundaryCreationRequest(
+                execution.request, session.sandbox_id, execution.execution_id, register
+            )
         )
         await self._record_boundary(session, execution, boundary)
         return boundary
@@ -1161,7 +1173,9 @@ class RemoteServer:
         final_chunk = b""
         try:
             archive = staging / "checkpoint"
-            await session.backend.checkpoint(boundary, archive, leave_running=leave_running)
+            await session.backend.checkpoint(
+                BoundaryCheckpointRequest(boundary, archive, leave_running=leave_running)
+            )
             size, digest = await run_owned(asyncio.to_thread(_wire.file_digest, archive))
             if not 0 < size <= MAX_ARTIFACT_BYTES:
                 raise SandboxArtifactError("the checkpoint is empty or exceeds the transfer limit")
@@ -1337,11 +1351,19 @@ class RemoteServer:
 
         if keep_connections:
             boundary = await session.backend.restore_boundary(
-                archive, session.sandbox_id, execution.execution_id, register, keep_connections=True
+                BoundaryRestoreRequest(
+                    archive,
+                    session.sandbox_id,
+                    execution.execution_id,
+                    register,
+                    keep_connections=True,
+                )
             )
         else:
             boundary = await session.backend.restore_boundary(
-                archive, session.sandbox_id, execution.execution_id, register
+                BoundaryRestoreRequest(
+                    archive, session.sandbox_id, execution.execution_id, register
+                )
             )
         await self._record_boundary(session, execution, boundary)
         return boundary
@@ -1384,7 +1406,9 @@ class RemoteServer:
         boundary = execution.boundary
         if boundary is None:
             raise SandboxBackendError("the backend did not register the execution boundary")
-        process = await session.backend.start_boundary(boundary, execution.request)
+        process = await session.backend.start_boundary(
+            BoundaryStartRequest(boundary, execution.request)
+        )
         execution.process = process
         if process.stdout is None or process.stderr is None:
             raise SandboxBackendError("backend attach process did not provide output pipes")
@@ -1410,7 +1434,9 @@ class RemoteServer:
                 group.create_task(pump(stderr, CHANNEL_STDERR))
                 client_exit_code = await root_exit(process)
                 await session.backend.workload_exited(boundary)
-            execution.exit_code = await session.backend.exit_code(boundary, client_exit_code)
+            execution.exit_code = await session.backend.exit_code(
+                ExitCodeRequest(boundary, client_exit_code)
+            )
         except Exception as error:
             execution.failure = error
             await execution.frames.put((CHANNEL_FAILED, b""))
@@ -1636,7 +1662,9 @@ class RemoteServer:
         if execution.boundary is not None and report is None:
             try:
                 report = _require_terminated(
-                    await session.backend.terminate(execution.boundary, policy, execution.force),
+                    await session.backend.terminate(
+                        BoundaryTerminationRequest(execution.boundary, policy, execution.force)
+                    ),
                     execution.boundary.boundary_id,
                 )
                 execution.verified_termination = report
@@ -1785,7 +1813,9 @@ class RemoteServer:
                     reports: tuple[TerminationReport, ...] = ()
                 else:
                     reports = await self._backend.reconcile_recoverable(
-                        record.sandbox_id, self._termination, evidence
+                        RecoverableReconciliationRequest(
+                            record.sandbox_id, self._termination, evidence
+                        )
                     )
                 for report in reports:
                     _require_terminated(report, report.boundary_id)

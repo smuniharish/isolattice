@@ -2,7 +2,8 @@
 
 ## Purpose
 
-`terminate_boundary(driver, policy, force_requested)` is the shared algorithm that
+`terminate_boundary(DriverTerminationRequest(driver, policy, force_requested))`
+is the shared algorithm that
 stops a boundary, verifies it is empty and releases its resources. Backends implement
 a `TerminationDriver` for their boundary identity and call it from
 `BackendSession.terminate()`.

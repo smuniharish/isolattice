@@ -29,7 +29,7 @@ from isolattice import (
     TerminationPolicy,
     TerminationReport,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, BoundaryTerminationRequest
 from isolattice.backends import _cli, docker, linux, podman
 from tests.unit.test_async_runtime import FakeBackend, FakeSession, request
 
@@ -37,7 +37,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from isolattice.termination import TerminationDriver, TerminationProgress
+    from isolattice.termination import (
+        DriverTerminationRequest,
+        TerminationProgress,
+    )
 
 _SANDBOX = "s" * 32
 _EXECUTION = "e" * 32
@@ -298,17 +301,10 @@ class RecordingTermination:
         self.fake = fake
         self.progress: TerminationProgress | None = None
 
-    async def __call__(
-        self,
-        driver: TerminationDriver,
-        policy: TerminationPolicy,
-        force: asyncio.Event,
-        *,
-        progress: TerminationProgress | None = None,
-    ) -> TerminationReport:
+    async def __call__(self, request: DriverTerminationRequest, /) -> TerminationReport:
         self.fake.calls.append("terminate")
-        self.progress = progress
-        return TerminationReport(driver.boundary_id, 1, 1, "terminated", True)
+        self.progress = request.progress
+        return TerminationReport(request.driver.boundary_id, 1, 1, "terminated", True)
 
 
 @pytest.mark.parametrize(("make", "module"), [(_podman, podman), (_docker, docker)])
@@ -326,7 +322,11 @@ def test_termination_resumes_a_paused_container_first(
     monkeypatch.setattr(module, "terminate_boundary", recorder)
     asyncio.run(session.pause_boundary(boundary))
     fake.calls.clear()
-    report = asyncio.run(session.terminate(boundary, TerminationPolicy(), asyncio.Event()))
+    report = asyncio.run(
+        session.terminate(
+            BoundaryTerminationRequest(boundary, TerminationPolicy(), asyncio.Event())
+        )
+    )
     assert fake.calls[0] == "unpause"
     assert fake.calls[-1] == "terminate"
     assert not session._paused
@@ -407,21 +407,19 @@ def test_linux_termination_thaws_a_frozen_leaf_first(
     order: list[str] = []
     progress_seen: list[TerminationProgress | None] = []
 
-    async def terminate(
-        driver: TerminationDriver,
-        policy: TerminationPolicy,
-        force: asyncio.Event,
-        *,
-        progress: TerminationProgress | None = None,
-    ) -> TerminationReport:
+    async def terminate(request: DriverTerminationRequest, /) -> TerminationReport:
         order.append("frozen" if linux._frozen(leaf) else "thawed")
-        progress_seen.append(progress)
-        return TerminationReport(driver.boundary_id, 1, 1, "terminated", True)
+        progress_seen.append(request.progress)
+        return TerminationReport(request.driver.boundary_id, 1, 1, "terminated", True)
 
     boundary = _boundary()
     monkeypatch.setattr(linux, "terminate_boundary", terminate)
     asyncio.run(session.pause_boundary(boundary))
-    asyncio.run(session.terminate(boundary, TerminationPolicy(), asyncio.Event()))
+    asyncio.run(
+        session.terminate(
+            BoundaryTerminationRequest(boundary, TerminationPolicy(), asyncio.Event())
+        )
+    )
     assert order == ["thawed"]
     assert progress_seen == [boundary.termination_progress]
     assert not session._paused

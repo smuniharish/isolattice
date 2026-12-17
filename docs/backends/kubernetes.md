@@ -249,7 +249,7 @@ because labels are mutable and recovery trusts them to find unrecorded resources
 
 ### Orphan recovery
 
-`await backend.reconcile(sandbox_id, termination_policy)` lists the namespace's Pods
+`await backend.reconcile(ReconciliationRequest(sandbox_id, termination_policy))` lists the namespace's Pods
 labelled as owned by that sandbox and deletes, by UID, each one whose name matches
 its execution label. In Job mode, owned Jobs are released first, together with
 their Pods, before any remaining standalone Pods. A backend configured with

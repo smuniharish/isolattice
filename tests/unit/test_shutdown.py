@@ -9,14 +9,12 @@ import contextlib
 import signal
 import sys
 import threading
-from collections.abc import Callable
 
 import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
-    ExecutionRequest,
     Sandbox,
     SandboxCreateRequest,
     SandboxError,
@@ -29,7 +27,7 @@ from isolattice import (
     default_shutdown_signals,
     shutdown_on_signals,
 )
-from isolattice.backend import Boundary
+from isolattice.backend import Boundary, BoundaryCreationRequest, BoundaryTerminationRequest
 from tests.unit.test_async_runtime import FakeBackend, FakeSession, exceptions, request
 
 SLEEP = "import time; time.sleep(60)"
@@ -195,27 +193,28 @@ class CountingSession(FakeSession):
         self.boundaries: list[Boundary] = []
         self.terminated: list[str] = []
 
-    async def create_boundary(
-        self,
-        request: ExecutionRequest,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-    ) -> Boundary:
+    async def create_boundary(self, creation: BoundaryCreationRequest, /) -> Boundary:
+        request = creation.execution
+        sandbox_id = creation.sandbox_id
+        execution_id = creation.execution_id
+        register = creation.register
+
         def track(boundary: Boundary) -> None:
             self.boundaries.append(boundary)
             register(boundary)
 
-        return await super().create_boundary(request, sandbox_id, execution_id, track)
+        return await super().create_boundary(
+            BoundaryCreationRequest(request, sandbox_id, execution_id, track)
+        )
 
-    async def terminate(
-        self,
-        boundary: Boundary,
-        policy: TerminationPolicy,
-        force_requested: asyncio.Event,
-    ) -> TerminationReport:
+    async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+        boundary = termination.boundary
+        policy = termination.policy
+        force_requested = termination.force_requested
         self.terminated.append(boundary.boundary_id)
-        return await super().terminate(boundary, policy, force_requested)
+        return await super().terminate(
+            BoundaryTerminationRequest(boundary, policy, force_requested)
+        )
 
 
 OPERATIONS = st.sampled_from(["cancel", "kill", "wait", "close", "stop", "start"])

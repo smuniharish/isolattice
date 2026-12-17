@@ -24,7 +24,21 @@ from ._async import (
     settle,
     wait_until,
 )
-from .backend import Backend, BackendSession, Boundary, _preparation_session
+from .backend import (
+    Backend,
+    BackendSession,
+    Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryCreationRequest,
+    BoundaryRestoreRequest,
+    BoundarySnapshotRequest,
+    BoundaryStartRequest,
+    BoundaryTerminationRequest,
+    ExitCodeRequest,
+    PreparationRequest,
+    ReconciliationRequest,
+    _preparation_session,
+)
 from .configuration import PolicyValidator, run_validators
 from .errors import (
     SandboxArtifactError,
@@ -422,18 +436,22 @@ class ExecutionHandle:
                 # it existed keep working for ordinary restores.
                 if self._keep_connections:
                     boundary = await self._session.restore_boundary(
-                        self._restore_source,
-                        self._instance.sandbox_id,
-                        self.execution_id,
-                        self._register_boundary,
-                        keep_connections=True,
+                        BoundaryRestoreRequest(
+                            self._restore_source,
+                            self._instance.sandbox_id,
+                            self.execution_id,
+                            self._register_boundary,
+                            keep_connections=True,
+                        )
                     )
                 else:
                     boundary = await self._session.restore_boundary(
-                        self._restore_source,
-                        self._instance.sandbox_id,
-                        self.execution_id,
-                        self._register_boundary,
+                        BoundaryRestoreRequest(
+                            self._restore_source,
+                            self._instance.sandbox_id,
+                            self.execution_id,
+                            self._register_boundary,
+                        )
                     )
             except BaseException as error:
                 cleanup = await settle(asyncio.create_task(self._release_staging()))
@@ -447,10 +465,12 @@ class ExecutionHandle:
             await self._release_staging()
             return boundary
         return await self._session.create_boundary(
-            self._request,
-            self._instance.sandbox_id,
-            self.execution_id,
-            self._register_boundary,
+            BoundaryCreationRequest(
+                self._request,
+                self._instance.sandbox_id,
+                self.execution_id,
+                self._register_boundary,
+            )
         )
 
     def _running_boundary(self, action: str) -> Boundary:
@@ -587,12 +607,14 @@ class ExecutionHandle:
 
         async def produce(archive: Path) -> None:
             if request.leave_running:
-                await self._session.checkpoint(boundary, archive)
+                await self._session.checkpoint(BoundaryCheckpointRequest(boundary, archive))
                 return
             # Set first: once the backend stops the workload, its exit is not a result.
             self._moving = True
             try:
-                await self._session.checkpoint(boundary, archive, leave_running=False)
+                await self._session.checkpoint(
+                    BoundaryCheckpointRequest(boundary, archive, leave_running=False)
+                )
             except BaseException:
                 if not self._task.done() and self._work is not None and not self._work.done():
                     self._moving = False
@@ -630,7 +652,7 @@ class ExecutionHandle:
         """
 
         async def produce(archive: Path) -> None:
-            await self._session.snapshot_boundary(boundary, archive)
+            await self._session.snapshot_boundary(BoundarySnapshotRequest(boundary, archive))
             await _validate_rootfs(archive)
 
         _require_enabled(self._instance.policy, Capability.SNAPSHOTS, "snapshotting")
@@ -650,7 +672,7 @@ class ExecutionHandle:
             )
 
     async def _launch(self, boundary: Boundary) -> asyncio.subprocess.Process:
-        process = await self._session.start_boundary(boundary, self._request)
+        process = await self._session.start_boundary(BoundaryStartRequest(boundary, self._request))
         self._process = process
         self._launched.set()
         return process
@@ -709,7 +731,7 @@ class ExecutionHandle:
             raise _sole_error(grouped) from None
         # Both pumps reached end of file, so the stream is complete before cleanup.
         self._output_done.set()
-        return await self._session.exit_code(boundary, client_exit_code)
+        return await self._session.exit_code(ExitCodeRequest(boundary, client_exit_code))
 
     async def _cleanup(self) -> TerminationReport | None:
         async with self._artifact_lock:
@@ -734,7 +756,9 @@ class ExecutionHandle:
             try:
                 report = _require_terminated(
                     await self._session.terminate(
-                        self._boundary, self._instance.policy.termination, self._force_requested
+                        BoundaryTerminationRequest(
+                            self._boundary, self._instance.policy.termination, self._force_requested
+                        )
                     ),
                     self._boundary.boundary_id,
                 )
@@ -1981,7 +2005,7 @@ class Sandbox:
             claim = ResourceClaim.from_policy(self._tenant, sandbox_id, selected)
             await self._resource_controller.acquire(claim)
         try:
-            session = await self._backend.prepare(selected, sandbox_id)
+            session = await self._backend.prepare(PreparationRequest(selected, sandbox_id))
         except BaseException as error:
             retained = _preparation_session(error)
             if retained is not None:
@@ -2137,7 +2161,9 @@ class Sandbox:
             task = admission.reconciliation
             if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
                 task = asyncio.create_task(
-                    self._backend.reconcile(sandbox_id, admission.policy.termination)
+                    self._backend.reconcile(
+                        ReconciliationRequest(sandbox_id, admission.policy.termination)
+                    )
                 )
                 admission.reconciliation = task
                 task.add_done_callback(

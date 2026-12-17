@@ -35,7 +35,7 @@ from isolattice import (
 from tests.unit.test_async_runtime import FakeBackend, FakeSession
 
 if TYPE_CHECKING:
-    from isolattice.backend import Boundary
+    from isolattice.backend import BoundarySnapshotRequest
 
 # A Windows venv interpreter is a redirector whose real child would outlive the kill.
 _PYTHON = str(Path(sys.base_prefix) / "python.exe") if os.name == "nt" else sys.executable
@@ -92,7 +92,9 @@ class SnapshotSession(FakeSession):
         self.imported: list[bytes] = []
         self.closed = 0
 
-    async def snapshot_boundary(self, boundary: Boundary, destination: Path) -> None:
+    async def snapshot_boundary(self, snapshot: BoundarySnapshotRequest, /) -> None:
+        boundary = snapshot.boundary
+        destination = snapshot.destination
         self.snapshots.append(boundary.boundary_id)
         await asyncio.to_thread(destination.write_bytes, self.payload)
 

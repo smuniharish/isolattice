@@ -18,6 +18,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
 )
+from isolattice.backend import PreparationRequest
 from isolattice.backends import linux
 from isolattice.backends.linux import _cpu_max, _Host, _Limits, _report
 
@@ -128,7 +129,7 @@ def _prepare(policy: SandboxPolicy, host: _Host, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(LinuxNamespaceBackend, "_probe", no_probe)
     backend = LinuxNamespaceBackend(cgroup_root=CGROUP)
-    asyncio.run(backend.prepare(policy, "sandbox"))
+    asyncio.run(backend.prepare(PreparationRequest(policy, "sandbox")))
 
 
 HEALTHY = _Host(None, 6, frozenset({"pids"}))

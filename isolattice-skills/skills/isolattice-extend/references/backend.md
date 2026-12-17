@@ -10,7 +10,7 @@ class Backend(ABC):
     @abstractmethod
     async def discover(self) -> BackendReport: ...
     @abstractmethod
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> BackendSession: ...
+    async def prepare(self, request: PreparationRequest, /) -> BackendSession: ...
 ```
 
 - `discover` probes the host and returns `BackendReport(name, available,
@@ -18,7 +18,7 @@ class Backend(ABC):
   to `CapabilityEvidence(state, detail)` with state `SUPPORTED`, `LIMITED` or
   `UNSUPPORTED`. Report `SUPPORTED` only for a guarantee the code enforces and
   a test on a real host verified. Never infer it from the OS name.
-- `prepare` refuses, with `SandboxCapabilityError`, every policy setting it
+- `prepare` receives `PreparationRequest(policy, sandbox_id)` and refuses, with `SandboxCapabilityError`, every policy setting it
   cannot enforce and every required capability that is not `SUPPORTED`. An
   ordinary preparation failure leaves no allocated resources. If cleanup of a
   partially allocated session fails, preserve the original failure and raise
@@ -31,16 +31,21 @@ class Backend(ABC):
 Abstract: `create_boundary`, `start_boundary`, `workload_exited`, `exit_code`
 and `terminate`. `close` releases per-instance resources.
 
-- `create_boundary(request, sandbox_id, execution_id, register)` creates the
+Every operation takes one typed request object from `isolattice.backend` as its
+only positional argument (contract version 4).
+
+- `create_boundary(BoundaryCreationRequest(execution, sandbox_id, execution_id,
+  register))` creates the
   containment boundary without starting the workload and calls `register`
   with its `Boundary` before any step that can fail, so the runtime can always
   clean it up.
-- `start_boundary(boundary, request)` starts the workload inside the boundary
+- `start_boundary(BoundaryStartRequest(boundary, execution))` starts the workload inside the boundary
   and returns the client process whose pipes carry stdout and stderr.
-- `terminate(boundary, policy, force_requested)` stops and verifies. Build a
-  `TerminationDriver` and return `await terminate_boundary(driver, policy,
-  force_requested, progress=boundary.termination_progress)`, preserving that
-  progress across retries.
+- `terminate(BoundaryTerminationRequest(boundary, policy, force_requested))`
+  stops and verifies. Build a `TerminationDriver` and return
+  `await terminate_boundary(DriverTerminationRequest(driver, policy,
+  force_requested, boundary.termination_progress))`, preserving that progress
+  across retries.
 - `close` is idempotent after success. On failure it retains the identities of
   unreleased instance resources and is safe to retry.
 

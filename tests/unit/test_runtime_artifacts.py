@@ -15,7 +15,7 @@ import json
 import tarfile
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import override
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -46,12 +46,15 @@ from isolattice import (
     TerminationVerificationError,
     _artifacts,
 )
-from isolattice.backend import Backend, Boundary
+from isolattice.backend import (
+    Backend,
+    Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryRestoreRequest,
+    BoundaryStartRequest,
+)
 from tests.unit.test_async_runtime import FakeBackend, FakeSession, exceptions
 from tests.unit.test_async_runtime import request as make_request
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 class WorkspaceSession(FakeSession):
@@ -94,9 +97,10 @@ class WorkspaceSession(FakeSession):
 
         await asyncio.to_thread(extract)
 
-    async def checkpoint(
-        self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-    ) -> None:
+    async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+        boundary = checkpoint.boundary
+        destination = checkpoint.destination
+        leave_running = checkpoint.leave_running
         await asyncio.to_thread(
             destination.write_bytes, b"checkpoint:" + boundary.boundary_id.encode()
         )
@@ -104,22 +108,19 @@ class WorkspaceSession(FakeSession):
         self.leave_running.append(leave_running)
 
     @override
-    async def start_boundary(
-        self, boundary: Boundary, request: ExecutionRequest
-    ) -> asyncio.subprocess.Process:
+    async def start_boundary(self, start: BoundaryStartRequest, /) -> asyncio.subprocess.Process:
+        boundary = start.boundary
+        request = start.execution
         if boundary.restore_source is not None:
             request = make_request("import time; time.sleep(30)")
-        return await super().start_boundary(boundary, request)
+        return await super().start_boundary(BoundaryStartRequest(boundary, request))
 
-    async def restore_boundary(
-        self,
-        source: Path,
-        sandbox_id: str,
-        execution_id: str,
-        register: Callable[[Boundary], None],
-        *,
-        keep_connections: bool = False,
-    ) -> Boundary:
+    async def restore_boundary(self, restore: BoundaryRestoreRequest, /) -> Boundary:
+        source = restore.source
+        sandbox_id = restore.sandbox_id
+        execution_id = restore.execution_id
+        register = restore.register
+        keep_connections = restore.keep_connections
         self.kept_connections.append(keep_connections)
         self.restored.append(await asyncio.to_thread(source.read_bytes))
         self.restored_event.set()
@@ -826,15 +827,7 @@ def test_restore_and_staging_cleanup_failures_are_both_preserved(
 ) -> None:
     class FailedRestore(WorkspaceSession):
         @override
-        async def restore_boundary(
-            self,
-            source: Path,
-            sandbox_id: str,
-            execution_id: str,
-            register: Callable[[Boundary], None],
-            *,
-            keep_connections: bool = False,
-        ) -> Boundary:
+        async def restore_boundary(self, restore: BoundaryRestoreRequest, /) -> Boundary:
             raise SandboxBackendError("injected restore failure")
 
     artifacts = store(tmp_path)
@@ -927,12 +920,15 @@ def test_instance_close_waits_for_inflight_checkpoint(tmp_path: Path) -> None:
             self.finish_checkpoint = asyncio.Event()
 
         @override
-        async def checkpoint(
-            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-        ) -> None:
+        async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+            boundary = checkpoint.boundary
+            destination = checkpoint.destination
+            leave_running = checkpoint.leave_running
             self.checkpoint_started.set()
             await self.finish_checkpoint.wait()
-            await super().checkpoint(boundary, destination, leave_running=leave_running)
+            await super().checkpoint(
+                BoundaryCheckpointRequest(boundary, destination, leave_running=leave_running)
+            )
 
     async def check() -> None:
         session = GatedSession()

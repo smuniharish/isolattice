@@ -21,6 +21,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
 )
+from isolattice.backend import PreparationRequest
 from isolattice.backends import macos
 from isolattice.backends.macos import (
     _Host,
@@ -160,7 +161,7 @@ def test_non_macos_hosts_are_unavailable_and_fail_closed() -> None:
     assert not report.available
     assert "macOS" in (report.error or "")
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(backend.prepare(SandboxPolicy(), "id"))
+        asyncio.run(backend.prepare(PreparationRequest(SandboxPolicy(), "id")))
 
 
 @pytest.mark.parametrize(
@@ -184,7 +185,7 @@ def test_prepare_rejects_policies_it_cannot_enforce(
 
     monkeypatch.setattr(MacOSSeatbeltBackend, "_probe", no_probe)
     with pytest.raises(SandboxCapabilityError, match=message):
-        asyncio.run(MacOSSeatbeltBackend().prepare(policy, "id"))
+        asyncio.run(MacOSSeatbeltBackend().prepare(PreparationRequest(policy, "id")))
 
 
 def test_working_directory_maps_workspace_and_scratch(tmp_path: Path) -> None:

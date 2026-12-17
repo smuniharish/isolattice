@@ -66,6 +66,11 @@ from isolattice import _artifacts as artifact_module
 from isolattice.backend import (
     Backend,
     Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryTerminationRequest,
+    PreparationRequest,
+    ReconciliationRequest,
+    RecoverableReconciliationRequest,
     RecoveryBoundary,
     RecoveryResource,
     RecoveryState,
@@ -142,15 +147,17 @@ class ServedBackend(Backend):
         )
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+        sandbox_id = preparation.sandbox_id
         session = ClosingSession()
         self.sessions[sandbox_id] = session
         return session
 
     @override
     async def reconcile(
-        self, sandbox_id: str, policy: TerminationPolicy
+        self, reconciliation: ReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
+        sandbox_id = reconciliation.sandbox_id
         self.reconciled.append(sandbox_id)
         if self.reconcile_error is not None:
             raise self.reconcile_error
@@ -158,9 +165,11 @@ class ServedBackend(Backend):
 
     @override
     async def reconcile_recoverable(
-        self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+        self, reconciliation: RecoverableReconciliationRequest, /
     ) -> tuple[TerminationReport, ...]:
-        return await self.reconcile(sandbox_id, policy)
+        sandbox_id = reconciliation.sandbox_id
+        policy = reconciliation.policy
+        return await self.reconcile(ReconciliationRequest(sandbox_id, policy))
 
 
 async def journal_session(
@@ -915,10 +924,13 @@ def test_restart_reconciles_current_sessions_from_their_evidence(
 
         @override
         async def reconcile_recoverable(
-            self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+            self, reconciliation: RecoverableReconciliationRequest, /
         ) -> tuple[TerminationReport, ...]:
+            sandbox_id = reconciliation.sandbox_id
+            policy = reconciliation.policy
+            recovery = reconciliation.recovery
             self.evidence.append(recovery)
-            return await self.reconcile(sandbox_id, policy)
+            return await self.reconcile(ReconciliationRequest(sandbox_id, policy))
 
     async def check() -> None:
         path = tmp_path / "current.sqlite3"
@@ -974,8 +986,10 @@ def test_process_death_during_preparation_recovers_only_durable_allocation_evide
 
         @override
         async def reconcile_recoverable(
-            self, sandbox_id: str, policy: TerminationPolicy, recovery: RecoveryState | None
+            self, reconciliation: RecoverableReconciliationRequest, /
         ) -> tuple[TerminationReport, ...]:
+            sandbox_id = reconciliation.sandbox_id
+            recovery = reconciliation.recovery
             self.evidence.append(recovery)
             self.reconciled.append(sandbox_id)
             assert recovery is not None
@@ -1533,7 +1547,11 @@ def test_remote_client_logs_redact_failure_details(
                 else:
                     force = asyncio.Event()
                     force.set()
-                    await session.terminate(session._boundary("b" * 32, "c" * 32), QUICK, force)
+                    await session.terminate(
+                        BoundaryTerminationRequest(
+                            session._boundary("b" * 32, "c" * 32), QUICK, force
+                        )
+                    )
                 assert "RuntimeError" in caplog.text
                 assert "sensitive remote failure detail" not in caplog.text
             finally:
@@ -1647,7 +1665,7 @@ def test_nested_uncertain_preparation_never_fails_over(
 ) -> None:
     class UncertainBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
             failure: BaseException
             if cleanup == "verification":
                 failure = TerminationVerificationError("cleanup outcome is unknown")
@@ -1673,14 +1691,16 @@ def test_nested_uncertain_preparation_never_fails_over(
             )
             sandbox_id = uuid.uuid4().hex
             with pytest.raises(TerminationVerificationError, match="acceptance"):
-                await remote.prepare(SandboxPolicy(termination=QUICK), sandbox_id)
+                await remote.prepare(
+                    PreparationRequest(SandboxPolicy(termination=QUICK), sandbox_id)
+                )
             assert spare.sessions == {}
             assert "sensitive cleanup detail" not in caplog.text
             assert "sensitive cancellation detail" not in caplog.text
             with pytest.raises(TerminationVerificationError):
-                await remote.reconcile(sandbox_id, QUICK)
+                await remote.reconcile(ReconciliationRequest(sandbox_id, QUICK))
             await first._start_reconciliation()
-            await remote.reconcile(sandbox_id, QUICK)
+            await remote.reconcile(ReconciliationRequest(sandbox_id, QUICK))
             assert len(uncertain.reconciled) == 1
 
     asyncio.run(check())
@@ -1702,9 +1722,8 @@ def test_remote_termination_reports_withhold_backend_details(tmp_path: Path, fai
         should_fail = fails
 
         @override
-        async def terminate(
-            self, boundary: Boundary, policy: TerminationPolicy, force_requested: asyncio.Event
-        ) -> TerminationReport:
+        async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+            boundary = termination.boundary
             if self.should_fail:
                 report = TerminationReport(
                     boundary.boundary_id, 1, 2, "unknown", False, ("sensitive-report-detail",)
@@ -1716,7 +1735,8 @@ def test_remote_termination_reports_withhold_backend_details(tmp_path: Path, fai
 
     class SensitiveBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = SensitiveSession()
             self.sessions[sandbox_id] = session
             return session
@@ -1749,7 +1769,7 @@ def test_remote_termination_reports_withhold_backend_details(tmp_path: Path, fai
 def test_remote_preparation_error_does_not_persist_backend_message(tmp_path: Path) -> None:
     class FailingBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
             raise SandboxBackendError("sensitive-backend-detail")
 
     async def check() -> None:
@@ -1845,10 +1865,12 @@ def test_pending_idempotency_key_refuses_a_different_policy(tmp_path: Path) -> N
             self.gate = asyncio.Event()
 
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            policy = preparation.policy
+            sandbox_id = preparation.sandbox_id
             self.started.set()
             await self.gate.wait()
-            return await super().prepare(policy, sandbox_id)
+            return await super().prepare(PreparationRequest(policy, sandbox_id))
 
     async def check() -> None:
         backend = GatedBackend()
@@ -1883,11 +1905,13 @@ def test_reconciling_pending_admission_has_a_bounded_wait(tmp_path: Path) -> Non
             self.attempts = 0
 
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            policy = preparation.policy
+            sandbox_id = preparation.sandbox_id
             self.attempts += 1
             self.started.set()
             await self.release.wait()
-            return await super().prepare(policy, sandbox_id)
+            return await super().prepare(PreparationRequest(policy, sandbox_id))
 
     async def check() -> None:
         backend = GatedBackend()
@@ -1951,7 +1975,8 @@ def test_failed_session_cleanup_retains_owner_and_can_be_retried(tmp_path: Path)
 
     class FlakyBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = FlakySession()
             self.sessions[sandbox_id] = session
             return session
@@ -2011,7 +2036,8 @@ def test_remote_session_close_timeout_retains_one_owned_task(tmp_path: Path) -> 
 
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = GatedSession()
             self.sessions[sandbox_id] = session
             return session
@@ -2085,7 +2111,8 @@ def test_cancelled_close_waiter_retains_pending_session_cleanup(tmp_path: Path) 
 
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = GatedSession()
             self.sessions[sandbox_id] = session
             return session
@@ -2138,7 +2165,8 @@ def test_cancelled_close_waiter_retains_pending_session_cleanup(tmp_path: Path) 
 def test_execution_termination_waiters_are_bounded_and_share_one_task(tmp_path: Path) -> None:
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = ClosingSession()
             session.terminate_gate = asyncio.Event()
             self.sessions[sandbox_id] = session
@@ -2224,7 +2252,8 @@ def test_expired_leases_close_independently_when_one_backend_stalls(
 
     class LeaseBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = LeaseSession(blocked=not self.sessions)
             self.sessions[sandbox_id] = session
             return session
@@ -2298,7 +2327,8 @@ def test_shutdown_starts_other_session_cleanup_before_a_stalled_session_finishes
 
     class ShutdownBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = ShutdownSession(blocked=not self.sessions)
             self.sessions[sandbox_id] = session
             return session
@@ -2418,7 +2448,8 @@ def test_session_cleanup_retains_backend_and_journal_failures(
 
     class FlakyBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = FlakySession()
             self.sessions[sandbox_id] = session
             return session
@@ -2484,7 +2515,7 @@ def test_preparation_preserves_failure_when_journal_update_fails(
 ) -> None:
     class FailedPreparation(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
             if cancelled:
                 raise asyncio.CancelledError()
             raise SandboxBackendError("injected preparation failure")
@@ -2614,7 +2645,8 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
 
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = GatedSession()
             self.sessions[sandbox_id] = session
             return session
@@ -2711,7 +2743,8 @@ def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path
 
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = GatedSession()
             self.sessions[sandbox_id] = session
             return session
@@ -2771,14 +2804,16 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
             self.cancelled = False
 
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            policy = preparation.policy
+            sandbox_id = preparation.sandbox_id
             self.started.set()
             try:
                 await self.release.wait()
             except asyncio.CancelledError:
                 self.cancelled = True
                 await self.release.wait()
-            return await super().prepare(policy, sandbox_id)
+            return await super().prepare(PreparationRequest(policy, sandbox_id))
 
     async def check() -> None:
         backend = GatedBackend()
@@ -3207,16 +3242,16 @@ def test_remote_close_waits_for_checkpoint_and_staging_cleanup(
             self.finish_checkpoint = asyncio.Event()
 
         @override
-        async def checkpoint(
-            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-        ) -> None:
+        async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+            destination = checkpoint.destination
             self.started_checkpoint.set()
             await self.finish_checkpoint.wait()
             await asyncio.to_thread(destination.write_bytes, b"checkpoint")
 
     class GatedBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = GatedSession()
             self.sessions[sandbox_id] = session
             return session
@@ -3293,14 +3328,14 @@ def test_remote_checkpoint_cleanup_failure_is_not_a_complete_transfer(
 ) -> None:
     class CheckpointSession(ClosingSession):
         @override
-        async def checkpoint(
-            self, boundary: Boundary, destination: Path, *, leave_running: bool = True
-        ) -> None:
+        async def checkpoint(self, checkpoint: BoundaryCheckpointRequest, /) -> None:
+            destination = checkpoint.destination
             await asyncio.to_thread(destination.write_bytes, b"checkpoint")
 
     class CheckpointBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = CheckpointSession()
             self.sessions[sandbox_id] = session
             return session
@@ -3369,7 +3404,8 @@ def test_remote_client_retries_transient_session_release(tmp_path: Path) -> None
 
     class FlakyBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = FlakySession()
             self.sessions[sandbox_id] = session
             return session
@@ -3445,7 +3481,8 @@ def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_pa
 
     class FailedPreparation(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = FlakySession()
             self.sessions[sandbox_id] = session
             try:
@@ -3487,20 +3524,21 @@ def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_pa
 def test_remote_execution_retries_unverified_termination(tmp_path: Path) -> None:
     class FlakySession(ClosingSession):
         @override
-        async def terminate(
-            self,
-            boundary: Boundary,
-            policy: TerminationPolicy,
-            force_requested: asyncio.Event,
-        ) -> TerminationReport:
+        async def terminate(self, termination: BoundaryTerminationRequest, /) -> TerminationReport:
+            boundary = termination.boundary
+            policy = termination.policy
+            force_requested = termination.force_requested
             if self.terminations == 0:
                 self.terminations += 1
                 return TerminationReport(boundary.boundary_id, 1, 1, "unknown", False)
-            return await super().terminate(boundary, policy, force_requested)
+            return await super().terminate(
+                BoundaryTerminationRequest(boundary, policy, force_requested)
+            )
 
     class FlakyBackend(ServedBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+            sandbox_id = preparation.sandbox_id
             session = FlakySession()
             self.sessions[sandbox_id] = session
             return session
@@ -3608,8 +3646,12 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
             assert "network-less" not in str(denied.value)
             with pytest.raises(SandboxCapabilityError, match="snapshots"):
                 await RemoteBackend([RemoteEndpoint(strict.url, ALICE)]).prepare(
-                    SandboxPolicy(workspace=True, required_capabilities=(Capability.SNAPSHOTS,)),
-                    uuid.uuid4().hex,
+                    PreparationRequest(
+                        SandboxPolicy(
+                            workspace=True, required_capabilities=(Capability.SNAPSHOTS,)
+                        ),
+                        uuid.uuid4().hex,
+                    )
                 )
 
     asyncio.run(check())
@@ -3704,12 +3746,14 @@ def test_restart_reconciles_sessions_a_previous_server_left_open(tmp_path: Path)
 
             @override
             async def reconcile(
-                self, sandbox_id: str, policy: TerminationPolicy
+                self, reconciliation: ReconciliationRequest, /
             ) -> tuple[TerminationReport, ...]:
+                sandbox_id = reconciliation.sandbox_id
+                policy = reconciliation.policy
                 if sandbox_id == failing and self.fail:
                     self.reconciled.append(sandbox_id)
                     raise SandboxCapabilityError("cannot find it")
-                return await super().reconcile(sandbox_id, policy)
+                return await super().reconcile(ReconciliationRequest(sandbox_id, policy))
 
         journal = Journal(journal_path)
         await journal.open()
@@ -3770,8 +3814,9 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
 
             @override
             async def reconcile(
-                self, sandbox_id: str, policy: TerminationPolicy
+                self, reconciliation: ReconciliationRequest, /
             ) -> tuple[TerminationReport, ...]:
+                sandbox_id = reconciliation.sandbox_id
                 self.reconciled.append(sandbox_id)
                 if sandbox_id == stalled:
                     self.entered.set()
@@ -3876,8 +3921,9 @@ def test_restart_reconciliation_respects_the_configured_concurrency_limit(tmp_pa
 
             @override
             async def reconcile(
-                self, sandbox_id: str, policy: TerminationPolicy
+                self, reconciliation: ReconciliationRequest, /
             ) -> tuple[TerminationReport, ...]:
+                sandbox_id = reconciliation.sandbox_id
                 index = identifiers.index(sandbox_id)
                 self.reconciled.append(sandbox_id)
                 self.active += 1
@@ -4257,7 +4303,7 @@ def test_strategies_choose_where_sessions_run(tmp_path: Path) -> None:
             assert len(first.sessions) + len(second.sessions) == 7
             with pytest.raises(SandboxBackendError, match="permutation"):
                 await RemoteBackend(endpoints, placement=DroppingPlacement()).prepare(
-                    SandboxPolicy(termination=QUICK), uuid.uuid4().hex
+                    PreparationRequest(SandboxPolicy(termination=QUICK), uuid.uuid4().hex)
                 )
             with pytest.raises(TypeError, match="PlacementStrategy"):
                 RemoteBackend(endpoints, placement=object())  # pyrefly: ignore[bad-argument-type]
@@ -4299,7 +4345,8 @@ class MigratingBackend(ServedBackend):
         self.migrating: dict[str, MigratingSession] = {}
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> ClosingSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> ClosingSession:
+        sandbox_id = preparation.sandbox_id
         session = MigratingSession(self.root, self.environment)
         self.migrating[sandbox_id] = session
         return session  # pyrefly: ignore[bad-return]

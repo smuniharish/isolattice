@@ -18,6 +18,7 @@ from isolattice import (
     SandboxPolicy,
     WindowsAppContainerBackend,
 )
+from isolattice.backend import PreparationRequest
 from isolattice.backends.windows import _JobHandle, _JobLimits, _windows_path
 from isolattice.backends.windows_appcontainer import _AppContainerSession, _report
 
@@ -143,7 +144,7 @@ def test_non_windows_hosts_are_unavailable_and_fail_closed() -> None:
     assert not report.available
     assert "Windows" in (report.error or "")
     with pytest.raises(SandboxCapabilityError):
-        asyncio.run(backend.prepare(SandboxPolicy(), "id"))
+        asyncio.run(backend.prepare(PreparationRequest(SandboxPolicy(), "id")))
 
 
 @pytest.mark.parametrize(
@@ -160,7 +161,7 @@ def test_disk_caps_are_refused_before_touching_the_host(
 
     monkeypatch.setattr(windows_appcontainer, "_supported_host", lambda: None)
     with pytest.raises(SandboxCapabilityError, match="cannot cap disk usage"):
-        asyncio.run(WindowsAppContainerBackend().prepare(policy, "id"))
+        asyncio.run(WindowsAppContainerBackend().prepare(PreparationRequest(policy, "id")))
 
 
 def test_working_directory_maps_workspace_and_scratch(tmp_path: Path) -> None:

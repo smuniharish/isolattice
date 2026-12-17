@@ -49,6 +49,7 @@ from isolattice import (
     TerminationVerificationError,
     policy_compatibility,
 )
+from isolattice.backend import PreparationRequest, ReconciliationRequest
 from isolattice.backends.podman import _environment_conflicts
 from tests.unit.test_async_runtime import FakeBackend, FakeSession
 from tests.unit.test_async_runtime import request as make_request
@@ -93,9 +94,11 @@ class ReportingBackend(FakeBackend):
         return self.current
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
+        policy = preparation.policy
+        sandbox_id = preparation.sandbox_id
         self.prepared += 1
-        return await super().prepare(policy, sandbox_id)
+        return await super().prepare(PreparationRequest(policy, sandbox_id))
 
 
 class FreshSessionBackend(FakeBackend):
@@ -106,7 +109,7 @@ class FreshSessionBackend(FakeBackend):
         self.fail_prepare = False
 
     @override
-    async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+    async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
         if self.fail_prepare:
             raise RuntimeError("injected preparation failure")
         return FakeSession()
@@ -565,12 +568,12 @@ def test_uncertain_preparation_retains_quota_until_reconciled() -> None:
         reconciled = False
 
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
             raise TerminationVerificationError("injected uncertain preparation")
 
         @override
         async def reconcile(
-            self, sandbox_id: str, policy: TerminationPolicy
+            self, reconciliation: ReconciliationRequest, /
         ) -> tuple[TerminationReport, ...]:
             if not self.reconciled:
                 raise TerminationVerificationError("injected uncertain reconciliation")
@@ -610,7 +613,7 @@ def test_failed_preparation_cleanup_retains_session_and_claim_for_retry() -> Non
 
     class FailedPreparation(FakeBackend):
         @override
-        async def prepare(self, policy: SandboxPolicy, sandbox_id: str) -> FakeSession:
+        async def prepare(self, preparation: PreparationRequest, /) -> FakeSession:
             try:
                 await self.session.close()
             except RuntimeError as cleanup:

@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from isolattice import ArtifactKind, SandboxArtifactError, SandboxCapabilityError, _artifacts
-from isolattice.backend import Boundary
+from isolattice.backend import (
+    Boundary,
+    BoundaryCheckpointRequest,
+    BoundaryRestoreRequest,
+    BoundarySnapshotRequest,
+)
 from tests.unit.test_async_runtime import FakeSession
 
 if TYPE_CHECKING:
@@ -36,9 +41,17 @@ def test_optional_session_features_fail_closed(tmp_path: Path) -> None:
         refusals = (
             ("workspace to snapshot", session.export_workspace(target)),
             ("workspace to restore", session.import_workspace(target)),
-            ("checkpoints", session.checkpoint(boundary(), target)),
-            ("checkpoints", session.restore_boundary(target, "s-1", "e-1", lambda _: None)),
-            ("container snapshots", session.snapshot_boundary(boundary(), target)),
+            ("checkpoints", session.checkpoint(BoundaryCheckpointRequest(boundary(), target))),
+            (
+                "checkpoints",
+                session.restore_boundary(
+                    BoundaryRestoreRequest(target, "s-1", "e-1", lambda _: None)
+                ),
+            ),
+            (
+                "container snapshots",
+                session.snapshot_boundary(BoundarySnapshotRequest(boundary(), target)),
+            ),
             ("container snapshots", session.import_root(target)),
             ("pause and resume", session.pause_boundary(boundary())),
             ("pause and resume", session.resume_boundary(boundary())),
