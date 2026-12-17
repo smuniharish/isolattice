@@ -11,9 +11,10 @@ import json
 import os
 import re
 from abc import abstractmethod
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Self, override
+from typing import TYPE_CHECKING, ClassVar, Self, cast, override
 
 from ._async import raise_combined
 from .contracts import ExtensionPoint
@@ -26,18 +27,24 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 __all__ = [
+    "AuditLogConfiguration",
     "AuditLogError",
     "AuditLogEventSink",
     "AuditLogSummary",
+    "AuditLogVerification",
     "FanOutEventSink",
     "InstanceDiagnostics",
     "RecordingEventSink",
     "RedactingEventSink",
+    "RedactingEventSinkConfiguration",
+    "RedactionRequest",
     "Redactor",
     "RegexRedactor",
+    "RegexRedactorConfiguration",
     "SandboxDiagnostics",
     "SandboxHealth",
     "SecretRedactor",
+    "SecretRedactorConfiguration",
     "verify_audit_log",
 ]
 
@@ -46,6 +53,111 @@ _GAP = "audit.gap"
 
 
 # Redaction
+
+
+@dataclass(frozen=True, slots=True)
+class RedactionRequest:
+    """Bytes to inspect or redact.
+
+    Attributes:
+        data: The bytes to inspect.
+        truncated: Whether ``data`` was cut off by a capture limit, so a value may
+            be present only partially at its end.
+    """
+
+    data: bytes = field(repr=False)
+    truncated: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, bytes):
+            raise TypeError("data must be bytes")
+        if not isinstance(self.truncated, bool):
+            raise TypeError("truncated must be a bool")
+
+
+def _replacement(value: object) -> None:
+    if not isinstance(value, bytes):
+        raise TypeError("replacement must be bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class SecretRedactorConfiguration:
+    """Configuration for :class:`SecretRedactor`.
+
+    Attributes:
+        secrets: The values to replace, normalized to unique UTF-8 bytes; each must
+            be at least ``min_length`` bytes. Excluded from ``repr()``.
+        replacement: Bytes written in place of each occurrence.
+        min_length: The shortest accepted secret, to avoid redacting common text.
+
+    Raises:
+        TypeError: If a secret is not ``str`` or ``bytes``.
+        ValueError: If no secrets are given or one is shorter than ``min_length``.
+    """
+
+    secrets: Iterable[str | bytes] = field(repr=False)
+    replacement: bytes = b"[REDACTED]"
+    min_length: int = 4
+
+    def __post_init__(self) -> None:
+        _replacement(self.replacement)
+        if type(self.min_length) is not int or self.min_length < 1:
+            raise ValueError("min_length must be a positive integer")
+        if isinstance(self.secrets, (str, bytes)):
+            raise TypeError("secrets must be an iterable of str or bytes values")
+        values: dict[bytes, None] = {}
+        for secret in self.secrets:
+            if isinstance(secret, str):
+                secret = secret.encode()
+            if not isinstance(secret, bytes):
+                raise TypeError("secrets must be str or bytes")
+            if len(secret) < self.min_length:
+                raise ValueError(f"secrets must be at least {self.min_length} bytes")
+            values[secret] = None
+        if not values:
+            raise ValueError("at least one secret is required")
+        object.__setattr__(self, "secrets", tuple(values))
+
+
+@dataclass(frozen=True, slots=True)
+class RegexRedactorConfiguration:
+    """Configuration for :class:`RegexRedactor`.
+
+    Attributes:
+        patterns: Byte patterns or compiled byte patterns, normalized to a tuple of
+            compiled patterns.
+        max_match: The longest match to recognize across stream chunks; streamed
+            matches longer than this may be emitted unredacted.
+        replacement: Bytes written in place of each match.
+
+    Raises:
+        TypeError: If a pattern is not a byte pattern.
+        ValueError: If no patterns are given, a pattern matches the empty string or
+            ``max_match`` is not positive.
+    """
+
+    patterns: Iterable[bytes | re.Pattern[bytes]]
+    max_match: int
+    replacement: bytes = b"[REDACTED]"
+
+    def __post_init__(self) -> None:
+        _replacement(self.replacement)
+        if type(self.max_match) is not int or self.max_match < 1:
+            raise ValueError("max_match must be a positive integer")
+        if isinstance(self.patterns, (str, bytes)):
+            raise TypeError("patterns must be an iterable of byte patterns")
+        compiled: list[re.Pattern[bytes]] = []
+        for pattern in self.patterns:
+            if isinstance(pattern, bytes):
+                pattern = re.compile(pattern)
+            if not isinstance(pattern, re.Pattern) or not isinstance(pattern.pattern, bytes):
+                raise TypeError("patterns must be bytes or compiled byte patterns")
+            if pattern.fullmatch(b"") is not None:
+                raise ValueError("a pattern must not match the empty string")
+            compiled.append(pattern)
+        if not compiled:
+            raise ValueError("at least one pattern is required")
+        object.__setattr__(self, "patterns", tuple(compiled))
 
 
 class Redactor(ExtensionPoint):
@@ -62,6 +174,8 @@ class Redactor(ExtensionPoint):
         replacement: Bytes written in place of each span.
     """
 
+    contract_version: ClassVar[int] = 3
+
     def __init__(self, *, replacement: bytes = b"[REDACTED]") -> None:
         if not isinstance(replacement, bytes):
             raise TypeError("replacement must be bytes")
@@ -73,25 +187,21 @@ class Redactor(ExtensionPoint):
         """The longest span, in bytes, the redactor can report."""
 
     @abstractmethod
-    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
-        """Return ``(start, end)`` spans of ``data`` to replace.
+    def spans(self, request: RedactionRequest, /) -> Iterable[tuple[int, int]]:
+        """Return ``(start, end)`` spans of ``request.data`` to replace."""
 
-        Args:
-            data: The bytes to inspect.
-            truncated: Whether ``data`` was cut off by a capture limit, so a value
-                may be present only partially at its end.
-        """
-
-    def redact(self, data: bytes, *, truncated: bool = False) -> bytes:
-        """Return ``data`` with every reported span replaced.
+    def redact(self, request: RedactionRequest, /) -> bytes:
+        """Return ``request.data`` with every reported span replaced.
 
         Raises:
-            ValueError: If the redactor reports a span outside ``data``.
+            TypeError: If ``request`` is not a :class:`RedactionRequest`.
+            ValueError: If the redactor reports a span outside the data.
         """
-        if not isinstance(data, bytes):
-            raise TypeError("data must be bytes")
+        if not isinstance(request, RedactionRequest):
+            raise TypeError("request must be a RedactionRequest")
+        data = request.data
         merged: list[list[int]] = []
-        for start, end in sorted(self.spans(data, truncated=truncated)):
+        for start, end in sorted(self.spans(request)):
             if not 0 <= start < end <= len(data):
                 raise ValueError("redactor reported a span outside the data")
             if merged and start < merged[-1][1]:
@@ -114,8 +224,8 @@ class Redactor(ExtensionPoint):
             raise TypeError("result must be an ExecutionResult")
         return dataclasses.replace(
             result,
-            stdout=self.redact(result.stdout, truncated=result.stdout_truncated),
-            stderr=self.redact(result.stderr, truncated=result.stderr_truncated),
+            stdout=self.redact(RedactionRequest(result.stdout, truncated=result.stdout_truncated)),
+            stderr=self.redact(RedactionRequest(result.stderr, truncated=result.stderr_truncated)),
         )
 
     async def redact_output(
@@ -134,15 +244,15 @@ class Redactor(ExtensionPoint):
             buffer = pending[chunk.stream] + chunk.data
             cut = max(0, len(buffer) - hold)
             # A span crossing the cut is complete in the buffer; emit it whole.
-            for start, end in sorted(self.spans(buffer, truncated=False)):
+            for start, end in sorted(self.spans(RedactionRequest(buffer))):
                 if start < cut < end:
                     cut = end
             pending[chunk.stream] = buffer[cut:]
             if cut:
-                yield OutputChunk(chunk.stream, self.redact(buffer[:cut]))
+                yield OutputChunk(chunk.stream, self.redact(RedactionRequest(buffer[:cut])))
         for stream, rest in pending.items():
             if rest:
-                yield OutputChunk(stream, self.redact(rest))  # pyrefly: ignore[bad-argument-type]
+                yield OutputChunk(stream, self.redact(RedactionRequest(rest)))  # pyrefly: ignore[bad-argument-type]
 
 
 class SecretRedactor(Redactor):
@@ -150,38 +260,14 @@ class SecretRedactor(Redactor):
 
     String secrets are matched in their UTF-8 encoding. At a capture-limit
     truncation, a trailing partial occurrence of a secret is also replaced.
-
-    Args:
-        secrets: The values to replace; each must be at least ``min_length`` bytes.
-        replacement: Bytes written in place of each occurrence.
-        min_length: The shortest accepted secret, to avoid redacting common text.
-
-    Raises:
-        ValueError: If no secrets are given or one is shorter than ``min_length``.
     """
 
-    def __init__(
-        self,
-        secrets: Iterable[str | bytes],
-        *,
-        replacement: bytes = b"[REDACTED]",
-        min_length: int = 4,
-    ) -> None:
-        super().__init__(replacement=replacement)
-        if type(min_length) is not int or min_length < 1:
-            raise ValueError("min_length must be a positive integer")
-        values: set[bytes] = set()
-        for secret in secrets:
-            if isinstance(secret, str):
-                secret = secret.encode()
-            if not isinstance(secret, bytes):
-                raise TypeError("secrets must be str or bytes")
-            if len(secret) < min_length:
-                raise ValueError(f"secrets must be at least {min_length} bytes")
-            values.add(secret)
-        if not values:
-            raise ValueError("at least one secret is required")
-        self._secrets = tuple(sorted(values, key=len, reverse=True))
+    def __init__(self, configuration: SecretRedactorConfiguration, /) -> None:
+        if not isinstance(configuration, SecretRedactorConfiguration):
+            raise TypeError("configuration must be a SecretRedactorConfiguration")
+        super().__init__(replacement=configuration.replacement)
+        secrets = cast("tuple[bytes, ...]", configuration.secrets)
+        self._secrets = tuple(sorted(secrets, key=len, reverse=True))
         self._pattern = re.compile(b"|".join(map(re.escape, self._secrets)))
 
     @property
@@ -190,9 +276,10 @@ class SecretRedactor(Redactor):
         return len(self._secrets[0])
 
     @override
-    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+    def spans(self, request: RedactionRequest, /) -> Iterable[tuple[int, int]]:
+        data = request.data
         found = [match.span() for match in self._pattern.finditer(data)]
-        if truncated:
+        if request.truncated:
             for secret in self._secrets:
                 for length in range(min(len(secret) - 1, len(data)), 0, -1):
                     if data.endswith(secret[:length]):
@@ -202,42 +289,14 @@ class SecretRedactor(Redactor):
 
 
 class RegexRedactor(Redactor):
-    """Replaces matches of byte regular expressions.
+    """Replaces matches of byte regular expressions."""
 
-    Args:
-        patterns: Byte patterns or compiled byte patterns.
-        max_match: The longest match to recognize across stream chunks; streamed
-            matches longer than this may be emitted unredacted.
-        replacement: Bytes written in place of each match.
-
-    Raises:
-        ValueError: If no patterns are given, a pattern matches the empty string or
-            ``max_match`` is not positive.
-    """
-
-    def __init__(
-        self,
-        patterns: Iterable[bytes | re.Pattern[bytes]],
-        *,
-        max_match: int,
-        replacement: bytes = b"[REDACTED]",
-    ) -> None:
-        super().__init__(replacement=replacement)
-        if type(max_match) is not int or max_match < 1:
-            raise ValueError("max_match must be a positive integer")
-        compiled: list[re.Pattern[bytes]] = []
-        for pattern in patterns:
-            if isinstance(pattern, bytes):
-                pattern = re.compile(pattern)
-            if not isinstance(pattern, re.Pattern) or not isinstance(pattern.pattern, bytes):
-                raise TypeError("patterns must be bytes or compiled byte patterns")
-            if pattern.fullmatch(b"") is not None:
-                raise ValueError("a pattern must not match the empty string")
-            compiled.append(pattern)
-        if not compiled:
-            raise ValueError("at least one pattern is required")
-        self._patterns = tuple(compiled)
-        self._max_match = max_match
+    def __init__(self, configuration: RegexRedactorConfiguration, /) -> None:
+        if not isinstance(configuration, RegexRedactorConfiguration):
+            raise TypeError("configuration must be a RegexRedactorConfiguration")
+        super().__init__(replacement=configuration.replacement)
+        self._patterns = cast("tuple[re.Pattern[bytes], ...]", configuration.patterns)
+        self._max_match = configuration.max_match
 
     @property
     @override
@@ -245,16 +304,35 @@ class RegexRedactor(Redactor):
         return self._max_match
 
     @override
-    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+    def spans(self, request: RedactionRequest, /) -> Iterable[tuple[int, int]]:
         return [
             match.span()
             for pattern in self._patterns
-            for match in pattern.finditer(data)
+            for match in pattern.finditer(request.data)
             if match.end() > match.start()
         ]
 
 
 # Event sinks
+
+
+@dataclass(frozen=True, slots=True)
+class RedactingEventSinkConfiguration:
+    """Configuration for :class:`RedactingEventSink`.
+
+    Attributes:
+        sink: The sink that receives redacted events.
+        redactor: The redactor applied to string detail values.
+    """
+
+    sink: EventSink
+    redactor: Redactor
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sink, EventSink):
+            raise TypeError("sink must be an EventSink")
+        if not isinstance(self.redactor, Redactor):
+            raise TypeError("redactor must be a Redactor")
 
 
 class RedactingEventSink(EventSink):
@@ -264,18 +342,16 @@ class RedactingEventSink(EventSink):
     artifact keys that may embed tenant or secret material.
     """
 
-    def __init__(self, sink: EventSink, redactor: Redactor) -> None:
-        if not isinstance(sink, EventSink):
-            raise TypeError("sink must be an EventSink")
-        if not isinstance(redactor, Redactor):
-            raise TypeError("redactor must be a Redactor")
-        self._sink = sink
-        self._redactor = redactor
+    def __init__(self, configuration: RedactingEventSinkConfiguration, /) -> None:
+        if not isinstance(configuration, RedactingEventSinkConfiguration):
+            raise TypeError("configuration must be a RedactingEventSinkConfiguration")
+        self._sink = configuration.sink
+        self._redactor = configuration.redactor
 
     @override
     def emit(self, event: SandboxEvent) -> None:
         detail = {
-            name: self._redactor.redact(value.encode()).decode(errors="replace")
+            name: self._redactor.redact(RedactionRequest(value.encode())).decode(errors="replace")
             if isinstance(value, str)
             else value
             for name, value in event.detail.items()
@@ -288,12 +364,17 @@ class FanOutEventSink(EventSink):
 
     Every sink receives the event even if an earlier one raises; the failures
     are then raised together.
+
+    Args:
+        sinks: One or more sinks, in delivery order.
     """
 
-    def __init__(self, *sinks: EventSink) -> None:
+    def __init__(self, sinks: Sequence[EventSink], /) -> None:
+        if isinstance(sinks, (str, bytes)) or not isinstance(sinks, Sequence):
+            raise TypeError("sinks must be a sequence of EventSink values")
         if not sinks or not all(isinstance(sink, EventSink) for sink in sinks):
             raise TypeError("FanOutEventSink requires one or more EventSink values")
-        self._sinks = sinks
+        self._sinks = tuple(sinks)
 
     @override
     def emit(self, event: SandboxEvent) -> None:
@@ -407,23 +488,39 @@ def _verify(path: Path, key: bytes | None) -> AuditLogSummary:
     return AuditLogSummary(records, events, dropped, previous)
 
 
-async def verify_audit_log(
-    path: str | os.PathLike[str], *, key: bytes | None = None
-) -> AuditLogSummary:
+@dataclass(frozen=True, slots=True)
+class AuditLogVerification:
+    """An audit log to verify with :func:`verify_audit_log`.
+
+    Attributes:
+        path: The audit log, normalized to a ``Path``; a missing file is an empty,
+            valid log.
+        key: The HMAC key the log was written with, if any. Excluded from ``repr()``.
+    """
+
+    path: str | os.PathLike[str]
+    key: bytes | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, (str, os.PathLike)):
+            raise TypeError("path must be a path")
+        if self.key is not None and not isinstance(self.key, bytes):
+            raise TypeError("key must be bytes")
+        object.__setattr__(self, "path", Path(self.path))
+
+
+async def verify_audit_log(request: AuditLogVerification, /) -> AuditLogSummary:
     """Verify the hash chain of an audit log written by :class:`AuditLogEventSink`.
 
-    Args:
-        path: The audit log; a missing file is an empty, valid log.
-        key: The HMAC key the log was written with, if any.
-
     Raises:
+        TypeError: If ``request`` is not an :class:`AuditLogVerification`.
         AuditLogError: If a record is incomplete, altered, reordered or removed
             (except removal of whole trailing records, which needs an external
             record of the last digest to detect).
     """
-    if key is not None and not isinstance(key, bytes):
-        raise TypeError("key must be bytes")
-    return await asyncio.to_thread(_verify, Path(path), key)
+    if not isinstance(request, AuditLogVerification):
+        raise TypeError("request must be an AuditLogVerification")
+    return await asyncio.to_thread(_verify, Path(request.path), request.key)
 
 
 def _append(path: Path, lines: list[bytes], fsync: bool) -> None:
@@ -438,6 +535,40 @@ def _append(path: Path, lines: list[bytes], fsync: bool) -> None:
             os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+@dataclass(frozen=True, slots=True)
+class AuditLogConfiguration:
+    """Configuration for :class:`AuditLogEventSink`.
+
+    Attributes:
+        path: The log file, normalized to a ``Path``; created with mode 0600 when
+            missing.
+        key: Optional HMAC key of at least 32 bytes. Excluded from ``repr()``.
+        max_queued: Events held in memory while the writer catches up.
+        fsync: Flush every batch to stable storage.
+
+    Raises:
+        TypeError: If ``path`` is not a path or ``fsync`` is not a bool.
+        ValueError: If ``key`` is shorter than 32 bytes or ``max_queued`` is not
+            positive.
+    """
+
+    path: str | os.PathLike[str]
+    key: bytes | None = field(default=None, repr=False)
+    max_queued: int = 1024
+    fsync: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, (str, os.PathLike)):
+            raise TypeError("path must be a path")
+        if self.key is not None and (not isinstance(self.key, bytes) or len(self.key) < 32):
+            raise ValueError("key must be at least 32 bytes")
+        if type(self.max_queued) is not int or self.max_queued < 1:
+            raise ValueError("max_queued must be a positive integer")
+        if not isinstance(self.fsync, bool):
+            raise TypeError("fsync must be a bool")
+        object.__setattr__(self, "path", Path(self.path))
 
 
 class AuditLogEventSink(EventSink):
@@ -455,35 +586,16 @@ class AuditLogEventSink(EventSink):
     always visible in the log. Use the sink as an async context manager; entry
     verifies any existing log and continues its chain, exit writes the remaining
     events. Only one writer may use a file at a time.
-
-    Args:
-        path: The log file; created with mode 0600 when missing.
-        key: Optional HMAC key of at least 32 bytes.
-        max_queued: Events held in memory while the writer catches up.
-        fsync: Flush every batch to stable storage.
     """
 
-    def __init__(
-        self,
-        path: str | os.PathLike[str],
-        *,
-        key: bytes | None = None,
-        max_queued: int = 1024,
-        fsync: bool = True,
-    ) -> None:
-        if not isinstance(path, (str, os.PathLike)):
-            raise TypeError("path must be a path")
-        if key is not None and (not isinstance(key, bytes) or len(key) < 32):
-            raise ValueError("key must be at least 32 bytes")
-        if type(max_queued) is not int or max_queued < 1:
-            raise ValueError("max_queued must be a positive integer")
-        if not isinstance(fsync, bool):
-            raise TypeError("fsync must be a bool")
-        self._path = Path(path)
-        self._key = key
-        self._fsync = fsync
+    def __init__(self, configuration: AuditLogConfiguration, /) -> None:
+        if not isinstance(configuration, AuditLogConfiguration):
+            raise TypeError("configuration must be an AuditLogConfiguration")
+        self._path = Path(configuration.path)
+        self._key = configuration.key
+        self._fsync = configuration.fsync
         self._queue: collections.deque[SandboxEvent] = collections.deque()
-        self._max_queued = max_queued
+        self._max_queued = configuration.max_queued
         self._dropped = 0
         self._wakeup = asyncio.Event()
         self._writer: asyncio.Task[None] | None = None

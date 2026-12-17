@@ -53,8 +53,10 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     reader = InMemoryMetricReader()
     meter_provider = MeterProvider(metric_readers=[reader])
     sink = FanOutEventSink(
-        OpenTelemetryTracingEventSink(tracer_provider.get_tracer("isolattice.example")),
-        OpenTelemetryMetricsEventSink(meter_provider.get_meter("isolattice.example")),
+        (
+            OpenTelemetryTracingEventSink(tracer_provider.get_tracer("isolattice.example")),
+            OpenTelemetryMetricsEventSink(meter_provider.get_meter("isolattice.example")),
+        )
     )
     backend = PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
     try:

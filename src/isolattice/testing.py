@@ -14,7 +14,7 @@ from ._async import raise_with_cleanup
 from .configuration import ConfigurationProvider, PolicyValidator
 from .errors import SandboxArtifactError, SandboxCapabilityError
 from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk, SandboxPolicy
-from .observability import Redactor
+from .observability import RedactionRequest, Redactor
 from .resolution import BackendResolver, Candidate
 from .storage import ArtifactFetch, ArtifactPublication, ArtifactStore
 
@@ -241,13 +241,13 @@ async def check_redactor(redactor: Redactor, samples: Iterable[bytes]) -> None:
     for sample in samples:
         if not isinstance(sample, bytes) or not sample:
             raise TypeError("samples must be non-empty bytes")
-        spans = list(redactor.spans(sample, truncated=False))
+        spans = list(redactor.spans(RedactionRequest(sample, truncated=False)))
         if not spans:
             raise ConformanceError("redactor reported no span for a sample")
         for start, end in spans:
             if not 0 <= start < end <= len(sample) or end - start > limit:
                 raise ConformanceError("redactor reported an invalid or overlong span")
-        expected = redactor.redact(sample)
+        expected = redactor.redact(RedactionRequest(sample))
         for split in range(len(sample) + 1):
             parts = (sample[:split], sample[split:])
             streamed = b"".join(

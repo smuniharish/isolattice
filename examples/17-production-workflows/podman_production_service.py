@@ -19,7 +19,9 @@ import tempfile
 from pathlib import Path
 
 from isolattice import (
+    AuditLogConfiguration,
     AuditLogEventSink,
+    AuditLogVerification,
     BaselinePolicyValidator,
     Capability,
     ExecutionRequest,
@@ -33,6 +35,7 @@ from isolattice import (
     SandboxPool,
     SandboxPoolConfiguration,
     SecretRedactor,
+    SecretRedactorConfiguration,
     ShellExecutionRequest,
     TomlConfigurationProvider,
     shutdown_on_signals,
@@ -66,7 +69,7 @@ SCRIPTS = {
 async def serve(
     pool: SandboxPool, queue: asyncio.Queue[tuple[str, str]], token: str, results: list[str]
 ) -> None:
-    redactor = SecretRedactor([token])
+    redactor = SecretRedactor(SecretRedactorConfiguration([token]))
 
     async def worker() -> None:
         while True:
@@ -116,7 +119,7 @@ async def main(connection: str, image: str, root: Path) -> None:
         queue.put_nowait(job)
     results: list[str] = []
     async with (
-        AuditLogEventSink(audit_path, key=key) as audit,
+        AuditLogEventSink(AuditLogConfiguration(audit_path, key=key)) as audit,
         Sandbox(
             SandboxConfiguration(
                 backend=PodmanBackend(connection=connection, image=image),
@@ -142,7 +145,7 @@ async def main(connection: str, image: str, root: Path) -> None:
         print("Shutdown signal:", shutdown.received.name if shutdown.received else None)
         print("Tenant instances after shutdown:", quotas.usage("service")[0])
     print("Job outputs:", sorted(results))
-    summary = await verify_audit_log(audit_path, key=key)
+    summary = await verify_audit_log(AuditLogVerification(audit_path, key=key))
     print("Audit log verified:", summary.records > 0)
     print("Token in audit log:", token in audit_path.read_text(encoding="utf-8"))
 

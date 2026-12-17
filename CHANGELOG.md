@@ -35,6 +35,13 @@
   `SandboxPoolConfiguration`. Both validate and freeze their fields when built;
   `trusted_artifact_verifiers` defaults to an empty read-only mapping instead of
   `None`, and `artifact_secrets` is excluded from `repr()`.
+- Advance the `Redactor` contract to version 3: `spans()` and `redact()` take a
+  `RedactionRequest`. `SecretRedactor`, `RegexRedactor`, `RedactingEventSink`
+  and `AuditLogEventSink` take `SecretRedactorConfiguration`,
+  `RegexRedactorConfiguration`, `RedactingEventSinkConfiguration` and
+  `AuditLogConfiguration`; `verify_audit_log()` takes an `AuditLogVerification`;
+  `FanOutEventSink` takes one sequence of sinks. Secrets and HMAC keys are
+  excluded from `repr()`.
 
 ## 0.3.1
 

@@ -12,8 +12,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from isolattice import (
+    AuditLogConfiguration,
     AuditLogError,
     AuditLogEventSink,
+    AuditLogVerification,
     EventKind,
     EventSink,
     ExecutionResult,
@@ -21,7 +23,10 @@ from isolattice import (
     OutputChunk,
     RecordingEventSink,
     RedactingEventSink,
+    RedactingEventSinkConfiguration,
+    RedactionRequest,
     RegexRedactor,
+    RegexRedactorConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -29,6 +34,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxStateError,
     SecretRedactor,
+    SecretRedactorConfiguration,
     TerminationReport,
     verify_audit_log,
 )
@@ -54,19 +60,24 @@ def result(stdout: bytes, *, truncated: bool = False) -> ExecutionResult:
 
 
 def test_secret_redactor_replaces_every_occurrence() -> None:
-    redactor = SecretRedactor([*SECRETS, b"\xffbinary"])
+    redactor = SecretRedactor(SecretRedactorConfiguration([*SECRETS, b"\xffbinary"]))
     data = b"user=abcd pass=hunter22 again hunter22 \xffbinary s3cr3t-token."
-    assert redactor.redact(data) == (
+    assert redactor.redact(RedactionRequest(data)) == (
         b"user=[REDACTED] pass=[REDACTED] again [REDACTED] [REDACTED] [REDACTED]."
     )
-    assert redactor.redact(b"nothing here") == b"nothing here"
-    assert SecretRedactor(["abcd"], replacement=b"***").redact(b"xabcdx") == b"x***x"
+    assert redactor.redact(RedactionRequest(b"nothing here")) == b"nothing here"
+    assert (
+        SecretRedactor(SecretRedactorConfiguration(["abcd"], replacement=b"***")).redact(
+            RedactionRequest(b"xabcdx")
+        )
+        == b"x***x"
+    )
 
 
 def test_truncated_capture_redacts_a_trailing_partial_secret() -> None:
-    redactor = SecretRedactor(["hunter22"])
-    assert redactor.redact(b"token=hunt", truncated=True) == b"token=[REDACTED]"
-    assert redactor.redact(b"token=hunt") == b"token=hunt"
+    redactor = SecretRedactor(SecretRedactorConfiguration(["hunter22"]))
+    assert redactor.redact(RedactionRequest(b"token=hunt", truncated=True)) == b"token=[REDACTED]"
+    assert redactor.redact(RedactionRequest(b"token=hunt")) == b"token=hunt"
     redacted = redactor.redact_result(result(b"ok hunter22 then hunte", truncated=True))
     assert redacted.stdout == b"ok [REDACTED] then [REDACTED]"
     assert redacted.stdout_truncated
@@ -74,28 +85,30 @@ def test_truncated_capture_redacts_a_trailing_partial_secret() -> None:
 
 def test_redactor_configuration_is_validated() -> None:
     with pytest.raises(ValueError, match="at least one"):
-        SecretRedactor([])
+        SecretRedactor(SecretRedactorConfiguration([]))
     with pytest.raises(ValueError, match="at least 4 bytes"):
-        SecretRedactor(["abc"])
+        SecretRedactor(SecretRedactorConfiguration(["abc"]))
     with pytest.raises(TypeError, match="str or bytes"):
-        SecretRedactor([1234])  # pyrefly: ignore[bad-argument-type]
+        SecretRedactor(SecretRedactorConfiguration([1234]))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(TypeError, match="replacement"):
-        SecretRedactor(["abcd"], replacement="x")  # pyrefly: ignore[bad-argument-type]
+        SecretRedactor(SecretRedactorConfiguration(["abcd"], replacement="x"))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="empty string"):
-        RegexRedactor([rb"a*"], max_match=8)
+        RegexRedactor(RegexRedactorConfiguration([rb"a*"], max_match=8))
     with pytest.raises(ValueError, match="max_match"):
-        RegexRedactor([rb"a+"], max_match=0)
+        RegexRedactor(RegexRedactorConfiguration([rb"a+"], max_match=0))
     with pytest.raises(TypeError, match="byte patterns"):
-        RegexRedactor([re.compile("text")], max_match=4)  # pyrefly: ignore[bad-argument-type]
+        RegexRedactor(RegexRedactorConfiguration([re.compile("text")], max_match=4))  # pyrefly: ignore[bad-argument-type]
 
 
 def test_regex_redactor_merges_overlapping_matches() -> None:
     redactor = RegexRedactor(
-        [rb"AKIA[0-9A-Z]{16}", re.compile(rb"Bearer [\w.-]+"), rb"[0-9A-Z]{12}"],
-        max_match=128,
+        RegexRedactorConfiguration(
+            [rb"AKIA[0-9A-Z]{16}", re.compile(rb"Bearer [\w.-]+"), rb"[0-9A-Z]{12}"],
+            max_match=128,
+        )
     )
     data = b"key AKIAABCDEFGHIJKLMNOP auth: Bearer abc.def-1 end"
-    assert redactor.redact(data) == b"key [REDACTED] auth: [REDACTED] end"
+    assert redactor.redact(RedactionRequest(data)) == b"key [REDACTED] auth: [REDACTED] end"
 
 
 async def _chunks(parts: Iterable[tuple[str, bytes]]) -> AsyncGenerator[OutputChunk, None]:
@@ -123,7 +136,7 @@ async def _collect(redactor: SecretRedactor, parts: list[tuple[str, bytes]]) -> 
 def test_streamed_redaction_matches_whole_output_redaction(
     pieces: list[tuple[str, list[str]]], size: int
 ) -> None:
-    redactor = SecretRedactor(SECRETS)
+    redactor = SecretRedactor(SecretRedactorConfiguration(SECRETS))
     parts: list[tuple[str, bytes]] = []
     whole = {"stdout": b"", "stderr": b""}
     for stream, words in pieces:
@@ -131,14 +144,16 @@ def test_streamed_redaction_matches_whole_output_redaction(
         whole[stream] += data
         parts += [(stream, data[i : i + size]) for i in range(0, len(data), size)]
     streamed = asyncio.run(_collect(redactor, parts))
-    assert streamed == {name: redactor.redact(data) for name, data in whole.items()}
+    assert streamed == {
+        name: redactor.redact(RedactionRequest(data)) for name, data in whole.items()
+    }
     for secret in SECRETS:
         assert secret.encode() not in streamed["stdout"] + b"|" + streamed["stderr"]
 
 
 def test_redacted_stream_from_a_real_execution() -> None:
     async def check() -> None:
-        redactor = SecretRedactor(["hunter22"])
+        redactor = SecretRedactor(SecretRedactorConfiguration(["hunter22"]))
         session = FakeSession()
         async with (
             Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
@@ -166,7 +181,15 @@ def test_recording_fan_out_and_redacting_sinks() -> None:
     recorder = RecordingEventSink(capacity=2)
     other = RecordingEventSink()
     fan_out = FanOutEventSink(
-        Failing(), recorder, RedactingEventSink(other, SecretRedactor(["tenant-7"]))
+        (
+            Failing(),
+            recorder,
+            RedactingEventSink(
+                RedactingEventSinkConfiguration(
+                    other, SecretRedactor(SecretRedactorConfiguration(["tenant-7"]))
+                )
+            ),
+        )
     )
     for index in range(3):
         with pytest.raises(RuntimeError, match="sink down"):
@@ -179,7 +202,9 @@ def test_recording_fan_out_and_redacting_sinks() -> None:
     with pytest.raises(ValueError, match="capacity"):
         RecordingEventSink(0)
     with pytest.raises(TypeError):
-        FanOutEventSink()
+        FanOutEventSink(())
+    with pytest.raises(TypeError, match="sequence"):
+        FanOutEventSink(recorder)  # type: ignore[arg-type]
 
 
 def test_audit_log_records_a_sandbox_lifecycle_and_continues_its_chain(tmp_path: Path) -> None:
@@ -187,18 +212,18 @@ def test_audit_log_records_a_sandbox_lifecycle_and_continues_its_chain(tmp_path:
 
     async def check() -> None:
         async with (
-            AuditLogEventSink(path, key=KEY) as audit,
+            AuditLogEventSink(AuditLogConfiguration(path, key=KEY)) as audit,
             Sandbox(
                 SandboxConfiguration(backend=FakeBackend(FakeSession()), event_sink=audit)
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
         ):
             await instance.run(request("print('secret output')"))
-        first = await verify_audit_log(path, key=KEY)
+        first = await verify_audit_log(AuditLogVerification(path, key=KEY))
         assert (first.records, first.events, first.dropped) == (4, 4, 0)
-        async with AuditLogEventSink(path, key=KEY) as audit:
+        async with AuditLogEventSink(AuditLogConfiguration(path, key=KEY)) as audit:
             audit.emit(event())
-        second = await verify_audit_log(path, key=KEY)
+        second = await verify_audit_log(AuditLogVerification(path, key=KEY))
         assert second.records == 5
         records = [json.loads(line) for line in path.read_text().splitlines()]
         assert [record["kind"] for record in records] == [
@@ -211,9 +236,9 @@ def test_audit_log_records_a_sandbox_lifecycle_and_continues_its_chain(tmp_path:
         assert records[4]["prev"] == first.last_digest
         assert "secret output" not in path.read_text()
         with pytest.raises(AuditLogError, match="digest"):
-            await verify_audit_log(path, key=b"x" * 32)
+            await verify_audit_log(AuditLogVerification(path, key=b"x" * 32))
         with pytest.raises(AuditLogError, match="digest"):
-            await verify_audit_log(path)
+            await verify_audit_log(AuditLogVerification(path))
 
     asyncio.run(check())
 
@@ -223,7 +248,7 @@ def test_audit_log_detects_tampering(tmp_path: Path, tamper: str) -> None:
     path = tmp_path / "audit.jsonl"
 
     async def write() -> None:
-        async with AuditLogEventSink(path, fsync=False) as audit:
+        async with AuditLogEventSink(AuditLogConfiguration(path, fsync=False)) as audit:
             for index in range(4):
                 audit.emit(event(EventKind.EXECUTION_FINISHED, exit_code=index))
 
@@ -241,10 +266,10 @@ def test_audit_log_detects_tampering(tmp_path: Path, tamper: str) -> None:
         lines[2] = b"not json\n"
     path.write_bytes(b"".join(lines))
     with pytest.raises(AuditLogError):
-        asyncio.run(verify_audit_log(path))
+        asyncio.run(verify_audit_log(AuditLogVerification(path)))
 
     async def reopen() -> None:
-        async with AuditLogEventSink(path):
+        async with AuditLogEventSink(AuditLogConfiguration(path)):
             pass
 
     with pytest.raises(AuditLogError):
@@ -255,11 +280,13 @@ def test_audit_log_records_dropped_events_as_a_gap(tmp_path: Path) -> None:
     path = tmp_path / "audit.jsonl"
 
     async def check() -> None:
-        async with AuditLogEventSink(path, max_queued=2, fsync=False) as audit:
+        async with AuditLogEventSink(
+            AuditLogConfiguration(path, max_queued=2, fsync=False)
+        ) as audit:
             for _ in range(5):
                 audit.emit(event())
             assert audit.dropped == 3
-        summary = await verify_audit_log(path)
+        summary = await verify_audit_log(AuditLogVerification(path))
         assert (summary.records, summary.events, summary.dropped) == (3, 2, 3)
         assert json.loads(path.read_text().splitlines()[0]) | {"digest": None} == {
             "seq": 1,
@@ -281,7 +308,7 @@ def test_audit_log_write_failure_and_state_are_reported(tmp_path: Path) -> None:
                 audit.emit(event())
 
     async def check() -> None:
-        audit = AuditLogEventSink(tmp_path / "missing" / "audit.jsonl")
+        audit = AuditLogEventSink(AuditLogConfiguration(tmp_path / "missing" / "audit.jsonl"))
         with pytest.raises(SandboxStateError):
             audit.emit(event())
         with pytest.raises(AuditLogError, match="could not be written"):
@@ -289,14 +316,16 @@ def test_audit_log_write_failure_and_state_are_reported(tmp_path: Path) -> None:
         with pytest.raises(SandboxStateError):
             await audit.__aenter__()
         with pytest.raises(AuditLogError, match="cannot be read"):
-            await verify_audit_log(tmp_path)
-        assert (await verify_audit_log(tmp_path / "missing.jsonl")).records == 0
+            await verify_audit_log(AuditLogVerification(tmp_path))
+        assert (
+            await verify_audit_log(AuditLogVerification(tmp_path / "missing.jsonl"))
+        ).records == 0
 
     asyncio.run(check())
     with pytest.raises(ValueError, match="32 bytes"):
-        AuditLogEventSink(tmp_path / "a", key=b"short")
+        AuditLogEventSink(AuditLogConfiguration(tmp_path / "a", key=b"short"))
     with pytest.raises(ValueError, match="max_queued"):
-        AuditLogEventSink(tmp_path / "a", max_queued=0)
+        AuditLogEventSink(AuditLogConfiguration(tmp_path / "a", max_queued=0))
 
 
 def test_diagnostics_report_runtime_state_without_workload_data() -> None:
@@ -333,16 +362,22 @@ class _OverlongRedactor(Redactor):
     def max_match(self) -> int:
         return 2
 
-    def spans(self, data: bytes, *, truncated: bool) -> Iterable[tuple[int, int]]:
+    def spans(self, request: RedactionRequest, /) -> Iterable[tuple[int, int]]:
+        data = request.data
+        truncated = request.truncated
         del truncated
         return [(0, len(data))]
 
 
 def test_check_redactor_accepts_built_in_redactors() -> None:
     async def scenario() -> None:
-        await check_redactor(SecretRedactor(SECRETS), [b"x hunter22 y abcd", b"s3cr3t-token"])
         await check_redactor(
-            RegexRedactor([re.compile(rb"key-[0-9]{4}")], max_match=8), [b"a key-1234 b key-5678"]
+            SecretRedactor(SecretRedactorConfiguration(SECRETS)),
+            [b"x hunter22 y abcd", b"s3cr3t-token"],
+        )
+        await check_redactor(
+            RegexRedactor(RegexRedactorConfiguration([re.compile(rb"key-[0-9]{4}")], max_match=8)),
+            [b"a key-1234 b key-5678"],
         )
 
     asyncio.run(scenario())
@@ -352,8 +387,35 @@ def test_check_redactor_rejects_contract_violations() -> None:
     with pytest.raises(ConformanceError, match="overlong"):
         asyncio.run(check_redactor(_OverlongRedactor(), [b"abcdef"]))
     with pytest.raises(ConformanceError, match="no span"):
-        asyncio.run(check_redactor(SecretRedactor(SECRETS), [b"nothing here"]))
+        asyncio.run(
+            check_redactor(SecretRedactor(SecretRedactorConfiguration(SECRETS)), [b"nothing here"])
+        )
     with pytest.raises(TypeError, match="Redactor"):
         asyncio.run(check_redactor(object(), [b"x"]))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="sample"):
-        asyncio.run(check_redactor(SecretRedactor(SECRETS), []))
+        asyncio.run(check_redactor(SecretRedactor(SecretRedactorConfiguration(SECRETS)), []))
+
+
+def test_observability_configurations_hide_secrets_and_check_types(tmp_path: Path) -> None:
+    secrets = SecretRedactorConfiguration(["hunter22", b"hunter22", "s3cr3t-token"])
+    assert secrets.secrets == (b"hunter22", b"s3cr3t-token")
+    assert "hunter22" not in repr(secrets)
+    audit = AuditLogConfiguration(str(tmp_path / "a.jsonl"), key=KEY)
+    assert audit.path == tmp_path / "a.jsonl"
+    assert repr(KEY) not in repr(audit)
+    assert repr(KEY) not in repr(AuditLogVerification(tmp_path, key=KEY))
+    assert "data" not in repr(RedactionRequest(b"hunter22"))
+    with pytest.raises(TypeError, match="iterable"):
+        SecretRedactorConfiguration("hunter22")
+    with pytest.raises(TypeError, match="bytes"):
+        RedactionRequest("text")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="bool"):
+        RedactionRequest(b"x", truncated=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="SecretRedactorConfiguration"):
+        SecretRedactor(["hunter22"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="AuditLogConfiguration"):
+        AuditLogEventSink(tmp_path)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="RedactionRequest"):
+        SecretRedactor(secrets).redact(b"hunter22")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="AuditLogVerification"):
+        asyncio.run(verify_audit_log(tmp_path))  # type: ignore[arg-type]

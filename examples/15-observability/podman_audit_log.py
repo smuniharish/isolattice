@@ -13,7 +13,9 @@ import tempfile
 from pathlib import Path
 
 from isolattice import (
+    AuditLogConfiguration,
     AuditLogEventSink,
+    AuditLogVerification,
     ExecutionRequest,
     FanOutEventSink,
     PodmanBackend,
@@ -23,6 +25,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     SecretRedactor,
+    SecretRedactorConfiguration,
     verify_audit_log,
 )
 
@@ -31,16 +34,16 @@ async def main(connection: str, image: str) -> None:
     """Run one audited execution and verify its audit log."""
     token = secrets.token_hex(16)
     key = secrets.token_bytes(32)
-    redactor = SecretRedactor([token])
+    redactor = SecretRedactor(SecretRedactorConfiguration([token]))
     recent = RecordingEventSink(capacity=100)
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "audit.jsonl"
         async with (
-            AuditLogEventSink(path, key=key) as audit,
+            AuditLogEventSink(AuditLogConfiguration(path, key=key)) as audit,
             Sandbox(
                 SandboxConfiguration(
                     backend=PodmanBackend(connection=connection, image=image),
-                    event_sink=FanOutEventSink(audit, recent),
+                    event_sink=FanOutEventSink((audit, recent)),
                 )
             ) as sandbox,
         ):
@@ -62,7 +65,7 @@ async def main(connection: str, image: str) -> None:
             print(f"Streamed output: {streamed.decode().strip()}")
             print(f"Captured output: {result.stdout.decode().strip()}")
             print(f"Healthy after close: {sandbox.diagnostics().healthy}")
-        summary = await verify_audit_log(path, key=key)
+        summary = await verify_audit_log(AuditLogVerification(path, key=key))
         print(f"Verified audit records: {summary.records}")
         print(f"Recorded event kinds: {[event.kind.value for event in recent.events]}")
         print(f"Token in audit log: {token in path.read_text()}")

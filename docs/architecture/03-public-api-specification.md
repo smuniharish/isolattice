@@ -34,8 +34,8 @@ architectural contract.
 | Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `DriverTerminationRequest`, `terminate_boundary` |
 | Command extension | `CommandRunner`, `SubprocessRunner` |
 | Artifacts | `ArtifactStore`, `ArtifactSigner`, `ArtifactVerifier`, `ArtifactPublication`, `ArtifactFetch`, `SignatureVerification`, `LocalArtifactStore`, `LocalArtifactStoreConfiguration`, `S3ArtifactStore`, `S3ArtifactStoreConfiguration`, `S3Credentials`, `ArtifactManifest`, `ArtifactSignature`, `ArtifactKind`, `validate_artifact_key` |
-| Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `RecordingEventSink`, `RedactingEventSink`, `AuditLogEventSink`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |
-| Redaction and diagnostics | `Redactor`, `SecretRedactor`, `RegexRedactor`, `SandboxDiagnostics`, `InstanceDiagnostics` |
+| Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `RecordingEventSink`, `RedactingEventSink`, `RedactingEventSinkConfiguration`, `AuditLogEventSink`, `AuditLogConfiguration`, `AuditLogVerification`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |
+| Redaction and diagnostics | `Redactor`, `RedactionRequest`, `SecretRedactor`, `SecretRedactorConfiguration`, `RegexRedactor`, `RegexRedactorConfiguration`, `SandboxDiagnostics`, `InstanceDiagnostics` |
 | Errors | `SandboxError`, `SandboxCapabilityError`, `SandboxStateError`, `SandboxBackendError`, `SandboxExecutionError`, `SandboxTimeoutError`, `SandboxTerminationError`, `TerminationVerificationError`, `SandboxArtifactError` |
 | Metadata | `__version__` |
 

@@ -15,6 +15,8 @@ forwarding.
 
 ::: isolattice.RecordingEventSink
 
+::: isolattice.RedactingEventSinkConfiguration
+
 ::: isolattice.RedactingEventSink
 
 ## Audit log
@@ -32,7 +34,11 @@ Removing whole records from the end of the file cannot be detected from the file
 alone. Store `AuditLogSummary.last_digest` elsewhere and compare it on
 verification. A partially written final line fails verification.
 
+::: isolattice.AuditLogConfiguration
+
 ::: isolattice.AuditLogEventSink
+
+::: isolattice.AuditLogVerification
 
 ::: isolattice.verify_audit_log
 
@@ -48,9 +54,15 @@ across chunks is still replaced and the result equals whole-buffer redaction.
 Redaction only replaces exact or pattern matches: encoded, compressed or otherwise
 transformed secrets pass through.
 
+::: isolattice.RedactionRequest
+
 ::: isolattice.Redactor
 
+::: isolattice.SecretRedactorConfiguration
+
 ::: isolattice.SecretRedactor
+
+::: isolattice.RegexRedactorConfiguration
 
 ::: isolattice.RegexRedactor
 

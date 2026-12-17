@@ -78,12 +78,15 @@ OpenTelemetryTracingEventSink(tracer: opentelemetry.trace.Tracer, *,
   lifecycle outcome.
 
 ```text
-FanOutEventSink(*sinks: EventSink)
+FanOutEventSink(sinks: Sequence[EventSink], /)
 RecordingEventSink(capacity: int = 1000)       # events, evicted, clear()
-RedactingEventSink(sink: EventSink, redactor: Redactor)
-AuditLogEventSink(path, *, key: bytes | None = None,
-                  max_queued: int = 1024, fsync: bool = True)  # async context manager
-verify_audit_log(path, *, key: bytes | None = None) -> AuditLogSummary  # async
+RedactingEventSinkConfiguration(sink: EventSink, redactor: Redactor)
+RedactingEventSink(configuration: RedactingEventSinkConfiguration, /)
+AuditLogConfiguration(path, key: bytes | None = None,
+                      max_queued: int = 1024, fsync: bool = True)
+AuditLogEventSink(configuration: AuditLogConfiguration, /)  # async context manager
+AuditLogVerification(path, key: bytes | None = None)
+verify_audit_log(request: AuditLogVerification, /) -> AuditLogSummary  # async
 ```
 
 - `AuditLogEventSink` is single-writer. Each JSON Lines record carries `seq`, `prev`
@@ -97,9 +100,12 @@ verify_audit_log(path, *, key: bytes | None = None) -> AuditLogSummary  # async
 ## Redaction
 
 `Redactor` is an extension point (`abc.ABC`) declaring `max_match` and
-`spans(data, *, truncated)`. `SecretRedactor` replaces literal values (and a
-trailing partial value at a capture truncation point) and `RegexRedactor` replaces
-bounded-length pattern matches. `redact_output` holds back `max_match - 1` bytes per
+`spans(request: RedactionRequest, /)` (contract version 3); `redact()` takes the
+same `RedactionRequest(data, truncated=False)`. `SecretRedactor` replaces literal
+values (and a trailing partial value at a capture truncation point) and
+`RegexRedactor` replaces bounded-length pattern matches; they take
+`SecretRedactorConfiguration` and `RegexRedactorConfiguration`. Configurations
+holding secrets or HMAC keys exclude them from `repr()`. `redact_output` holds back `max_match - 1` bytes per
 stream, so streamed and whole-buffer redaction agree. Redaction is a hygiene
 control for logs and responses, not a confidentiality boundary.
 

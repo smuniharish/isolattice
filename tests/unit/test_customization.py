@@ -114,6 +114,7 @@ def test_every_public_extension_point_is_versioned() -> None:
         ArtifactVerifier: 3,
         Backend: 4,
         BackendSession: 4,
+        Redactor: 3,
     }
     for point in (
         ArtifactSigner,
