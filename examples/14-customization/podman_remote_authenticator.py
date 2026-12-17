@@ -31,7 +31,14 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
 )
-from isolattice.remote import Authenticator, RemoteBackend, RemoteEndpoint, RemoteServer
+from isolattice.remote import (
+    Authenticator,
+    RemoteBackend,
+    RemoteBackendConfiguration,
+    RemoteEndpoint,
+    RemoteServer,
+    RemoteServerConfiguration,
+)
 from isolattice.testing import check_authenticator
 
 
@@ -68,7 +75,9 @@ async def rejected(url: str, token: str) -> bool:
     try:
         async with (
             Sandbox(
-                SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(url, token)]))
+                SandboxConfiguration(
+                    backend=RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(url, token)]))
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())),
         ):
@@ -87,12 +96,14 @@ async def main(connection: str, image: str) -> None:
     print("Authenticator conformance: passed")
     with tempfile.TemporaryDirectory() as directory:
         server = RemoteServer(
-            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-            authenticator,
-            journal=Path(directory) / "remote-journal.sqlite3",
+            RemoteServerConfiguration(
+                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                authenticator,
+                journal=Path(directory) / "remote-journal.sqlite3",
+            )
         )
         async with server:
-            backend = RemoteBackend([RemoteEndpoint(server.url, valid)])
+            backend = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, valid)]))
             async with (
                 Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,

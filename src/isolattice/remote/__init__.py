@@ -13,13 +13,16 @@ from ._placement import (
     PriorityPlacement,
     RoundRobinPlacement,
 )
-from .client import RemoteBackend, RemoteEndpoint
+from .client import RemoteBackend, RemoteBackendConfiguration, RemoteEndpoint
 from .server import (
     Authenticator,
     RemoteAdmission,
+    RemoteAdmissionRequest,
     RemoteServer,
+    RemoteServerConfiguration,
     TokenAuthenticator,
     UnreconciledSession,
+    UnreconciledSessionResolution,
     resolve_unreconciled_session,
     unreconciled_sessions,
 )
@@ -32,12 +35,16 @@ __all__ = [
     "PlacementStrategy",
     "PriorityPlacement",
     "RemoteAdmission",
+    "RemoteAdmissionRequest",
     "RemoteBackend",
+    "RemoteBackendConfiguration",
     "RemoteEndpoint",
     "RemoteServer",
+    "RemoteServerConfiguration",
     "RoundRobinPlacement",
     "TokenAuthenticator",
     "UnreconciledSession",
+    "UnreconciledSessionResolution",
     "resolve_unreconciled_session",
     "unreconciled_sessions",
 ]

@@ -29,7 +29,7 @@ import os
 import ssl
 
 from isolattice import PodmanBackend, PodmanBackendConfiguration
-from isolattice.remote import RemoteServer, TokenAuthenticator
+from isolattice.remote import RemoteServer, RemoteServerConfiguration, TokenAuthenticator
 
 
 async def serve() -> None:
@@ -39,18 +39,20 @@ async def serve() -> None:
     context.verify_mode = ssl.CERT_REQUIRED  # mutual TLS
 
     server = RemoteServer(
-        PodmanBackend(
-            PodmanBackendConfiguration(
-                connection="podman-rootless", image="docker.io/library/alpine:3.22"
-            )
-        ),
-        TokenAuthenticator({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"}),
-        journal="/var/lib/isolattice/remote.sqlite3",
-        host="0.0.0.0",
-        port=8443,
-        ssl_context=context,
-        max_sessions=32,
-        lease_seconds=30,
+        RemoteServerConfiguration(
+            PodmanBackend(
+                PodmanBackendConfiguration(
+                    connection="podman-rootless", image="docker.io/library/alpine:3.22"
+                )
+            ),
+            TokenAuthenticator({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"}),
+            journal="/var/lib/isolattice/remote.sqlite3",
+            host="0.0.0.0",
+            port=8443,
+            ssl_context=context,
+            max_sessions=32,
+            lease_seconds=30,
+        )
     )
     async with server:
         await asyncio.Event().wait()
@@ -59,8 +61,12 @@ async def serve() -> None:
 asyncio.run(serve())
 ```
 
-| Argument | Default | Meaning |
+`RemoteServerConfiguration` validates every field when it is built:
+
+| Field | Default | Meaning |
 | --- | --- | --- |
+| `backend` | required | The server-side `Backend` every session runs on |
+| `authenticator` | required | An `Authenticator` mapping bearer tokens to owners |
 | `journal` | required | SQLite file for idempotent operations and owned sessions |
 | `host`, `port` | `127.0.0.1`, `0` | Bind address; `0` picks a free port, see `server.url` |
 | `ssl_context` | `None` | Required beyond loopback; require client certificates in it for mTLS |
@@ -204,13 +210,15 @@ flowchart TD
 4. Record how you verified the release:
 
     ```python
-    from isolattice.remote import resolve_unreconciled_session
+    from isolattice.remote import UnreconciledSessionResolution, resolve_unreconciled_session
 
     asyncio.run(
         resolve_unreconciled_session(
-            "/srv/isolattice/journal.sqlite3",
-            "<sandbox id>",
-            evidence="2025-01-01 ops: docker ps/volume ls/image ls by sandbox label empty",
+            UnreconciledSessionResolution(
+                "/srv/isolattice/journal.sqlite3",
+                "<sandbox id>",
+                evidence="2025-01-01 ops: docker ps/volume ls/image ls by sandbox label empty",
+            )
         )
     )
     ```
@@ -230,7 +238,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
 )
-from isolattice.remote import RemoteBackend, RemoteEndpoint
+from isolattice.remote import RemoteBackend, RemoteBackendConfiguration, RemoteEndpoint
 
 endpoint = RemoteEndpoint(
     "https://runner.example:8443",
@@ -240,7 +248,9 @@ endpoint = RemoteEndpoint(
     client_key="client-key.pem",
 )
 async with (
-    Sandbox(SandboxConfiguration(backend=RemoteBackend([endpoint]))) as sandbox,
+    Sandbox(
+        SandboxConfiguration(backend=RemoteBackend(RemoteBackendConfiguration([endpoint])))
+    ) as sandbox,
     await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
 ):
     result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
@@ -259,11 +269,13 @@ only when one definitively rejects the session for capacity or capability.
 | `LowestLatencyPlacement()` | Fastest measured health probe first |
 
 ```python
-from isolattice.remote import PriorityPlacement, RemoteBackend
+from isolattice.remote import PriorityPlacement, RemoteBackend, RemoteBackendConfiguration
 
 backend = RemoteBackend(
-    [primary, standby],
-    placement=PriorityPlacement({"https://primary.example:8443": 10}),
+    RemoteBackendConfiguration(
+        [primary, standby],
+        placement=PriorityPlacement({"https://primary.example:8443": 10}),
+    )
 )
 ```
 
@@ -272,7 +284,8 @@ permutation of its candidates and must not perform I/O; `RemoteBackend` rejects 
 other result with `SandboxBackendError`. `isolattice.testing.check_placement_strategy`
 verifies an implementation. Placement never weakens a policy: every endpoint
 must still admit and enforce it. `request_timeout` (1 to 600 seconds, default 30)
-bounds each control request. `attach_python` selects the interpreter that runs the
+bounds each control request. These are `RemoteBackendConfiguration` fields, and
+`attach_python` selects the interpreter that runs the
 attach helper; it must import `isolattice` and `aiohttp`.
 
 The runnable [remote example](https://github.com/smuniharish/isolattice/tree/main/examples/11-remote-execution)
@@ -285,14 +298,16 @@ terminate another owner's sessions. Implement the `Authenticator` ABC to map tok
 from your own identity system, and `RemoteAdmission` to restrict policies:
 
 ```python
-from isolattice import NetworkAccess, SandboxCapabilityError, SandboxPolicy
-from isolattice.remote import RemoteAdmission
+from isolattice import NetworkAccess, SandboxCapabilityError
+from isolattice.remote import RemoteAdmission, RemoteAdmissionRequest
 
 
 class NoNetwork(RemoteAdmission):
-    async def admit(self, owner: str, policy: SandboxPolicy) -> None:
-        if policy.network is not NetworkAccess.NONE:
-            raise SandboxCapabilityError(f"{owner} may not request network access")
+    contract_version = 3
+
+    async def admit(self, request: RemoteAdmissionRequest, /) -> None:
+        if request.policy.network is not NetworkAccess.NONE:
+            raise SandboxCapabilityError(f"{request.owner} may not request network access")
 ```
 
 ## Failure semantics

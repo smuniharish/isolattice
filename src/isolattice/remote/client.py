@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-__all__ = ["RemoteBackend", "RemoteEndpoint"]
+__all__ = ["RemoteBackend", "RemoteBackendConfiguration", "RemoteEndpoint"]
 
 _MAX_RESPONSE = 4 * 1024 * 1024
 # A checkpoint transfer may take long overall, but never stalls longer than this.
@@ -376,6 +376,53 @@ def _reject_unproxied(policy: SandboxPolicy) -> None:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class RemoteBackendConfiguration:
+    """Configuration of one :class:`RemoteBackend`.
+
+    Attributes:
+        endpoints: Distinct servers to place sessions on; normalized to a tuple.
+        request_timeout: Bound on one control request, in seconds (1 to 600).
+        attach_python: Interpreter that runs the attach helper; defaults to the
+            current one. It must be able to import ``isolattice`` and ``aiohttp``.
+        placement: Orders healthy endpoints; defaults to ``LeastLoadedPlacement``.
+
+    Raises:
+        TypeError: If an endpoint or the placement strategy has the wrong type.
+        ValueError: If no endpoint is given or a limit is out of range.
+    """
+
+    endpoints: Sequence[RemoteEndpoint]
+    request_timeout: float = 30.0
+    attach_python: str | None = None
+    placement: PlacementStrategy | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.endpoints, (str, bytes)) or not hasattr(self.endpoints, "__iter__"):
+            raise TypeError("endpoints must be a sequence of RemoteEndpoint values")
+        selected = tuple(self.endpoints)
+        if not selected:
+            raise ValueError("at least one remote endpoint is required")
+        if not all(isinstance(endpoint, RemoteEndpoint) for endpoint in selected):
+            raise TypeError("endpoints must be RemoteEndpoint values")
+        if len({endpoint.base for endpoint in selected}) != len(selected):
+            raise ValueError("remote endpoints must be distinct")
+        if (
+            isinstance(self.request_timeout, bool)
+            or not isinstance(self.request_timeout, (int, float))
+            or not 1.0 <= self.request_timeout <= 600.0
+        ):
+            raise ValueError("request_timeout must be between 1 and 600 seconds")
+        if self.attach_python is not None and (
+            not isinstance(self.attach_python, str) or not self.attach_python
+        ):
+            raise TypeError("attach_python must be a non-empty path string")
+        if self.placement is not None and not isinstance(self.placement, PlacementStrategy):
+            raise TypeError("placement must be a PlacementStrategy")
+        object.__setattr__(self, "endpoints", selected)
+        object.__setattr__(self, "request_timeout", float(self.request_timeout))
+
+
 class RemoteBackend(Backend):
     """Runs sandboxes on one of several remote servers.
 
@@ -391,42 +438,27 @@ class RemoteBackend(Backend):
     Snapshots, pause and bind mounts are not carried by the protocol.
 
     Args:
-        endpoints: Servers to place sessions on.
-        request_timeout: Bound on one control request, in seconds.
-        attach_python: Interpreter that runs the attach helper; defaults to the
-            current one. It must be able to import ``isolattice`` and ``aiohttp``.
-        placement: Orders healthy endpoints; defaults to ``LeastLoadedPlacement``.
+        configuration: The validated endpoints, timeouts and placement strategy.
 
     Raises:
-        TypeError: If an endpoint or the placement strategy has the wrong type.
-        ValueError: If no endpoint is given or a limit is out of range.
+        TypeError: If ``configuration`` is not a :class:`RemoteBackendConfiguration`.
     """
 
-    def __init__(
-        self,
-        endpoints: Sequence[RemoteEndpoint],
-        *,
-        request_timeout: float = 30.0,
-        attach_python: str | None = None,
-        placement: PlacementStrategy | None = None,
-    ) -> None:
-        selected = tuple(endpoints)
-        if not selected:
-            raise ValueError("at least one remote endpoint is required")
-        if not all(isinstance(endpoint, RemoteEndpoint) for endpoint in selected):
-            raise TypeError("endpoints must be RemoteEndpoint values")
-        if len({endpoint.base for endpoint in selected}) != len(selected):
-            raise ValueError("remote endpoints must be distinct")
-        if not isinstance(request_timeout, (int, float)) or not 1.0 <= request_timeout <= 600.0:
-            raise ValueError("request_timeout must be between 1 and 600 seconds")
-        if attach_python is not None and (not isinstance(attach_python, str) or not attach_python):
-            raise TypeError("attach_python must be a non-empty path string")
-        if placement is not None and not isinstance(placement, PlacementStrategy):
-            raise TypeError("placement must be a PlacementStrategy")
-        self._strategy = placement if placement is not None else LeastLoadedPlacement()
-        self._endpoints = selected
-        self._timeout = float(request_timeout)
-        self._python = attach_python if attach_python is not None else sys.executable
+    def __init__(self, configuration: RemoteBackendConfiguration, /) -> None:
+        if not isinstance(configuration, RemoteBackendConfiguration):
+            raise TypeError("configuration must be a RemoteBackendConfiguration")
+        self._strategy = (
+            configuration.placement
+            if configuration.placement is not None
+            else LeastLoadedPlacement()
+        )
+        self._endpoints = configuration.endpoints
+        self._timeout = configuration.request_timeout
+        self._python = (
+            configuration.attach_python
+            if configuration.attach_python is not None
+            else sys.executable
+        )
         self._uncertain_preparations: dict[str, tuple[RemoteEndpoint, SandboxPolicy]] = {}
 
     async def _api(self, endpoint: RemoteEndpoint) -> _Api:

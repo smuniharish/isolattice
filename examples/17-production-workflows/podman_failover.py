@@ -28,8 +28,10 @@ from isolattice import (
 from isolattice.remote import (
     PriorityPlacement,
     RemoteBackend,
+    RemoteBackendConfiguration,
     RemoteEndpoint,
     RemoteServer,
+    RemoteServerConfiguration,
     TokenAuthenticator,
 )
 
@@ -50,9 +52,11 @@ async def main(connection: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
         servers = {
             name: RemoteServer(
-                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                TokenAuthenticator({token: "service"}),
-                journal=Path(directory) / f"{name}.sqlite3",
+                RemoteServerConfiguration(
+                    PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                    TokenAuthenticator({token: "service"}),
+                    journal=Path(directory) / f"{name}.sqlite3",
+                )
             )
             for name in ("primary", "standby")
         }
@@ -61,8 +65,10 @@ async def main(connection: str, image: str) -> None:
                 await server.start()
             primary, standby = servers["primary"].url, servers["standby"].url
             backend = RemoteBackend(
-                [RemoteEndpoint(primary, token), RemoteEndpoint(standby, token)],
-                placement=PriorityPlacement({primary: 10, standby: 1}),
+                RemoteBackendConfiguration(
+                    [RemoteEndpoint(primary, token), RemoteEndpoint(standby, token)],
+                    placement=PriorityPlacement({primary: 10, standby: 1}),
+                )
             )
             async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
                 print("Before outage:", await run_once(sandbox, servers, "job-1"))

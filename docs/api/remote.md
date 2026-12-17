@@ -9,11 +9,15 @@ This optional module is available with the `remote`
 
 ::: isolattice.remote.RemoteServer
 
+::: isolattice.remote.RemoteServerConfiguration
+
 ::: isolattice.remote.Authenticator
 
 ::: isolattice.remote.TokenAuthenticator
 
 ::: isolattice.remote.RemoteAdmission
+
+::: isolattice.remote.RemoteAdmissionRequest
 
 ## Journal recovery
 
@@ -21,11 +25,15 @@ This optional module is available with the `remote`
 
 ::: isolattice.remote.unreconciled_sessions
 
+::: isolattice.remote.UnreconciledSessionResolution
+
 ::: isolattice.remote.resolve_unreconciled_session
 
 ## Client
 
 ::: isolattice.remote.RemoteBackend
+
+::: isolattice.remote.RemoteBackendConfiguration
 
 ::: isolattice.remote.RemoteEndpoint
 

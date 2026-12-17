@@ -102,8 +102,8 @@ graceful_timeout = 1
   carries `contract_version` (default `CONTRACT_VERSION = 2`). Version 2 requires
   retry-safe backend session and resource-claim cleanup. `Backend` and
   `BackendSession` publish version 4; `ArtifactStore`, `ArtifactVerifier`,
-  `Redactor`, `CommandRunner` and `BackendResolver` publish version 3, whose
-  methods take one request object. For backends, version 3 added durable recovery, and
+  `Redactor`, `CommandRunner`, `BackendResolver` and `RemoteAdmission` publish
+  version 3, whose methods take one request object. For backends, version 3 added durable recovery, and
   version 4 makes every backend operation take one typed request object
   (`PreparationRequest`, `BoundaryCreationRequest`,
   `BoundaryTerminationRequest` and so on) as its only positional argument. A recoverable

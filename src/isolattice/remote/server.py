@@ -13,6 +13,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import secrets
 import ssl
 import struct
@@ -21,7 +22,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Self, override
+from typing import TYPE_CHECKING, ClassVar, Self, override
 
 from aiohttp import WSMsgType, web
 
@@ -94,7 +95,6 @@ from ._wire import (
 )
 
 if TYPE_CHECKING:
-    import os
     from collections.abc import Awaitable, Callable, Mapping
     from types import TracebackType
 
@@ -105,9 +105,12 @@ if TYPE_CHECKING:
 __all__ = [
     "Authenticator",
     "RemoteAdmission",
+    "RemoteAdmissionRequest",
     "RemoteServer",
+    "RemoteServerConfiguration",
     "TokenAuthenticator",
     "UnreconciledSession",
+    "UnreconciledSessionResolution",
     "resolve_unreconciled_session",
     "unreconciled_sessions",
 ]
@@ -181,12 +184,39 @@ class TokenAuthenticator(Authenticator):
         return owner
 
 
+@dataclass(frozen=True, slots=True)
+class RemoteAdmissionRequest:
+    """One session admission decision for :class:`RemoteAdmission`.
+
+    Attributes:
+        owner: The authenticated owner requesting the session.
+        policy: The policy the session would run under.
+
+    Raises:
+        TypeError: If ``owner`` is not a string or ``policy`` is not a policy.
+        ValueError: If ``owner`` is not 1 to 128 characters.
+    """
+
+    owner: str
+    policy: SandboxPolicy
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.owner, str):
+            raise TypeError("owner must be a string")
+        if not 1 <= len(self.owner) <= 128:
+            raise ValueError("owner must have 1 to 128 characters")
+        if not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+
+
 class RemoteAdmission(ExtensionPoint):
     """Server-side policy admission, applied before any backend allocation."""
 
+    contract_version: ClassVar[int] = 3
+
     @abstractmethod
-    async def admit(self, owner: str, policy: SandboxPolicy) -> None:
-        """Accept ``policy`` for ``owner`` or raise ``SandboxCapabilityError``."""
+    async def admit(self, request: RemoteAdmissionRequest, /) -> None:
+        """Accept ``request.policy`` for ``request.owner`` or raise ``SandboxCapabilityError``."""
 
 
 class _ApiError(Exception):
@@ -327,19 +357,19 @@ async def _body(request: web.Request) -> object:
         raise _wire.WireError("the request body must be JSON") from error
 
 
-class RemoteServer:
-    """Serves one backend to authenticated remote clients.
+@dataclass(frozen=True, slots=True)
+class RemoteServerConfiguration:
+    """Configuration of one :class:`RemoteServer`.
 
-    Use it as an async context manager; leaving it terminates and closes every
-    session. Without ``ssl_context`` the server only binds a loopback address.
+    Without ``ssl_context`` the server only binds a loopback address.
 
-    Args:
+    Attributes:
         backend: The server-side backend every remote session runs on.
         authenticator: Maps bearer tokens to owners.
         journal: SQLite file recording operations and owned sessions. Keep it on
             durable storage; a restarted server reconciles the sessions it lists.
         host: Address to bind.
-        port: TCP port; ``0`` picks a free port, see :attr:`url`.
+        port: TCP port; ``0`` picks a free port, see :attr:`RemoteServer.url`.
         ssl_context: Server TLS context; require client certificates in it for mTLS.
         admission: Optional server-side policy admission.
         max_sessions: Maximum sessions owned, including unresolved cleanup.
@@ -347,54 +377,77 @@ class RemoteServer:
         termination: Termination policy for lease expiry, shutdown and reconciliation.
 
     Raises:
-        TypeError: If an argument has the wrong type.
+        TypeError: If a field has the wrong type.
         ValueError: If a limit is out of range or a non-loopback bind has no TLS.
     """
 
-    def __init__(
-        self,
-        backend: Backend,
-        authenticator: Authenticator,
-        *,
-        journal: str | os.PathLike[str],
-        host: str = "127.0.0.1",
-        port: int = 0,
-        ssl_context: ssl.SSLContext | None = None,
-        admission: RemoteAdmission | None = None,
-        max_sessions: int = 16,
-        lease_seconds: float = 30.0,
-        termination: TerminationPolicy | None = None,
-    ) -> None:
-        if not isinstance(backend, Backend):
+    backend: Backend
+    authenticator: Authenticator
+    journal: str | os.PathLike[str]
+    host: str = "127.0.0.1"
+    port: int = 0
+    ssl_context: ssl.SSLContext | None = field(default=None, repr=False)
+    admission: RemoteAdmission | None = None
+    max_sessions: int = 16
+    lease_seconds: float = 30.0
+    termination: TerminationPolicy = field(default_factory=TerminationPolicy)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, Backend):
             raise TypeError("backend must be a Backend")
-        if not isinstance(authenticator, Authenticator):
+        if not isinstance(self.authenticator, Authenticator):
             raise TypeError("authenticator must be an Authenticator")
-        if admission is not None and not isinstance(admission, RemoteAdmission):
+        if not isinstance(self.journal, (str, os.PathLike)) or not os.fspath(self.journal):
+            raise TypeError("journal must be a non-empty path")
+        if self.admission is not None and not isinstance(self.admission, RemoteAdmission):
             raise TypeError("admission must be a RemoteAdmission")
-        if ssl_context is not None and not isinstance(ssl_context, ssl.SSLContext):
+        if self.ssl_context is not None and not isinstance(self.ssl_context, ssl.SSLContext):
             raise TypeError("ssl_context must be an ssl.SSLContext")
-        if not isinstance(host, str) or not host:
+        if not isinstance(self.host, str) or not self.host:
             raise TypeError("host must be a non-empty string")
-        if ssl_context is None and not _is_loopback(host):
+        if self.ssl_context is None and not _is_loopback(self.host):
             raise ValueError("a remote server bound beyond loopback requires ssl_context")
-        if type(port) is not int or not 0 <= port <= 65535:
+        if type(self.port) is not int or not 0 <= self.port <= 65535:
             raise ValueError("port must be an integer from 0 to 65535")
-        if type(max_sessions) is not int or max_sessions < 1:
+        if type(self.max_sessions) is not int or self.max_sessions < 1:
             raise ValueError("max_sessions must be a positive integer")
-        if not isinstance(lease_seconds, (int, float)) or not 3.0 <= lease_seconds <= 3600.0:
+        if (
+            isinstance(self.lease_seconds, bool)
+            or not isinstance(self.lease_seconds, (int, float))
+            or not 3.0 <= self.lease_seconds <= 3600.0
+        ):
             raise ValueError("lease_seconds must be between 3 and 3600 seconds")
-        if termination is not None and not isinstance(termination, TerminationPolicy):
+        if not isinstance(self.termination, TerminationPolicy):
             raise TypeError("termination must be a TerminationPolicy")
-        self._backend = backend
-        self._authenticator = authenticator
-        self._admission = admission
-        self._journal = Journal(Path(journal))
-        self._host = host
-        self._port = port
-        self._ssl = ssl_context
-        self._max_sessions = max_sessions
-        self._lease = float(lease_seconds)
-        self._termination = termination if termination is not None else TerminationPolicy()
+        object.__setattr__(self, "lease_seconds", float(self.lease_seconds))
+
+
+class RemoteServer:
+    """Serves one backend to authenticated remote clients.
+
+    Use it as an async context manager; leaving it terminates and closes every
+    session.
+
+    Args:
+        configuration: The validated server configuration.
+
+    Raises:
+        TypeError: If ``configuration`` is not a :class:`RemoteServerConfiguration`.
+    """
+
+    def __init__(self, configuration: RemoteServerConfiguration, /) -> None:
+        if not isinstance(configuration, RemoteServerConfiguration):
+            raise TypeError("configuration must be a RemoteServerConfiguration")
+        self._backend = configuration.backend
+        self._authenticator = configuration.authenticator
+        self._admission = configuration.admission
+        self._journal = Journal(Path(configuration.journal))
+        self._host = configuration.host
+        self._port = configuration.port
+        self._ssl = configuration.ssl_context
+        self._max_sessions = configuration.max_sessions
+        self._lease = configuration.lease_seconds
+        self._termination = configuration.termination
         self._sessions: dict[str, _Session] = {}
         self._pending: dict[tuple[str, str], asyncio.Task[_wire.JSON]] = {}
         self._preparing: set[str] = set()
@@ -894,7 +947,7 @@ class RemoteServer:
         backend_session: BackendSession | None = None
         try:
             if self._admission is not None:
-                await self._admission.admit(owner, policy)
+                await self._admission.admit(RemoteAdmissionRequest(owner, policy))
             allocation_token = secrets.token_hex(32)
             await self._journal.begin_recovery(
                 sandbox_id, _recovery_backend(self._backend), allocation_token
@@ -2006,37 +2059,57 @@ async def unreconciled_sessions(
     return await _with_journal(journal, find)
 
 
-async def resolve_unreconciled_session(
-    journal: str | os.PathLike[str], sandbox_id: str, *, evidence: str
-) -> None:
-    """Close an unreconciled session after independently verifying its release.
+@dataclass(frozen=True, slots=True)
+class UnreconciledSessionResolution:
+    """An operator's verified release of one unreconciled session.
 
-    This only updates the journal; it never contacts or deletes backend resources.
-    The previous state, its detail and ``evidence`` are kept in a permanent audit
-    record. Opening the journal takes its exclusive ownership lock, so stop the
-    server first.
-
-    Args:
+    Attributes:
         journal: The journal file the server was configured with.
         sandbox_id: The session to resolve.
         evidence: How the release was verified, for example the inventory commands
             run; 1 to 1024 printable characters. Do not include secrets.
 
     Raises:
-        TypeError: If an argument has the wrong type.
-        ValueError: If ``evidence`` is empty, too long or not printable.
+        TypeError: If a field has the wrong type.
+    """
+
+    journal: str | os.PathLike[str]
+    sandbox_id: str
+    evidence: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.journal, (str, os.PathLike)) or not os.fspath(self.journal):
+            raise TypeError("journal must be a non-empty path")
+        if not isinstance(self.sandbox_id, str) or not self.sandbox_id:
+            raise TypeError("sandbox_id must be a non-empty string")
+        if not isinstance(self.evidence, str):
+            raise TypeError("evidence must be a string")
+
+
+async def resolve_unreconciled_session(resolution: UnreconciledSessionResolution, /) -> None:
+    """Close an unreconciled session after independently verifying its release.
+
+    This only updates the journal; it never contacts or deletes backend resources.
+    The previous state, its detail and the evidence are kept in a permanent audit
+    record. Opening the journal takes its exclusive ownership lock, so stop the
+    server first.
+
+    Args:
+        resolution: The journal, session and verification evidence.
+
+    Raises:
+        TypeError: If ``resolution`` is not an :class:`UnreconciledSessionResolution`.
+        ValueError: If the evidence is empty, too long or not printable.
         SandboxBackendError: If the session is missing or not unreconciled, or the
             journal is owned by a running server or fails its storage checks.
     """
-    if not isinstance(sandbox_id, str) or not sandbox_id:
-        raise TypeError("sandbox_id must be a non-empty string")
-    if not isinstance(evidence, str):
-        raise TypeError("evidence must be a string")
+    if not isinstance(resolution, UnreconciledSessionResolution):
+        raise TypeError("resolution must be an UnreconciledSessionResolution")
 
     async def resolve(store: Journal) -> None:
-        await store.resolve(sandbox_id, evidence)
+        await store.resolve(resolution.sandbox_id, resolution.evidence)
 
-    await _with_journal(journal, resolve)
+    await _with_journal(resolution.journal, resolve)
 
 
 def _replay(response: _wire.JSON | None) -> web.Response:

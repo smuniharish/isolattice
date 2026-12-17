@@ -33,9 +33,12 @@ from isolattice import (
 )
 from isolattice.remote import (
     RemoteAdmission,
+    RemoteAdmissionRequest,
     RemoteBackend,
+    RemoteBackendConfiguration,
     RemoteEndpoint,
     RemoteServer,
+    RemoteServerConfiguration,
     TokenAuthenticator,
 )
 
@@ -50,7 +53,8 @@ class UntrustedCodeAdmission(RemoteAdmission):
         self._owners = owners
 
     @override
-    async def admit(self, owner: str, policy: SandboxPolicy) -> None:
+    async def admit(self, request: RemoteAdmissionRequest, /) -> None:
+        owner, policy = request.owner, request.policy
         if owner not in self._owners:
             raise SandboxCapabilityError(f"{owner} may not run code")
         if policy.network is not NetworkAccess.NONE or not policy.read_only_root:
@@ -62,7 +66,7 @@ class UntrustedCodeAdmission(RemoteAdmission):
 
 
 async def submit(url: str, token: str, policy: SandboxPolicy, code: str) -> str:
-    backend = RemoteBackend([RemoteEndpoint(url, token)])
+    backend = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(url, token)]))
     async with (
         Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
@@ -79,11 +83,13 @@ async def main(connection: str, image: str) -> None:
     alice, mallory = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     with tempfile.TemporaryDirectory() as directory:
         server = RemoteServer(
-            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-            TokenAuthenticator({alice: "alice", mallory: "mallory"}),
-            journal=Path(directory) / "journal.sqlite3",
-            admission=UntrustedCodeAdmission(frozenset({"alice"})),
-            max_sessions=4,
+            RemoteServerConfiguration(
+                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                TokenAuthenticator({alice: "alice", mallory: "mallory"}),
+                journal=Path(directory) / "journal.sqlite3",
+                admission=UntrustedCodeAdmission(frozenset({"alice"})),
+                max_sessions=4,
+            )
         )
         async with server:
             print("alice:", await submit(server.url, alice, SAFE, "echo $((6 * 7))"))

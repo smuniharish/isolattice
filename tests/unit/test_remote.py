@@ -86,12 +86,16 @@ from isolattice.remote import (
     PlacementStrategy,
     PriorityPlacement,
     RemoteAdmission,
+    RemoteAdmissionRequest,
     RemoteBackend,
+    RemoteBackendConfiguration,
     RemoteEndpoint,
     RemoteServer,
+    RemoteServerConfiguration,
     RoundRobinPlacement,
     TokenAuthenticator,
     UnreconciledSession,
+    UnreconciledSessionResolution,
     _wire,
     resolve_unreconciled_session,
     unreconciled_sessions,
@@ -187,8 +191,8 @@ async def journal_session(
 
 class DenyNetwork(RemoteAdmission):
     @override
-    async def admit(self, owner: str, policy: SandboxPolicy) -> None:
-        if policy.network is not NetworkAccess.NONE:
+    async def admit(self, request: RemoteAdmissionRequest, /) -> None:
+        if request.policy.network is not NetworkAccess.NONE:
             raise SandboxCapabilityError("this server only admits network-less sessions")
 
 
@@ -201,13 +205,15 @@ async def serving(
     **options: Any,
 ) -> AsyncGenerator[RemoteServer]:
     server = RemoteServer(
-        backend if backend is not None else ServedBackend(),
-        authenticator
-        if authenticator is not None
-        else TokenAuthenticator({ALICE: "alice", BOB: "bob"}),
-        journal=tmp_path / f"journal-{uuid.uuid4().hex}.sqlite3",
-        termination=QUICK,
-        **options,
+        RemoteServerConfiguration(
+            backend if backend is not None else ServedBackend(),
+            authenticator
+            if authenticator is not None
+            else TokenAuthenticator({ALICE: "alice", BOB: "bob"}),
+            journal=tmp_path / f"journal-{uuid.uuid4().hex}.sqlite3",
+            termination=QUICK,
+            **options,
+        )
     )
     async with server:
         yield server
@@ -484,7 +490,9 @@ def test_journal_refuses_a_second_server_before_reconciliation(tmp_path: Path) -
         sandbox_id = uuid.uuid4().hex
         await journal_session(first, ServedBackend, "key", "digest", sandbox_id)
         backend = ServedBackend()
-        second = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        second = RemoteServer(
+            RemoteServerConfiguration(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        )
         try:
             with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
                 await second.start()
@@ -892,11 +900,15 @@ def test_operator_resolves_unreconciled_sessions_only_while_the_server_is_stoppe
             await journal.close()
         backend = ServedBackend()
         backend.reconcile_error = SandboxBackendError("sensitive engine detail")
-        server = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        server = RemoteServer(
+            RemoteServerConfiguration(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        )
         await server.start()
         try:
             with pytest.raises(SandboxBackendError, match=r"journal.*owned"):
-                await resolve_unreconciled_session(path, sandbox_id, evidence="checked")
+                await resolve_unreconciled_session(
+                    UnreconciledSessionResolution(path, sandbox_id, evidence="checked")
+                )
         finally:
             with pytest.raises(TerminationVerificationError, match="remain unreconciled"):
                 await server.close()
@@ -905,11 +917,17 @@ def test_operator_resolves_unreconciled_sessions_only_while_the_server_is_stoppe
             UnreconciledSession(sandbox_id, "alice", "reconciliation failed: SandboxBackendError"),
         )
         with pytest.raises(TypeError, match="evidence"):
-            await resolve_unreconciled_session(path, sandbox_id, evidence=None)  # type: ignore[arg-type]
+            UnreconciledSessionResolution(path, sandbox_id, evidence=None)  # pyrefly: ignore[bad-argument-type]
+        with pytest.raises(TypeError, match="resolution must be"):
+            await resolve_unreconciled_session(path)  # pyrefly: ignore[bad-argument-type]
         with pytest.raises(TypeError, match="sandbox_id"):
-            await resolve_unreconciled_session(path, "", evidence="checked")
+            await resolve_unreconciled_session(
+                UnreconciledSessionResolution(path, "", evidence="checked")
+            )
         await resolve_unreconciled_session(
-            path, sandbox_id, evidence="podman ps -a --filter label=... was empty"
+            UnreconciledSessionResolution(
+                path, sandbox_id, evidence="podman ps -a --filter label=... was empty"
+            )
         )
         assert await unreconciled_sessions(path) == ()
 
@@ -951,7 +969,11 @@ def test_restart_reconciles_current_sessions_from_their_evidence(
             await journal.close()
         backend = RecordingBackend()
         for _ in range(2):
-            server = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+            server = RemoteServer(
+                RemoteServerConfiguration(
+                    backend, TokenAuthenticator({ALICE: "alice"}), journal=path
+                )
+            )
             await server.start()
             await server.close()
         # The unallocated session closes without contacting the backend.
@@ -1014,7 +1036,9 @@ def test_process_death_during_preparation_recovers_only_durable_allocation_evide
         finally:
             await _reap_journal_process(owner)
         backend = UncertainBackend()
-        server = RemoteServer(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        server = RemoteServer(
+            RemoteServerConfiguration(backend, TokenAuthenticator({ALICE: "alice"}), journal=path)
+        )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _HANG_GUARD
         while True:
@@ -1308,18 +1332,53 @@ def test_journal_failed_close_retains_connection_for_retry(
     asyncio.run(check())
 
 
+def test_remote_configurations_are_single_validated_objects(tmp_path: Path) -> None:
+    endpoints = [RemoteEndpoint("https://a.example", ALICE)]
+    configuration = RemoteBackendConfiguration(endpoints)
+    endpoints.append(RemoteEndpoint("https://b.example", ALICE))
+    assert configuration.endpoints == (RemoteEndpoint("https://a.example", ALICE),)
+    with pytest.raises(ValueError, match="distinct"):
+        RemoteBackendConfiguration([endpoints[0], endpoints[0]])
+    with pytest.raises(ValueError, match="request_timeout"):
+        RemoteBackendConfiguration(endpoints, request_timeout=True)
+    with pytest.raises(TypeError, match="RemoteBackendConfiguration"):
+        RemoteBackend(endpoints)  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="journal"):
+        RemoteServerConfiguration(
+            ServedBackend(),
+            TokenAuthenticator({ALICE: "alice"}),
+            journal=None,  # pyrefly: ignore[bad-argument-type]
+        )
+    with pytest.raises(TypeError, match="RemoteServerConfiguration"):
+        RemoteServer(ServedBackend())  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValueError, match="owner"):
+        RemoteAdmissionRequest("", SandboxPolicy())
+    assert "evidence" not in repr(UnreconciledSessionResolution(tmp_path / "j", "id", "secret"))
+
+
 def test_configuration_is_validated(tmp_path: Path) -> None:
     authenticator = TokenAuthenticator({ALICE: "alice"})
     with pytest.raises(ValueError, match="ssl_context"):
-        RemoteServer(ServedBackend(), authenticator, journal=tmp_path / "j", host="0.0.0.0")  # noqa: S104 - refused without TLS
+        RemoteServer(
+            RemoteServerConfiguration(
+                ServedBackend(),
+                authenticator,
+                journal=tmp_path / "j",
+                host="0.0.0.0",  # noqa: S104 - refused without TLS
+            )
+        )
     with pytest.raises(ValueError, match="lease_seconds"):
-        RemoteServer(ServedBackend(), authenticator, journal=tmp_path / "j", lease_seconds=1)
+        RemoteServer(
+            RemoteServerConfiguration(
+                ServedBackend(), authenticator, journal=tmp_path / "j", lease_seconds=1
+            )
+        )
     with pytest.raises(ValueError, match="https"):
         RemoteEndpoint("http://example.com", ALICE)
     with pytest.raises(ValueError, match="credentials"):
         RemoteEndpoint("https://user:pw@example.com", ALICE)
     with pytest.raises(ValueError, match="distinct"):
-        RemoteBackend([RemoteEndpoint("https://a.test", ALICE)] * 2)
+        RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint("https://a.test", ALICE)] * 2))
     assert ALICE not in repr(RemoteEndpoint("https://a.test", ALICE))
 
 
@@ -1330,7 +1389,7 @@ def test_remote_run_streams_stdin_stdout_stderr_and_exit_code(tmp_path: Path) ->
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
-            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            remote = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)]))
             report = await remote.discover()
             assert report.available
             assert report.capabilities[Capability.SNAPSHOTS].state is CapabilityState.UNSUPPORTED
@@ -1368,7 +1427,7 @@ def test_remote_timeout_terminates_the_remote_boundary(tmp_path: Path) -> None:
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
-            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            remote = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)]))
             async with (
                 Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
@@ -1634,9 +1693,11 @@ def test_grouped_preparation_failure_is_not_a_definitive_capability_rejection(
 def test_remote_middleware_propagates_actual_cancellation(tmp_path: Path) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "middleware.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "middleware.sqlite3",
+            )
         )
         entered = asyncio.Event()
 
@@ -1689,8 +1750,10 @@ def test_nested_uncertain_preparation_never_fails_over(
         spare = ServedBackend()
         async with serving(tmp_path, uncertain) as first, serving(tmp_path, spare) as second:
             remote = RemoteBackend(
-                [RemoteEndpoint(first.url, ALICE), RemoteEndpoint(second.url, ALICE)],
-                placement=PriorityPlacement({first.url: 1}),
+                RemoteBackendConfiguration(
+                    [RemoteEndpoint(first.url, ALICE), RemoteEndpoint(second.url, ALICE)],
+                    placement=PriorityPlacement({first.url: 1}),
+                )
             )
             sandbox_id = uuid.uuid4().hex
             with pytest.raises(TerminationVerificationError, match="acceptance"):
@@ -1919,10 +1982,12 @@ def test_reconciling_pending_admission_has_a_bounded_wait(tmp_path: Path) -> Non
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "pending-admission.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "pending-admission.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         async with server:
             operation = uuid.uuid4().hex
@@ -2048,10 +2113,12 @@ def test_remote_session_close_timeout_retains_one_owned_task(tmp_path: Path) -> 
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "session-timeout.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "session-timeout.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         status, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2123,10 +2190,12 @@ def test_cancelled_close_waiter_retains_pending_session_cleanup(tmp_path: Path) 
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "cancelled-close.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "cancelled-close.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2178,10 +2247,12 @@ def test_execution_termination_waiters_are_bounded_and_share_one_task(tmp_path: 
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "execution-timeout.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "execution-timeout.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2265,11 +2336,13 @@ def test_expired_leases_close_independently_when_one_backend_stalls(
         monkeypatch.setattr(server_module, "_MAINTENANCE_INTERVAL", 0.02)
         backend = LeaseBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "independent-leases.sqlite3",
-            max_sessions=2,
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "independent-leases.sqlite3",
+                max_sessions=2,
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         first = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2339,10 +2412,12 @@ def test_shutdown_starts_other_session_cleanup_before_a_stalled_session_finishes
     async def check() -> None:
         backend = ShutdownBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "shutdown-isolation.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "shutdown-isolation.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=1),
+            )
         )
         await server.start()
         first = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2391,10 +2466,12 @@ def test_maintenance_failure_stops_admission_and_is_reported_on_shutdown(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "maintenance-failure.sqlite3",
-            termination=QUICK,
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "maintenance-failure.sqlite3",
+                termination=QUICK,
+            )
         )
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -2657,10 +2734,12 @@ def test_server_shutdown_is_bounded_shared_and_retryable(
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "shutdown.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "shutdown.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2756,10 +2835,12 @@ def test_cancelled_server_shutdown_waiter_keeps_journal_ownership(tmp_path: Path
         path = tmp_path / "cancelled-shutdown.sqlite3"
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=path,
-            termination=TerminationPolicy(cleanup_deadline=0.2),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=path,
+                termination=TerminationPolicy(cleanup_deadline=0.2),
+            )
         )
         await server.start()
         _, created = await call(server, "POST", "/v1/sessions", policy_body(), headers=key())
@@ -2821,10 +2902,12 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
     async def check() -> None:
         backend = GatedBackend()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "admission.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "admission.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         await server.start()
         creating = asyncio.create_task(
@@ -2862,9 +2945,11 @@ def test_server_shutdown_retains_inflight_preparation_until_closed(tmp_path: Pat
 def test_remote_server_can_restart_after_verified_shutdown(tmp_path: Path) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "restart.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "restart.sqlite3",
+            )
         )
         await server.start()
         await server.close()
@@ -2890,7 +2975,11 @@ def test_failed_server_start_releases_journal_ownership(
 ) -> None:
     async def check() -> None:
         path = tmp_path / "failed-start.sqlite3"
-        server = RemoteServer(ServedBackend(), TokenAuthenticator({ALICE: "alice"}), journal=path)
+        server = RemoteServer(
+            RemoteServerConfiguration(
+                ServedBackend(), TokenAuthenticator({ALICE: "alice"}), journal=path
+            )
+        )
 
         async def fail_start(_: _wire.JSON) -> None:
             raise OSError("startup failure")
@@ -2917,9 +3006,11 @@ def test_server_start_preserves_failure_and_retryable_journal_cleanup(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "startup-journal.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "startup-journal.sqlite3",
+            )
         )
         original_close = server._journal.close
         cleanup_fails = True
@@ -2958,9 +3049,11 @@ def test_server_close_waits_for_startup_and_prevents_serving(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "startup-barrier.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "startup-barrier.sqlite3",
+            )
         )
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -3009,9 +3102,11 @@ def test_server_start_retains_failed_listener_setup_for_cleanup_retry(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "startup-listener.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "startup-listener.sqlite3",
+            )
         )
         original_cleanup = server_module.web.AppRunner.cleanup
         cleanup_fails = True
@@ -3051,10 +3146,12 @@ def test_server_startup_shutdown_timeout_retains_ownership(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "startup-timeout.sqlite3",
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "startup-timeout.sqlite3",
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -3127,9 +3224,11 @@ def test_cancelled_server_start_waits_for_owned_startup_and_cleanup(
 ) -> None:
     async def check() -> None:
         server = RemoteServer(
-            ServedBackend(),
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=tmp_path / "startup-cancel.sqlite3",
+            RemoteServerConfiguration(
+                ServedBackend(),
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=tmp_path / "startup-cancel.sqlite3",
+            )
         )
         entered = asyncio.Event()
         cancelled = asyncio.Event()
@@ -3417,7 +3516,11 @@ def test_remote_client_retries_transient_session_release(tmp_path: Path) -> None
         backend = FlakyBackend()
         async with serving(tmp_path, backend) as server:
             sandbox = Sandbox(
-                SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]))
+                SandboxConfiguration(
+                    backend=RemoteBackend(
+                        RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)])
+                    )
+                )
             )
             instance = await sandbox.create(
                 SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
@@ -3458,7 +3561,7 @@ def test_unknown_remote_acceptance_can_be_reconciled_without_replaying_work(
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
             controller = QuotaResourceController(QuotaConfiguration(max_instances=1))
-            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            remote = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)]))
             sandbox = Sandbox(SandboxConfiguration(backend=remote, resource_controller=controller))
             with pytest.raises(TerminationVerificationError, match="acceptance"):
                 await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK)))
@@ -3508,7 +3611,9 @@ def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_pa
             controller = QuotaResourceController(QuotaConfiguration(max_instances=1))
             sandbox = Sandbox(
                 SandboxConfiguration(
-                    backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]),
+                    backend=RemoteBackend(
+                        RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)])
+                    ),
                     resource_controller=controller,
                 )
             )
@@ -3630,7 +3735,9 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
             status, body = await call(full, "POST", "/v1/sessions", policy_body(), headers=key())
             assert (status, body["error"]["type"]) == (503, "capacity")
             remote = RemoteBackend(
-                [RemoteEndpoint(full.url, ALICE), RemoteEndpoint(strict.url, ALICE)]
+                RemoteBackendConfiguration(
+                    [RemoteEndpoint(full.url, ALICE), RemoteEndpoint(strict.url, ALICE)]
+                )
             )
             async with (
                 Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
@@ -3645,14 +3752,20 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
                 SandboxCapabilityError, match="remote capability requirements were not satisfied"
             ) as denied:
                 async with Sandbox(
-                    SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(strict.url, ALICE)]))
+                    SandboxConfiguration(
+                        backend=RemoteBackend(
+                            RemoteBackendConfiguration([RemoteEndpoint(strict.url, ALICE)])
+                        )
+                    )
                 ) as sandbox:
                     await sandbox.create(
                         SandboxCreateRequest(policy=SandboxPolicy(network=NetworkAccess.ENABLED))
                     )
             assert "network-less" not in str(denied.value)
             with pytest.raises(SandboxCapabilityError, match="snapshots"):
-                await RemoteBackend([RemoteEndpoint(strict.url, ALICE)]).prepare(
+                await RemoteBackend(
+                    RemoteBackendConfiguration([RemoteEndpoint(strict.url, ALICE)])
+                ).prepare(
                     PreparationRequest(
                         SandboxPolicy(
                             workspace=True, required_capabilities=(Capability.SNAPSHOTS,)
@@ -3771,7 +3884,12 @@ def test_restart_reconciles_sessions_a_previous_server_left_open(tmp_path: Path)
 
         backend = Partial()
         server = RemoteServer(
-            backend, TokenAuthenticator({ALICE: "alice"}), journal=journal_path, termination=QUICK
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=journal_path,
+                termination=QUICK,
+            )
         )
         await server.start()
         try:
@@ -3841,11 +3959,13 @@ def test_restart_isolates_stalled_reconciliation_and_retains_capacity(
         await journal.close()
         backend = GatedRecovery()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=journal_path,
-            max_sessions=2,
-            termination=TerminationPolicy(cleanup_deadline=0.1),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=journal_path,
+                max_sessions=2,
+                termination=TerminationPolicy(cleanup_deadline=0.1),
+            )
         )
         independent_closed = asyncio.Event()
         set_session = server._journal.set_session
@@ -3949,11 +4069,13 @@ def test_restart_reconciliation_respects_the_configured_concurrency_limit(tmp_pa
         await journal.close()
         backend = LimitedRecovery()
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({ALICE: "alice"}),
-            journal=journal_path,
-            max_sessions=2,
-            termination=TerminationPolicy(cleanup_deadline=5),
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=journal_path,
+                max_sessions=2,
+                termination=TerminationPolicy(cleanup_deadline=5),
+            )
         )
         starting = asyncio.create_task(server.start())
         try:
@@ -3990,7 +4112,12 @@ def test_verified_reconciliation_survives_journal_failure_and_restart(
         journal_path = tmp_path / "released-recovery.sqlite3"
         backend = ServedBackend()
         server = RemoteServer(
-            backend, TokenAuthenticator({ALICE: "alice"}), journal=journal_path, termination=QUICK
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=journal_path,
+                termination=QUICK,
+            )
         )
         await server.start()
         sandbox_id = uuid.uuid4().hex
@@ -4032,7 +4159,12 @@ def test_verified_reconciliation_survives_journal_failure_and_restart(
         await journal.set_session(restarted_id, "released")
         await journal.close()
         restarted = RemoteServer(
-            backend, TokenAuthenticator({ALICE: "alice"}), journal=journal_path, termination=QUICK
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({ALICE: "alice"}),
+                journal=journal_path,
+                termination=QUICK,
+            )
         )
         async with restarted:
             record = await restarted._journal.session(restarted_id)
@@ -4091,7 +4223,9 @@ def test_lost_endpoint_reports_unavailable(tmp_path: Path) -> None:
     async def check() -> None:
         async with serving(tmp_path) as server:
             url = server.url
-        report = await RemoteBackend([RemoteEndpoint(url, ALICE)], request_timeout=1.0).discover()
+        report = await RemoteBackend(
+            RemoteBackendConfiguration([RemoteEndpoint(url, ALICE)], request_timeout=1.0)
+        ).discover()
         assert not report.available
         assert report.error == "no remote endpoint is available"
 
@@ -4202,7 +4336,11 @@ def test_mutual_tls_carries_control_and_attach_traffic(tmp_path: Path) -> None:
                 client_key=files["client.key"],
             )
             async with (
-                Sandbox(SandboxConfiguration(backend=RemoteBackend([endpoint]))) as sandbox,
+                Sandbox(
+                    SandboxConfiguration(
+                        backend=RemoteBackend(RemoteBackendConfiguration([endpoint]))
+                    )
+                ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -4213,11 +4351,17 @@ def test_mutual_tls_carries_control_and_attach_traffic(tmp_path: Path) -> None:
                 assert (result.exit_code, result.stdout.strip()) == (0, b"TLS")
             # Without a client certificate the handshake itself is refused.
             anonymous = RemoteEndpoint(server.url, ALICE, ca_file=files["ca.pem"])
-            report = await RemoteBackend([anonymous], request_timeout=5).discover()
+            report = await RemoteBackend(
+                RemoteBackendConfiguration([anonymous], request_timeout=5)
+            ).discover()
             assert not report.available
             # A server certificate the client does not trust is refused too.
             untrusted = RemoteEndpoint(server.url, ALICE)
-            assert not (await RemoteBackend([untrusted], request_timeout=5).discover()).available
+            assert not (
+                await RemoteBackend(
+                    RemoteBackendConfiguration([untrusted], request_timeout=5)
+                ).discover()
+            ).available
 
     asyncio.run(check())
 
@@ -4296,24 +4440,32 @@ def test_strategies_choose_where_sessions_run(tmp_path: Path) -> None:
         first, second = ServedBackend(), ServedBackend()
         async with serving(tmp_path, first) as one, serving(tmp_path, second) as two:
             endpoints = [RemoteEndpoint(one.url, ALICE), RemoteEndpoint(two.url, ALICE)]
-            rotation = RemoteBackend(endpoints, placement=RoundRobinPlacement())
+            rotation = RemoteBackend(
+                RemoteBackendConfiguration(endpoints, placement=RoundRobinPlacement())
+            )
             for _ in range(4):
                 await place(rotation)
             assert (len(first.sessions), len(second.sessions)) == (2, 2)
             preferred = RemoteBackend(
-                endpoints, placement=PriorityPlacement({two.url: 10, one.url: 1})
+                RemoteBackendConfiguration(
+                    endpoints, placement=PriorityPlacement({two.url: 10, one.url: 1})
+                )
             )
             for _ in range(2):
                 await place(preferred)
             assert (len(first.sessions), len(second.sessions)) == (2, 4)
-            await place(RemoteBackend(endpoints, placement=LowestLatencyPlacement()))
+            await place(
+                RemoteBackend(
+                    RemoteBackendConfiguration(endpoints, placement=LowestLatencyPlacement())
+                )
+            )
             assert len(first.sessions) + len(second.sessions) == 7
             with pytest.raises(SandboxBackendError, match="permutation"):
-                await RemoteBackend(endpoints, placement=DroppingPlacement()).prepare(
-                    PreparationRequest(SandboxPolicy(termination=QUICK), uuid.uuid4().hex)
-                )
+                await RemoteBackend(
+                    RemoteBackendConfiguration(endpoints, placement=DroppingPlacement())
+                ).prepare(PreparationRequest(SandboxPolicy(termination=QUICK), uuid.uuid4().hex))
             with pytest.raises(TypeError, match="PlacementStrategy"):
-                RemoteBackend(endpoints, placement=object())  # pyrefly: ignore[bad-argument-type]
+                RemoteBackend(RemoteBackendConfiguration(endpoints, placement=object()))  # pyrefly: ignore[bad-argument-type]
 
     asyncio.run(check())
 
@@ -4371,7 +4523,9 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
         second = MigratingBackend(tmp_path, engine)
         async with serving(tmp_path, first) as source, serving(tmp_path, second) as target:
             for backend, server in ((first, source), (second, target)):
-                remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+                remote = RemoteBackend(
+                    RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)])
+                )
                 report = await remote.discover()
                 assert report.capabilities[Capability.SNAPSHOTS].state is (
                     CapabilityState.UNSUPPORTED
@@ -4381,7 +4535,9 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
             async with (
                 Sandbox(
                     SandboxConfiguration(
-                        backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                        backend=RemoteBackend(
+                            RemoteBackendConfiguration([RemoteEndpoint(source.url, ALICE)])
+                        ),
                         artifact_store=store,
                         staging_directory=staging,
                     )
@@ -4405,7 +4561,9 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
             async with (
                 Sandbox(
                     SandboxConfiguration(
-                        backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                        backend=RemoteBackend(
+                            RemoteBackendConfiguration([RemoteEndpoint(target.url, ALICE)])
+                        ),
                         artifact_store=store,
                         staging_directory=staging,
                     )
@@ -4440,7 +4598,9 @@ def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path)
             async with (
                 Sandbox(
                     SandboxConfiguration(
-                        backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                        backend=RemoteBackend(
+                            RemoteBackendConfiguration([RemoteEndpoint(source.url, ALICE)])
+                        ),
                         artifact_store=store,
                     )
                 ) as sandbox,
@@ -4457,7 +4617,9 @@ def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path)
             async with (
                 Sandbox(
                     SandboxConfiguration(
-                        backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                        backend=RemoteBackend(
+                            RemoteBackendConfiguration([RemoteEndpoint(target.url, ALICE)])
+                        ),
                         artifact_store=store,
                     )
                 ) as sandbox,
@@ -4718,7 +4880,7 @@ def test_lost_attach_connection_fails_and_still_terminates(tmp_path: Path) -> No
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
-            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
+            remote = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)]))
             async with (
                 Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
@@ -4745,7 +4907,9 @@ def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> Non
     async def check() -> None:
         backend = ServedBackend()
         async with serving(tmp_path, backend) as server:
-            remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)], request_timeout=2.0)
+            remote = RemoteBackend(
+                RemoteBackendConfiguration([RemoteEndpoint(server.url, ALICE)], request_timeout=2.0)
+            )
             policy = SandboxPolicy(
                 termination=TerminationPolicy(graceful_timeout=0.5, cleanup_deadline=2.0)
             )

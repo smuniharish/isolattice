@@ -59,6 +59,10 @@
   `MacOSSeatbeltBackendConfiguration`, `WindowsJobBackendConfiguration` and
   `WindowsAppContainerBackendConfiguration`. Keyword constructor arguments are
   removed; the Kubernetes `node_selector` is frozen into a read-only mapping.
+- Remote: `RemoteServer` takes a `RemoteServerConfiguration`, `RemoteBackend` a
+  `RemoteBackendConfiguration` and `resolve_unreconciled_session()` an
+  `UnreconciledSessionResolution`. `RemoteAdmission` advances to contract version 3:
+  `admit()` takes one `RemoteAdmissionRequest`.
 
 ## 0.3.1
 

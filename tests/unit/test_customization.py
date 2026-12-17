@@ -123,6 +123,7 @@ def test_every_public_extension_point_is_versioned() -> None:
         BackendSession: 4,
         CommandRunner: 3,
         Redactor: 3,
+        RemoteAdmission: 3,
     }
     for point in (
         ArtifactSigner,

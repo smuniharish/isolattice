@@ -54,13 +54,15 @@ backend.
 | Checkpoints and `usage()` | Supported where the backend supports them | Carried; checkpoints are bounded at 16 GiB and can move a workload between servers |
 
 ```python
-from isolattice.remote import RemoteBackend, RemoteEndpoint
+from isolattice.remote import RemoteBackend, RemoteBackendConfiguration, RemoteEndpoint
 
 backend = RemoteBackend(
-    [
-        RemoteEndpoint("https://runner-a.example:8443", token_a, ca_file="ca.pem"),
-        RemoteEndpoint("https://runner-b.example:8443", token_b, ca_file="ca.pem"),
-    ]
+    RemoteBackendConfiguration(
+        [
+            RemoteEndpoint("https://runner-a.example:8443", token_a, ca_file="ca.pem"),
+            RemoteEndpoint("https://runner-b.example:8443", token_b, ca_file="ca.pem"),
+        ]
+    )
 )
 ```
 

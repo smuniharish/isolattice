@@ -22,7 +22,7 @@ or imported automatically.
 | `CommandRunner` | `isolattice.commands` | `SubprocessRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `SandboxConfiguration(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
-| `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServer(backend, authenticator)` |
+| `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServerConfiguration(backend, authenticator, journal=...)` |
 | `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(BaselinePolicyConfiguration(...))` | `SandboxConfiguration(policy_validators=[...])` |
 | `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))` | Your application |
 | `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(CapabilityResolverConfiguration(prefer=...))` | `select_backend(BackendSelectionRequest(policy, backends, resolver=...))` |

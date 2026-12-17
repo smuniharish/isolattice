@@ -26,8 +26,10 @@ from isolattice import (
 )
 from isolattice.remote import (
     RemoteBackend,
+    RemoteBackendConfiguration,
     RemoteEndpoint,
     RemoteServer,
+    RemoteServerConfiguration,
     RoundRobinPlacement,
     TokenAuthenticator,
 )
@@ -39,9 +41,11 @@ async def main(connection: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
         servers = [
             RemoteServer(
-                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                TokenAuthenticator({token: "example"}),
-                journal=Path(directory) / f"remote-journal-{index}.sqlite3",
+                RemoteServerConfiguration(
+                    PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                    TokenAuthenticator({token: "example"}),
+                    journal=Path(directory) / f"remote-journal-{index}.sqlite3",
+                )
             )
             for index in range(2)
         ]
@@ -49,8 +53,10 @@ async def main(connection: str, image: str) -> None:
             for server in servers:
                 await stack.enter_async_context(server)
             backend = RemoteBackend(
-                [RemoteEndpoint(server.url, token) for server in servers],
-                placement=RoundRobinPlacement(),
+                RemoteBackendConfiguration(
+                    [RemoteEndpoint(server.url, token) for server in servers],
+                    placement=RoundRobinPlacement(),
+                )
             )
             placed: list[int] = []
             async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:

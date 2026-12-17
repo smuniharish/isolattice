@@ -38,7 +38,15 @@ from isolattice import (
     SandboxTimeoutError,
     TerminationPolicy,
 )
-from isolattice.remote import RemoteBackend, RemoteEndpoint, RemoteServer, TokenAuthenticator, _wire
+from isolattice.remote import (
+    RemoteBackend,
+    RemoteBackendConfiguration,
+    RemoteEndpoint,
+    RemoteServer,
+    RemoteServerConfiguration,
+    TokenAuthenticator,
+    _wire,
+)
 
 if TYPE_CHECKING:
     from isolattice.backend import BackendSession, RecoverablePreparationRequest
@@ -52,15 +60,17 @@ TERMINATION = TerminationPolicy(
 SERVER = """
 import asyncio, sys
 from isolattice import PodmanBackend, PodmanBackendConfiguration, TerminationPolicy
-from isolattice.remote import RemoteServer, TokenAuthenticator
+from isolattice.remote import RemoteServer, RemoteServerConfiguration, TokenAuthenticator
 
 async def main() -> None:
     connection, image, journal, token = sys.argv[1:5]
     server = RemoteServer(
-        PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-        TokenAuthenticator({token: "tester"}),
-        journal=journal,
-        lease_seconds=3600,
+        RemoteServerConfiguration(
+            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+            TokenAuthenticator({token: "tester"}),
+            journal=journal,
+            lease_seconds=3600,
+        )
     )
     async with server:
         print(server.url, flush=True)
@@ -120,12 +130,14 @@ def test_remote_podman_execution_streams_and_releases_containers(
     async def check() -> None:
         backend = RecordingPodman(PodmanBackendConfiguration(connection=connection, image=image))
         server = RemoteServer(
-            backend,
-            TokenAuthenticator({TOKEN: "tester"}),
-            journal=tmp_path / "journal.sqlite3",
+            RemoteServerConfiguration(
+                backend,
+                TokenAuthenticator({TOKEN: "tester"}),
+                journal=tmp_path / "journal.sqlite3",
+            )
         )
         async with server:
-            remote = RemoteBackend([RemoteEndpoint(server.url, TOKEN)])
+            remote = RemoteBackend(RemoteBackendConfiguration([RemoteEndpoint(server.url, TOKEN)]))
             policy = SandboxPolicy(execution_timeout=60, termination=TERMINATION)
             async with Sandbox(SandboxConfiguration(backend=remote)) as sandbox:
                 async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
@@ -158,11 +170,13 @@ def test_lease_expiry_removes_an_abandoned_session(
 
     async def check() -> None:
         server = RemoteServer(
-            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-            TokenAuthenticator({TOKEN: "tester"}),
-            journal=tmp_path / "journal.sqlite3",
-            lease_seconds=3,
-            termination=TERMINATION,
+            RemoteServerConfiguration(
+                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                TokenAuthenticator({TOKEN: "tester"}),
+                journal=tmp_path / "journal.sqlite3",
+                lease_seconds=3,
+                termination=TERMINATION,
+            )
         )
         async with server:
             sandbox_id = await abandon_running_session(server.url)
@@ -229,10 +243,12 @@ def test_restarted_server_reconciles_containers_of_a_killed_server(
         # The killed server could not clean up, so the container is orphaned.
         assert len(await owned_containers(connection, sandbox_id)) == 1
         server = RemoteServer(
-            PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-            TokenAuthenticator({TOKEN: "tester"}),
-            journal=journal,
-            termination=TERMINATION,
+            RemoteServerConfiguration(
+                PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
+                TokenAuthenticator({TOKEN: "tester"}),
+                journal=journal,
+                termination=TERMINATION,
+            )
         )
         async with server:
             assert server.unreconciled == {}
@@ -275,17 +291,23 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
         )
         async with (
             RemoteServer(
-                source_backend,
-                TokenAuthenticator({TOKEN: "tester"}),
-                journal=tmp_path / "source.sqlite3",
+                RemoteServerConfiguration(
+                    source_backend,
+                    TokenAuthenticator({TOKEN: "tester"}),
+                    journal=tmp_path / "source.sqlite3",
+                )
             ) as source_server,
             RemoteServer(
-                target_backend,
-                TokenAuthenticator({TOKEN: "tester"}),
-                journal=tmp_path / "target.sqlite3",
+                RemoteServerConfiguration(
+                    target_backend,
+                    TokenAuthenticator({TOKEN: "tester"}),
+                    journal=tmp_path / "target.sqlite3",
+                )
             ) as target_server,
         ):
-            source = RemoteBackend([RemoteEndpoint(source_server.url, TOKEN)])
+            source = RemoteBackend(
+                RemoteBackendConfiguration([RemoteEndpoint(source_server.url, TOKEN)])
+            )
             async with (
                 Sandbox(SandboxConfiguration(backend=source, artifact_store=store)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
@@ -310,7 +332,9 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
                 assert report.resources_released
             [source_id] = source_backend.prepared
             assert await owned_containers(connection, source_id) == []
-            target = RemoteBackend([RemoteEndpoint(target_server.url, TOKEN)])
+            target = RemoteBackend(
+                RemoteBackendConfiguration([RemoteEndpoint(target_server.url, TOKEN)])
+            )
             async with (
                 Sandbox(SandboxConfiguration(backend=target, artifact_store=store)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
