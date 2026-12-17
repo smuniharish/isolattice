@@ -1,5 +1,6 @@
 # Installation
 
+Install [Isolattice 0.4.0 from PyPI](https://pypi.org/project/isolattice/0.4.0/).
 Isolattice needs Python 3.12 or later. The core has no runtime dependencies.
 
 === "pip"
@@ -17,8 +18,7 @@ Isolattice needs Python 3.12 or later. The core has no runtime dependencies.
     uv pip install "isolattice[s3]"          # adds S3ArtifactStore
     ```
 
-To use unreleased changes from `main`, run `python -m pip install .` in a
-checkout instead.
+To install from source instead, run `python -m pip install .` in a checkout.
 
 | Extra | Adds | Dependency |
 | --- | --- | --- |

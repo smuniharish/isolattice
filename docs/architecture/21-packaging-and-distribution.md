@@ -6,7 +6,7 @@
 | --- | --- |
 | Distribution name | `isolattice` |
 | Source version | `0.4.0` |
-| Latest release | `0.3.1` on PyPI |
+| Latest release | [`0.4.0` on PyPI](https://pypi.org/project/isolattice/0.4.0/) |
 | Source development status | Production/Stable |
 | Build backend | `uv_build>=0.13.10,<0.14` |
 | Source layout | `src/isolattice`, with `py.typed` |

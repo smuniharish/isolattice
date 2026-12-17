@@ -20,11 +20,11 @@ sandbox.
 
 </div>
 
-!!! note "Documentation version"
+!!! note "Current release"
 
-    These pages describe the `main` branch. The latest PyPI release may lack
-    unreleased changes listed in the
-    [changelog](https://github.com/smuniharish/isolattice/blob/main/CHANGELOG.md).
+    [Isolattice 0.4.0 is available on PyPI](https://pypi.org/project/isolattice/0.4.0/).
+    These pages describe the `main` branch. If you are upgrading from 0.3.x, see
+    the [0.4 migration guide](guides/migrating-to-0.4.md).
 
 !!! warning "Know the boundary"
 

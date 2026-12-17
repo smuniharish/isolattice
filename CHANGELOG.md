@@ -2,6 +2,8 @@
 
 ## 0.4.0
 
+Released on PyPI on 2026-12-17.
+
 Breaking: every exported operation now takes at most one validated request or
 configuration model. The *Migrating to 0.4* guide (`docs/guides/migrating-to-0.4.md`) gives
 the complete old-to-new mapping; no compatibility wrappers remain.

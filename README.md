@@ -130,7 +130,8 @@ for platform prerequisites.
 
 ## Quickstart
 
-This example uses the API on `main`. If you are upgrading from 0.3.x, see
+This example uses the API released in [0.4.0](https://pypi.org/project/isolattice/0.4.0/).
+If you are upgrading from 0.3.x, see
 the [0.4 migration guide](https://github.com/smuniharish/isolattice/blob/main/docs/guides/migrating-to-0.4.md).
 
 The following example uses a rootless Podman connection with a read-only root,

@@ -24,7 +24,7 @@
 - [ ] `uv run zensical build --strict` and `uv run python scripts/check_site_links.py` pass, and diagrams were
       re-rendered if a `diagrams/*.mmd` source changed.
 - [ ] Docs, examples and `docs/development/features.yml` were updated together.
-- [ ] `CHANGELOG.md` has an entry under `[Unreleased]` for user-visible changes.
+- [ ] User-visible changes have a `CHANGELOG.md` entry for the release that includes them.
 
 ## Security impact
 
