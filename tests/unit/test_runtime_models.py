@@ -12,6 +12,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
@@ -171,7 +172,7 @@ def test_unsupported_policy_is_rejected_before_backend_access(policy: SandboxPol
     backend = PodmanBackend(connection="not-contacted", image="not-contacted")
 
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             with pytest.raises(SandboxCapabilityError):
                 await sandbox.create(SandboxCreateRequest(policy=policy))
 

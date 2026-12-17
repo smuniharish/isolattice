@@ -12,6 +12,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
@@ -52,7 +53,7 @@ def test_real_kernel_budgets_and_bootstrap_preserve_io(
         for capability in (Capability.MEMORY_LIMIT, Capability.CPU_LIMIT, Capability.PROCESS_LIMIT):
             assert report.capabilities[capability].state is CapabilityState.SUPPORTED
         async with (
-            Sandbox(backend=configured) as sandbox,
+            Sandbox(SandboxConfiguration(backend=configured)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(
@@ -98,7 +99,7 @@ def test_real_memory_over_budget_is_oom_killed(
 
         monkeypatch.setattr(podman._PodmanSession, "exit_code", exit_code)
         async with (
-            Sandbox(backend=backend(podman_resources_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend(podman_resources_config))) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=replace(policy(), memory_bytes=33554432))
             ) as instance,
@@ -123,7 +124,7 @@ def test_real_process_budget_records_denied_forks(
 ) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend(podman_resources_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend(podman_resources_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             script = (
@@ -147,7 +148,7 @@ def test_real_cpu_budget_records_throttling(
 ) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend(podman_resources_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend(podman_resources_config))) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=replace(policy(), cpu_cores=0.1))
             ) as instance,
@@ -171,7 +172,7 @@ def test_workload_cannot_relax_budgets_or_write_cgroup_membership(
 ) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend(podman_resources_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend(podman_resources_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             script = (
@@ -220,7 +221,7 @@ def test_real_mismatched_kernel_limit_prevents_workload_exec(
         monkeypatch.setattr(podman._Limits, "command", incorrect)
         monkeypatch.setattr(podman._PodmanSession, "start_boundary", start)
         async with (
-            Sandbox(backend=backend(podman_resources_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend(podman_resources_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="bootstrap"):

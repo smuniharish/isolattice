@@ -28,8 +28,10 @@ from isolattice import (
     QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPool,
+    SandboxPoolConfiguration,
     SecretRedactor,
     ShellExecutionRequest,
     TomlConfigurationProvider,
@@ -116,11 +118,13 @@ async def main(connection: str, image: str, root: Path) -> None:
     async with (
         AuditLogEventSink(audit_path, key=key) as audit,
         Sandbox(
-            backend=PodmanBackend(connection=connection, image=image),
-            event_sink=audit,
-            policy_validators=(baseline,),
-            resource_controller=quotas,
-            tenant="service",
+            SandboxConfiguration(
+                backend=PodmanBackend(connection=connection, image=image),
+                event_sink=audit,
+                policy_validators=(baseline,),
+                resource_controller=quotas,
+                tenant="service",
+            )
         ) as sandbox,
     ):
         try:
@@ -129,7 +133,9 @@ async def main(connection: str, image: str, root: Path) -> None:
             print("Debug policy refused by baseline: True")
         else:
             raise RuntimeError("the baseline admitted a weak policy")
-        async with SandboxPool(sandbox, size=2, policy=await provider.policy("jobs")) as pool:
+        async with SandboxPool(
+            SandboxPoolConfiguration(sandbox, size=2, policy=await provider.policy("jobs"))
+        ) as pool:
             print("Tenant instances in use:", quotas.usage("service")[0])
             async with shutdown_on_signals() as shutdown:
                 await serve(pool, queue, token, results)

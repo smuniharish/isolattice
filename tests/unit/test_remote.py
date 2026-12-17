@@ -55,6 +55,7 @@ from isolattice import (
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxStateError,
@@ -1333,7 +1334,7 @@ def test_remote_run_streams_stdin_stdout_stderr_and_exit_code(tmp_path: Path) ->
             assert report.available
             assert report.capabilities[Capability.SNAPSHOTS].state is CapabilityState.UNSUPPORTED
             async with (
-                Sandbox(backend=remote) as sandbox,
+                Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -1368,7 +1369,7 @@ def test_remote_timeout_terminates_the_remote_boundary(tmp_path: Path) -> None:
         async with serving(tmp_path, backend) as server:
             remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
             async with (
-                Sandbox(backend=remote) as sandbox,
+                Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -3414,7 +3415,9 @@ def test_remote_client_retries_transient_session_release(tmp_path: Path) -> None
     async def check() -> None:
         backend = FlakyBackend()
         async with serving(tmp_path, backend) as server:
-            sandbox = Sandbox(backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]))
+            sandbox = Sandbox(
+                SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]))
+            )
             instance = await sandbox.create(
                 SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
             )
@@ -3455,7 +3458,7 @@ def test_unknown_remote_acceptance_can_be_reconciled_without_replaying_work(
         async with serving(tmp_path, backend) as server:
             controller = QuotaResourceController(max_instances=1)
             remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
-            sandbox = Sandbox(backend=remote, resource_controller=controller)
+            sandbox = Sandbox(SandboxConfiguration(backend=remote, resource_controller=controller))
             with pytest.raises(TerminationVerificationError, match="acceptance"):
                 await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK)))
             assert server.open_sessions == 1
@@ -3503,8 +3506,10 @@ def test_remote_failed_preparation_retains_session_until_owner_reconciles(tmp_pa
         async with serving(tmp_path, backend) as server:
             controller = QuotaResourceController(max_instances=1)
             sandbox = Sandbox(
-                backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]),
-                resource_controller=controller,
+                SandboxConfiguration(
+                    backend=RemoteBackend([RemoteEndpoint(server.url, ALICE)]),
+                    resource_controller=controller,
+                )
             )
             with pytest.raises(TerminationVerificationError, match="acceptance"):
                 await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK)))
@@ -3627,7 +3632,7 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
                 [RemoteEndpoint(full.url, ALICE), RemoteEndpoint(strict.url, ALICE)]
             )
             async with (
-                Sandbox(backend=remote) as sandbox,
+                Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -3639,7 +3644,7 @@ def test_admission_and_capacity_fail_over_to_another_endpoint(tmp_path: Path) ->
                 SandboxCapabilityError, match="remote capability requirements were not satisfied"
             ) as denied:
                 async with Sandbox(
-                    backend=RemoteBackend([RemoteEndpoint(strict.url, ALICE)])
+                    SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(strict.url, ALICE)]))
                 ) as sandbox:
                     await sandbox.create(
                         SandboxCreateRequest(policy=SandboxPolicy(network=NetworkAccess.ENABLED))
@@ -4196,7 +4201,7 @@ def test_mutual_tls_carries_control_and_attach_traffic(tmp_path: Path) -> None:
                 client_key=files["client.key"],
             )
             async with (
-                Sandbox(backend=RemoteBackend([endpoint])) as sandbox,
+                Sandbox(SandboxConfiguration(backend=RemoteBackend([endpoint]))) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -4278,7 +4283,7 @@ def test_placement_conformance_check() -> None:
 def test_strategies_choose_where_sessions_run(tmp_path: Path) -> None:
     async def place(remote: RemoteBackend) -> None:
         async with (
-            Sandbox(backend=remote) as sandbox,
+            Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
             ) as instance,
@@ -4374,9 +4379,11 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
             store = LocalArtifactStore(LocalArtifactStoreConfiguration(artifacts))
             async with (
                 Sandbox(
-                    backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
-                    artifact_store=store,
-                    staging_directory=staging,
+                    SandboxConfiguration(
+                        backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                        artifact_store=store,
+                        staging_directory=staging,
+                    )
                 ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
@@ -4396,9 +4403,11 @@ def test_checkpoint_moves_a_workload_between_remote_servers(tmp_path: Path) -> N
                 assert report.resources_released
             async with (
                 Sandbox(
-                    backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
-                    artifact_store=store,
-                    staging_directory=staging,
+                    SandboxConfiguration(
+                        backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                        artifact_store=store,
+                        staging_directory=staging,
+                    )
                 ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
@@ -4429,8 +4438,10 @@ def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path)
         async with serving(tmp_path, first) as source, serving(tmp_path, second) as target:
             async with (
                 Sandbox(
-                    backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
-                    artifact_store=store,
+                    SandboxConfiguration(
+                        backend=RemoteBackend([RemoteEndpoint(source.url, ALICE)]),
+                        artifact_store=store,
+                    )
                 ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
@@ -4444,8 +4455,10 @@ def test_incompatible_checkpoint_environment_is_refused_remotely(tmp_path: Path)
                 await handle.cancel(force=True)
             async with (
                 Sandbox(
-                    backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
-                    artifact_store=store,
+                    SandboxConfiguration(
+                        backend=RemoteBackend([RemoteEndpoint(target.url, ALICE)]),
+                        artifact_store=store,
+                    )
                 ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
@@ -4706,7 +4719,7 @@ def test_lost_attach_connection_fails_and_still_terminates(tmp_path: Path) -> No
         async with serving(tmp_path, backend) as server:
             remote = RemoteBackend([RemoteEndpoint(server.url, ALICE)])
             async with (
-                Sandbox(backend=remote) as sandbox,
+                Sandbox(SandboxConfiguration(backend=remote)) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(termination=QUICK))
                 ) as instance,
@@ -4735,7 +4748,7 @@ def test_lost_server_never_reports_successful_termination(tmp_path: Path) -> Non
             policy = SandboxPolicy(
                 termination=TerminationPolicy(graceful_timeout=0.5, cleanup_deadline=2.0)
             )
-            sandbox = Sandbox(backend=remote)
+            sandbox = Sandbox(SandboxConfiguration(backend=remote))
             instance = await sandbox.create(SandboxCreateRequest(policy=policy))
             handle = await instance.start(request("import time; time.sleep(60)"))
             await handle.started()

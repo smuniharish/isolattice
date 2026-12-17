@@ -192,7 +192,7 @@ async def select_backend(
         resolver: Defaults to ``CapabilityResolver()``.
 
     Returns:
-        One of ``backends``; pass it to ``Sandbox(backend=...)``. Its ``prepare()``
+        One of ``backends``; pass it to ``SandboxConfiguration(backend=...)``. Its ``prepare()``
         still validates the full policy.
 
     Raises:

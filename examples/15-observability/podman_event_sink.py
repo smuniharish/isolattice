@@ -20,6 +20,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxEvent,
     SandboxPolicy,
@@ -71,7 +72,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         exporter = asyncio.create_task(sink.export())
         try:
             async with (
-                Sandbox(backend=backend, event_sink=sink) as sandbox,
+                Sandbox(SandboxConfiguration(backend=backend, event_sink=sink)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
                 result = await instance.run(

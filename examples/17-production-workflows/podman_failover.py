@@ -16,7 +16,14 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 from isolattice.remote import (
     PriorityPlacement,
     RemoteBackend,
@@ -56,7 +63,7 @@ async def main(connection: str, image: str) -> None:
                 [RemoteEndpoint(primary, token), RemoteEndpoint(standby, token)],
                 placement=PriorityPlacement({primary: 10, standby: 1}),
             )
-            async with Sandbox(backend=backend) as sandbox:
+            async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
                 print("Before outage:", await run_once(sandbox, servers, "job-1"))
                 await servers["primary"].close()
                 print("Primary closed with sessions open:", servers["primary"].open_sessions)

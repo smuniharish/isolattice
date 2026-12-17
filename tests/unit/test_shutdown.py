@@ -16,6 +16,7 @@ from hypothesis import strategies as st
 
 from isolattice import (
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxError,
     SandboxPolicy,
@@ -63,7 +64,7 @@ def test_signal_cancels_the_block_and_owned_sandboxes_clean_up() -> None:
         async with shutdown_on_signals((INTERRUPT,)) as shutdown:
             assert signal.getsignal(INTERRUPT) != previous
             async with (
-                Sandbox(backend=FakeBackend(session)) as sandbox,
+                Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
                 await sandbox.create(SandboxCreateRequest()) as instance,
             ):
                 handle = await instance.start(request(SLEEP))
@@ -95,7 +96,7 @@ def test_repeated_signals_do_not_interrupt_cleanup() -> None:
         helper = asyncio.create_task(release_after_second_signal())
         async with (
             shutdown_on_signals((INTERRUPT,)) as shutdown,
-            Sandbox(backend=FakeBackend(session)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(SLEEP))
@@ -117,7 +118,10 @@ def test_cleanup_failure_is_not_hidden_by_shutdown() -> None:
         shutdown = shutdown_on_signals((INTERRUPT,))
 
         async def run() -> None:
-            async with shutdown, Sandbox(backend=FakeBackend(session)) as sandbox:
+            async with (
+                shutdown,
+                Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
+            ):
                 instance = await sandbox.create(SandboxCreateRequest())
                 await instance.start(request(SLEEP))
                 await session.started.wait()
@@ -240,7 +244,7 @@ def test_concurrent_lifecycle_interleavings_never_leak(
     async def check() -> None:
         session = CountingSession()
         termination = TerminationPolicy(graceful_timeout=0.1, cleanup_deadline=30)
-        sandbox = Sandbox(backend=FakeBackend(session))
+        sandbox = Sandbox(SandboxConfiguration(backend=FakeBackend(session)))
         instance = await sandbox.create(
             SandboxCreateRequest(policy=SandboxPolicy(termination=termination))
         )

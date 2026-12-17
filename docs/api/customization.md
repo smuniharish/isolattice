@@ -7,10 +7,10 @@ of implementations.
 
 | Extension point | Default implementation | Used by |
 | --- | --- | --- |
-| `PolicyValidator` | `BaselinePolicyValidator` | `Sandbox(policy_validators=[...])`, before any backend work |
+| `PolicyValidator` | `BaselinePolicyValidator` | `SandboxConfiguration(policy_validators=[...])`, before any backend work |
 | `ConfigurationProvider` | `MappingConfigurationProvider`, `TomlConfigurationProvider` | Your application, to look up named `SandboxPolicy` values |
 | `BackendResolver` | `CapabilityResolver` | `select_backend(policy, backends, resolver=...)` |
-| `ResourceController` | `QuotaResourceController` | `Sandbox(resource_controller=..., tenant=...)`, before any backend work |
+| `ResourceController` | `QuotaResourceController` | `SandboxConfiguration(resource_controller=..., tenant=...)`, before any backend work |
 
 ```python
 import asyncio
@@ -21,6 +21,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     TomlConfigurationProvider,
     select_backend,
@@ -40,7 +41,7 @@ async def main() -> None:
     baseline = BaselinePolicyValidator(
         required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
     )
-    async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend, policy_validators=[baseline])) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "ok")))
             print(result.stdout)
@@ -134,7 +135,7 @@ graceful_timeout = 1
 
 ## Quotas
 
-A `ResourceController` passed as `Sandbox(resource_controller=..., tenant=...)`
+A `ResourceController` passed as `SandboxConfiguration(resource_controller=..., tenant=...)`
 admits every instance before its backend is prepared. `QuotaResourceController`
 caps each tenant's concurrent instances and the memory, CPU and processes their
 policies permit; a refused instance raises `SandboxQuotaError`. Claims are released
@@ -142,10 +143,10 @@ only after verified cleanup. Quotas count enforced limits, not measured use, and
 in-process: a fleet-wide quota needs a shared controller.
 
 ```python
-from isolattice import QuotaResourceController, Sandbox
+from isolattice import QuotaResourceController, Sandbox, SandboxConfiguration
 
 quotas = QuotaResourceController(max_instances=4, max_memory_bytes=2 * 1024**3)
-sandbox = Sandbox(backend=backend, resource_controller=quotas, tenant="team-a")
+sandbox = Sandbox(SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="team-a"))
 ```
 
 ::: isolattice.ResourceController

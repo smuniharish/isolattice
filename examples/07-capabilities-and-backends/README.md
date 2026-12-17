@@ -14,7 +14,7 @@ enforce fails closed.
 | [`windows_job_capabilities.py`](https://github.com/smuniharish/isolattice/blob/main/examples/07-capabilities-and-backends/windows_job_capabilities.py) | `WindowsJobBackend` report and limitations, plus two policies rejected with `SandboxCapabilityError` | Windows host |
 
 Backends are never selected automatically: the caller constructs one backend and
-passes it to `Sandbox(backend=...)`.
+passes it to `SandboxConfiguration(backend=...)`.
 
 ## Prerequisites
 

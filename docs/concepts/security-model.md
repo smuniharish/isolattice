@@ -16,7 +16,7 @@ out of `required_capabilities` and read the backend's evidence for it.
 ## Explicit selection
 
 You choose a backend by constructing it and passing it to
-`Sandbox(backend=...)`; nothing is selected or substituted for you. Backends
+`SandboxConfiguration(backend=...)`; nothing is selected or substituted for you. Backends
 that give the engine host root, such as rootful Podman, also need
 `allow_rootful=True` on the backend.
 

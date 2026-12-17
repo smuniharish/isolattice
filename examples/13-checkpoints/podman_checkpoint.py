@@ -13,6 +13,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -38,7 +39,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     with tempfile.TemporaryDirectory() as directory:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         key = "counter.ckpt"
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 handle = await source.start(COUNTER)
                 stream = handle.output()

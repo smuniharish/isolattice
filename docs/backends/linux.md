@@ -50,6 +50,7 @@ from isolattice import (
     ExecutionRequest,
     LinuxNamespaceBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -62,7 +63,7 @@ async def main() -> None:
         process_limit=16,
         scratch_bytes=8 * 1024**2,
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "id -u")))
             print(result.stdout.decode(), end="")  # 65534

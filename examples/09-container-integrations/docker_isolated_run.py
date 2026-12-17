@@ -9,6 +9,7 @@ from isolattice import (
     ExecutionRequest,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -28,7 +29,7 @@ async def main(host: str, image: str, executable: str | None, allow_rootful: boo
     backend = DockerBackend(
         host=host, image=image, executable=executable, allow_rootful=allow_rootful
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         if not report.available:
             raise RuntimeError(f"Docker backend is unavailable: {report.error}")

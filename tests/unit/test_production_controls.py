@@ -43,6 +43,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxQuotaError,
@@ -373,7 +374,7 @@ def test_runtime_acquires_and_releases_claims_around_verified_cleanup(tmp_path: 
 
     async def check() -> None:
         async with Sandbox(
-            backend=backend, resource_controller=controller, tenant="team-a"
+            SandboxConfiguration(backend=backend, resource_controller=controller, tenant="team-a")
         ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 (claim,) = controller.acquired
@@ -394,9 +395,9 @@ def test_runtime_acquires_and_releases_claims_around_verified_cleanup(tmp_path: 
 
     asyncio.run(check())
     with pytest.raises(TypeError, match="ResourceController"):
-        Sandbox(backend=backend, resource_controller=object())  # pyrefly: ignore[bad-argument-type]
+        Sandbox(SandboxConfiguration(backend=backend, resource_controller=object()))  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="tenant"):
-        Sandbox(backend=backend, tenant="bad tenant")
+        Sandbox(SandboxConfiguration(backend=backend, tenant="bad tenant"))
 
 
 def test_failed_cleanup_keeps_the_claim(tmp_path: Path) -> None:
@@ -405,7 +406,9 @@ def test_failed_cleanup_keeps_the_claim(tmp_path: Path) -> None:
     session.fail_close = True
 
     async def check() -> None:
-        sandbox = Sandbox(backend=FakeBackend(session), resource_controller=controller)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=FakeBackend(session), resource_controller=controller)
+        )
         instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await instance.close()
@@ -434,7 +437,9 @@ def test_failed_claim_release_retains_ownership_for_retry() -> None:
 
     async def check() -> None:
         controller = FlakyController()
-        sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        )
         instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await instance.close()
@@ -465,7 +470,9 @@ def test_slow_claim_release_is_bounded_and_not_started_twice() -> None:
 
     async def check() -> None:
         controller = GatedController()
-        sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=FakeBackend(FakeSession()), resource_controller=controller)
+        )
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
         instance = await sandbox.create(SandboxCreateRequest(policy=policy))
         closing = asyncio.create_task(instance.close())
@@ -509,7 +516,9 @@ def test_owner_keeps_a_slow_failed_admission_claim_release_owned() -> None:
         backend = FreshSessionBackend()
         backend.fail_prepare = True
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
-        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=backend, resource_controller=controller, max_instances=1)
+        )
         with pytest.raises(ExceptionGroup):
             await sandbox.create(SandboxCreateRequest(policy=policy))
         closing = asyncio.create_task(sandbox.close())
@@ -548,7 +557,9 @@ def test_slow_claim_release_after_prepare_failure_does_not_block_create() -> Non
         backend = FreshSessionBackend()
         backend.fail_prepare = True
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
-        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=backend, resource_controller=controller, max_instances=1)
+        )
         creating = asyncio.create_task(sandbox.create(SandboxCreateRequest(policy=policy)))
         await controller.started.wait()
         try:
@@ -585,7 +596,9 @@ def test_uncertain_preparation_retains_quota_until_reconciled() -> None:
     async def check() -> None:
         controller = RecordingController()
         backend = UncertainBackend(FakeSession())
-        sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
+        sandbox = Sandbox(
+            SandboxConfiguration(backend=backend, resource_controller=controller, max_instances=1)
+        )
         with pytest.raises(TerminationVerificationError, match="uncertain preparation"):
             await sandbox.create(SandboxCreateRequest())
         assert controller.released == []
@@ -633,7 +646,9 @@ def test_failed_preparation_cleanup_retains_session_and_claim_for_retry() -> Non
         controller = RecordingController()
         session = FlakySession()
         sandbox = Sandbox(
-            backend=FailedPreparation(session), resource_controller=controller, max_instances=1
+            SandboxConfiguration(
+                backend=FailedPreparation(session), resource_controller=controller, max_instances=1
+            )
         )
         with pytest.raises(ExceptionGroup) as failure:
             await sandbox.create(SandboxCreateRequest())
@@ -657,7 +672,7 @@ def test_health_counts_an_inflight_admission_against_capacity() -> None:
     async def check() -> None:
         backend = FakeBackend(FakeSession())
         backend.prepare_gate = asyncio.Event()
-        sandbox = Sandbox(backend=backend, max_instances=1)
+        sandbox = Sandbox(SandboxConfiguration(backend=backend, max_instances=1))
         creating = asyncio.create_task(sandbox.create(SandboxCreateRequest()))
         try:
             await backend.preparing.wait()
@@ -677,7 +692,7 @@ def test_max_instances_bounds_concurrent_admission_and_health(tmp_path: Path) ->
     backend = FreshSessionBackend()
 
     async def check() -> None:
-        async with Sandbox(backend=backend, max_instances=2) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, max_instances=2)) as sandbox:
             health = await sandbox.health()
             assert health.healthy
             assert health.accepting
@@ -698,14 +713,14 @@ def test_max_instances_bounds_concurrent_admission_and_health(tmp_path: Path) ->
     asyncio.run(check())
     for invalid in (0, -1, True):
         with pytest.raises(ValueError, match="max_instances"):
-            Sandbox(backend=backend, max_instances=invalid)
+            Sandbox(SandboxConfiguration(backend=backend, max_instances=invalid))
 
 
 def test_concurrent_creates_never_exceed_max_instances() -> None:
     backend = FreshSessionBackend()
 
     async def check() -> None:
-        async with Sandbox(backend=backend, max_instances=3) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, max_instances=3)) as sandbox:
             results = await asyncio.gather(
                 *(sandbox.create(SandboxCreateRequest()) for _ in range(10)), return_exceptions=True
             )
@@ -726,7 +741,7 @@ def test_health_reports_discovery_failure_instead_of_raising() -> None:
             raise OSError("engine socket is gone")
 
     async def check() -> None:
-        async with Sandbox(backend=Broken(FakeSession())) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=Broken(FakeSession()))) as sandbox:
             health = await sandbox.health()
             assert not health.backend_available
             assert health.report is None
@@ -735,7 +750,7 @@ def test_health_reports_discovery_failure_instead_of_raising() -> None:
             assert not health.healthy
             assert health.remaining_capacity is None
             unavailable = ReportingBackend(FakeSession(), report(available=False))
-        async with Sandbox(backend=unavailable) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=unavailable)) as sandbox:
             assert not (await sandbox.health()).accepting
 
     asyncio.run(check())
@@ -755,7 +770,7 @@ def test_execution_state_started_and_usage() -> None:
 
     async def check() -> None:
         async with (
-            Sandbox(backend=FakeBackend(session)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             assert instance.state == "ready"
@@ -785,7 +800,7 @@ def test_started_reports_an_execution_that_never_launched() -> None:
     session.fail_creation_unknown = True
 
     async def check() -> None:
-        sandbox = Sandbox(backend=FakeBackend(session))
+        sandbox = Sandbox(SandboxConfiguration(backend=FakeBackend(session)))
         instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(make_request("pass"))
         with pytest.raises(SandboxStateError, match="ended before"):
@@ -804,7 +819,7 @@ def test_usage_needs_backend_support() -> None:
 
     async def check() -> None:
         async with (
-            Sandbox(backend=FakeBackend(session)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(make_request("import time; time.sleep(30)"))
@@ -908,10 +923,12 @@ def test_artifacts_containing_configured_secrets_are_not_published(tmp_path: Pat
         session = WorkspaceSession(root)
         async with (
             Sandbox(
-                backend=FakeBackend(session),
-                artifact_store=artifacts,
-                artifact_secrets=(secret,),
-                staging_directory=staging,
+                SandboxConfiguration(
+                    backend=FakeBackend(session),
+                    artifact_store=artifacts,
+                    artifact_secrets=(secret,),
+                    staging_directory=staging,
+                )
             ) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
@@ -927,11 +944,33 @@ def test_artifacts_containing_configured_secrets_are_not_published(tmp_path: Pat
     asyncio.run(check())
     backend = FakeBackend(FakeSession())
     with pytest.raises(ValueError, match="4 to 4096"):
-        Sandbox(backend=backend, artifact_secrets=("abc",))
+        Sandbox(SandboxConfiguration(backend=backend, artifact_secrets=("abc",)))
     with pytest.raises(TypeError, match="sequence"):
-        Sandbox(backend=backend, artifact_secrets="secret-value")
+        Sandbox(SandboxConfiguration(backend=backend, artifact_secrets="secret-value"))
     with pytest.raises(ValueError, match="at most 64"):
-        Sandbox(backend=backend, artifact_secrets=[f"secret-{n:04}" for n in range(65)])
+        Sandbox(
+            SandboxConfiguration(
+                backend=backend, artifact_secrets=[f"secret-{n:04}" for n in range(65)]
+            )
+        )
+
+
+def test_sandbox_configuration_is_immutable_and_hides_secrets(tmp_path: Path) -> None:
+    backend = FakeBackend(FakeSession())
+    secrets = ["secret-value", b"secret-value", "other-secret"]
+    configuration = SandboxConfiguration(
+        backend=backend, artifact_secrets=secrets, staging_directory=str(tmp_path)
+    )
+    secrets.append("late-secret")
+    assert configuration.artifact_secrets == (b"secret-value", b"other-secret")
+    assert "secret" not in repr(configuration)
+    assert configuration.staging_directory == tmp_path
+    assert configuration.policy_validators == ()
+    with pytest.raises(TypeError):
+        configuration.trusted_artifact_verifiers["k"] = None  # type: ignore[index]
+    assert Sandbox(configuration).configuration is configuration
+    with pytest.raises(TypeError, match="SandboxConfiguration"):
+        Sandbox(backend)  # type: ignore[arg-type]
 
 
 @settings(max_examples=60, deadline=None)
@@ -1015,12 +1054,14 @@ def test_checkpoint_environment_is_recorded_signed_and_checked(tmp_path: Path) -
         session = EnvironmentSession(tmp_path, {"engine": "1"})
         async with (
             Sandbox(
-                backend=FakeBackend(session),
-                artifact_store=artifacts,
-                artifact_signer=signer,
-                trusted_artifact_verifiers={verifier.key_id: verifier},
-                require_signed_artifacts=True,
-                staging_directory=staging,
+                SandboxConfiguration(
+                    backend=FakeBackend(session),
+                    artifact_store=artifacts,
+                    artifact_signer=signer,
+                    trusted_artifact_verifiers={verifier.key_id: verifier},
+                    require_signed_artifacts=True,
+                    staging_directory=staging,
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
@@ -1094,7 +1135,9 @@ def test_local_store_lists_only_published_artifacts(tmp_path: Path) -> None:
             assert await sandbox.list_artifacts("runs/") == ("runs/b",)
             with pytest.raises(TypeError, match="prefix"):
                 await sandbox.list_artifacts(1)  # pyrefly: ignore[bad-argument-type]
-        async with Sandbox(backend=FakeBackend(FakeSession())) as unconfigured:
+        async with Sandbox(
+            SandboxConfiguration(backend=FakeBackend(FakeSession()))
+        ) as unconfigured:
             with pytest.raises(SandboxCapabilityError):
                 await unconfigured.list_artifacts()
 

@@ -12,7 +12,7 @@ engine, create one sandbox instance and run one shell command in an owned contai
 | --- | --- | --- |
 | [`podman_hello.py`](https://github.com/smuniharish/isolattice/blob/main/examples/01-getting-started/podman_hello.py) | Discovery, `Sandbox.create`, `SandboxInstance.run`, exit code and verified owned cleanup | Rootless Podman |
 
-The script constructs a `PodmanBackend` and passes it to `Sandbox(backend=...)`.
+The script constructs a `PodmanBackend` and passes it to `SandboxConfiguration(backend=...)`.
 
 ## Prerequisites
 

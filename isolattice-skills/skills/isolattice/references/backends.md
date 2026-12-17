@@ -1,6 +1,6 @@
 # Choosing an isolattice backend
 
-Construct a backend and pass it to `Sandbox(backend=...)`. Containers, Pods,
+Construct a backend and pass it to `SandboxConfiguration(backend=...)`. Containers, Pods,
 namespaces and AppContainers share the host (or node) kernel, so kernel,
 engine, runtime or cluster exploits are out of scope; Windows Job Objects are
 not a security boundary. Choose by host and by the guarantees the

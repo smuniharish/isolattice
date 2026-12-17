@@ -51,6 +51,7 @@ from isolattice import (
     ExecutionRequest,
     MacOSSeatbeltBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -62,7 +63,7 @@ PYTHON = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
 
 async def main() -> None:
     backend = MacOSSeatbeltBackend(read_only_paths=(*DEFAULT_READ_ONLY_PATHS, PREFIX))
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(
             SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
         ) as instance:

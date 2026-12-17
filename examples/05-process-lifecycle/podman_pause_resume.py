@@ -16,6 +16,7 @@ from isolattice import (
     PodmanBackend,
     RecordingEventSink,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -30,7 +31,9 @@ async def main(connection: str, image: str) -> None:
     progress = asyncio.Condition()
     async with (
         Sandbox(
-            backend=PodmanBackend(connection=connection, image=image), event_sink=events
+            SandboxConfiguration(
+                backend=PodmanBackend(connection=connection, image=image), event_sink=events
+            )
         ) as sandbox,
         await sandbox.create(
             SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=120))

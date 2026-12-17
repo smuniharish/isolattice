@@ -18,7 +18,8 @@ dataclasses validated on construction.
 ## Owners and instances
 
 ```python
-Sandbox(*, backend, artifact_store=None, event_sink=None, staging_directory=None)
+Sandbox(SandboxConfiguration(backend, artifact_store=None, event_sink=None,
+                             staging_directory=None, ...))
 await sandbox.discover() -> tuple[BackendReport, ...]
 await sandbox.create(request: SandboxCreateRequest)
     -> SandboxInstance
@@ -133,7 +134,7 @@ outcome. Never treat an unknown state as success.
 
 ## Snapshots and checkpoints
 
-All three need `Sandbox(artifact_store=...)`. Isolattice writes the manifest,
+All three need `SandboxConfiguration(artifact_store=...)`. Isolattice writes the manifest,
 verifies size and SHA-256 after every fetch, and extracts archives safely.
 
 | Operation | Call | Restore with | Backends |
@@ -147,13 +148,14 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
 
 store = LocalArtifactStore(LocalArtifactStoreConfiguration("artifacts"))  # the directory must exist
 policy = SandboxPolicy(workspace=True)
-async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         await instance.run(request)
         manifest = await instance.snapshot("runs/42/workspace.tar")
@@ -170,7 +172,7 @@ for object storage.
 
 ## Events
 
-`Sandbox(event_sink=...)` receives `SandboxEvent(kind, sandbox_id, backend,
+`SandboxConfiguration(event_sink=...)` receives `SandboxEvent(kind, sandbox_id, backend,
 execution_id, detail, timestamp)`. The default `LoggingEventSink` writes to
 the `isolattice` logger, at WARNING for `SANDBOX_CLEANUP_FAILED`,
 `TERMINATION_UNKNOWN` and late-cleanup events. Events never contain argv,

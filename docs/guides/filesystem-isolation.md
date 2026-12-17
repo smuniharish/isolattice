@@ -55,6 +55,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -66,7 +67,7 @@ async def main() -> None:
         scratch_bytes=16 * 1024 * 1024,
         required_capabilities=(Capability.DISK_LIMIT,),
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=("/bin/sh", "-c", "touch /etc/x || echo read-only"))

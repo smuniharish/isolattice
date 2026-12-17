@@ -19,6 +19,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
@@ -55,7 +56,7 @@ async def main(python: str, working_directory: Path) -> int:
     pids: list[int] = []
     async with (
         shutdown_on_signals() as shutdown,
-        Sandbox(backend=backend) as sandbox,
+        Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         handle = await instance.start(ExecutionRequest(argv=(python, "-c", _SPAWN_TREE)))

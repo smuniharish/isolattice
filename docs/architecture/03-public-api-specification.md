@@ -23,8 +23,8 @@ architectural contract.
 
 | Group | Names |
 | --- | --- |
-| Runtime | `Sandbox`, `SandboxInstance`, `ExecutionHandle` |
-| Pools and supervision | `SandboxPool`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
+| Runtime | `Sandbox`, `SandboxConfiguration`, `SandboxInstance`, `ExecutionHandle` |
+| Pools and supervision | `SandboxPool`, `SandboxPoolConfiguration`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
 | Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `ConfigurationProvider`, `MappingConfigurationProvider`, `TomlConfigurationProvider`, `policy_from_mapping`, `BackendResolver`, `CapabilityResolver`, `Candidate`, `select_backend` |
 | Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `load_trusted_plugin` |
 | Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest` |
@@ -50,11 +50,19 @@ when the `signing` extra is installed.
 ## Runtime
 
 ```text
-Sandbox(*, backend: Backend, artifact_store: ArtifactStore | None = None,
-        artifact_signer: ArtifactSigner | None = None,
-        trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] | None = None,
-        require_signed_artifacts: bool = False,
-        event_sink: EventSink | None = None, staging_directory: PathLike | None = None)
+SandboxConfiguration(backend: Backend, artifact_store: ArtifactStore | None = None,
+                     artifact_signer: ArtifactSigner | None = None,
+                     trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] = {},
+                     require_signed_artifacts: bool = False,
+                     event_sink: EventSink | None = None,
+                     staging_directory: PathLike | None = None,
+                     policy_validators: Sequence[PolicyValidator] = (),
+                     artifact_secrets: Sequence[str | bytes] = (),
+                     max_instances: int | None = None,
+                     resource_controller: ResourceController | None = None,
+                     tenant: str = "default")
+Sandbox(configuration: SandboxConfiguration, /)
+  configuration: SandboxConfiguration     # property
   async __aenter__() / __aexit__()
   async discover() -> tuple[BackendReport, ...]
   diagnostics() -> SandboxDiagnostics
@@ -86,8 +94,9 @@ ExecutionHandle
   async checkpoint(request: CheckpointRequest) -> ArtifactManifest
   async snapshot_container(key: str) -> ArtifactManifest
 
-SandboxPool(sandbox: Sandbox, *, size: int, policy: SandboxPolicy | None = None,
-            max_pending: int = 1024)
+SandboxPoolConfiguration(sandbox: Sandbox, size: int, policy: SandboxPolicy | None = None,
+                         max_pending: int = 1024)
+SandboxPool(configuration: SandboxPoolConfiguration, /)
   state: str                              # property
   instances: int                          # property
   async __aenter__() / __aexit__()
@@ -104,7 +113,6 @@ SupervisedExecutionRequest(runner: SandboxInstance | SandboxPool, execution: Exe
                            restart: RestartPolicy | None = None)
 async run_supervised(request: SupervisedExecutionRequest) -> SupervisedResult
 
-Sandbox(..., policy_validators: Sequence[PolicyValidator] = ())
 PolicyValidator.validate(policy: SandboxPolicy) -> None          # raise to refuse
 BaselinePolicyValidator(*, required_capabilities=(), allowed_network=None,
                         max_execution_timeout=None, max_memory_bytes=None,
@@ -120,7 +128,7 @@ async select_backend(policy, backends: Sequence[Backend], *,
 load_trusted_plugin(reference: str, *, base: type[T], trusted: Collection[str]) -> type[T]
 ```
 
-`Sandbox` defaults `event_sink` to `LoggingEventSink()`. `SandboxCreateRequest()`
+`SandboxConfiguration` validates and freezes every field when constructed; `Sandbox` rejects any other argument type with `TypeError`. `Sandbox` defaults `event_sink` to `LoggingEventSink()`. `artifact_secrets` is excluded from `repr()`. `SandboxCreateRequest()`
 selects the default `SandboxPolicy()` with no snapshots. `policy_validators` run in order in `create()` before any
 backend work; they can only refuse a policy, never bypass backend enforcement.
 Artifact operations fail with `SandboxCapabilityError` when no
@@ -211,13 +219,13 @@ ArtifactSignature(algorithm, key_id, value)
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
     backend = PodmanBackend(connection="isolattice-rootless", image="docker.io/library/alpine:3.22")
     policy = SandboxPolicy()
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "hello")))
             print(result.exit_code, result.stdout, result.termination.state)

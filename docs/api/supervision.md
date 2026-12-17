@@ -20,8 +20,10 @@ from isolattice import (
     PodmanBackend,
     RestartPolicy,
     Sandbox,
+    SandboxConfiguration,
     SandboxPolicy,
     SandboxPool,
+    SandboxPoolConfiguration,
     run_supervised,
     SupervisedExecutionRequest,
 )
@@ -31,8 +33,8 @@ async def main() -> None:
     backend = PodmanBackend(
         connection="podman-machine-default", image="docker.io/library/alpine:3.22"
     )
-    async with Sandbox(backend=backend) as sandbox:
-        async with SandboxPool(sandbox, size=2, policy=SandboxPolicy()) as pool:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
+        async with SandboxPool(SandboxPoolConfiguration(sandbox, size=2, policy=SandboxPolicy())) as pool:
             requests = [ExecutionRequest(argv=("echo", str(n))) for n in range(4)]
             results = await pool.map(requests)
             supervised = await run_supervised(
@@ -50,6 +52,8 @@ asyncio.run(main())
 
 A pool does not share state between its instances. Restarting is not a containment
 mechanism: every attempt still runs in its own verified boundary.
+
+::: isolattice.SandboxPoolConfiguration
 
 ::: isolattice.SandboxPool
 
@@ -76,6 +80,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     shutdown_on_signals,
 )
@@ -83,7 +88,7 @@ from isolattice import (
 
 async def serve(backend: PodmanBackend) -> None:
     async with shutdown_on_signals() as shutdown:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest()) as instance:
                 await instance.run(ExecutionRequest(argv=("sleep", "20")))
     if shutdown.received is not None:

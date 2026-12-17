@@ -6,7 +6,7 @@ argument; per-sandbox behaviour lives in the [policy reference](policies.md).
 
 ## Sandbox
 
-`Sandbox(*, backend, artifact_store=None, event_sink=None, staging_directory=None)`;
+`Sandbox(SandboxConfiguration(backend, artifact_store=None, event_sink=None, staging_directory=None, ...))`;
 see the [Sandbox API](../api/sandbox.md).
 
 | Argument | Default | Meaning |
@@ -19,7 +19,7 @@ see the [Sandbox API](../api/sandbox.md).
 ## Backends
 
 Select a built-in backend by constructing it and passing it to
-`Sandbox(backend=...)`. Container, namespace and AppContainer backends share the
+`SandboxConfiguration(backend=...)`. Container, namespace and AppContainer backends share the
 host or node kernel; the Windows Job Object backend is not a security boundary.
 See the [backends API](../api/backends.md).
 

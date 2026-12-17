@@ -9,6 +9,7 @@ from isolattice import (
     PodmanBackend,
     ResourceBudget,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -31,7 +32,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         required_capabilities=(Capability.INSTANCE_LIMITS,),
     )
     async with (
-        Sandbox(backend=backend) as sandbox,
+        Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         alone = await instance.run(FILL)

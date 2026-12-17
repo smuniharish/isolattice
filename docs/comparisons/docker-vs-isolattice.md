@@ -44,6 +44,6 @@ policy = SandboxPolicy(
 )
 ```
 
-Pass `backend` to `Sandbox(backend=...)` as in the
+Pass `backend` to `SandboxConfiguration(backend=...)` as in the
 [quickstart](../getting-started/quickstart.md). Docker containers share the host kernel;
 see [platform limitations](../security/platform-limitations.md).

@@ -25,6 +25,7 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -68,7 +69,7 @@ async def main(cgroup_root: str, home: str) -> None:
     )
     with tempfile.TemporaryDirectory(prefix="isolattice-") as directory:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             key = "workspace.tar"
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 probe = await instance.run(

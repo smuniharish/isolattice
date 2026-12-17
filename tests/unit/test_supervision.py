@@ -20,8 +20,10 @@ from isolattice import (
     RestartPolicy,
     Sandbox,
     SandboxBackendError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPool,
+    SandboxPoolConfiguration,
     SandboxStateError,
     SandboxTimeoutError,
     SupervisedExecutionRequest,
@@ -66,7 +68,10 @@ def _counter(path: Path, failures: int, code: int = 3) -> str:
 def test_pool_map_keeps_order_and_bounds_instances() -> None:
     async def check() -> None:
         backend = SessionFactory()
-        async with Sandbox(backend=backend) as sandbox, SandboxPool(sandbox, size=2) as pool:
+        async with (
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
+            SandboxPool(SandboxPoolConfiguration(sandbox, size=2)) as pool,
+        ):
             assert (pool.state, pool.instances) == ("open", 2)
             results = await pool.map(request(f"print({index})") for index in range(5))
             assert [result.stdout.strip() for result in results] == [
@@ -93,20 +98,22 @@ def test_pool_map_keeps_order_and_bounds_instances() -> None:
 )
 def test_pool_validates_configuration(kwargs: dict[str, object], error: type[Exception]) -> None:
     async def check() -> None:
-        async with Sandbox(backend=SessionFactory()) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=SessionFactory())) as sandbox:
             with pytest.raises(error):
-                SandboxPool(sandbox, **kwargs)  # type: ignore[arg-type]
+                SandboxPoolConfiguration(sandbox, **kwargs)  # type: ignore[arg-type]
 
     asyncio.run(check())
     with pytest.raises(TypeError, match="Sandbox"):
-        SandboxPool(object(), size=1)  # type: ignore[arg-type]
+        SandboxPoolConfiguration(object(), size=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="SandboxPoolConfiguration"):
+        SandboxPool(object())  # type: ignore[arg-type]
 
 
 def test_pool_admission_requires_open_and_bounds_waiters() -> None:
     async def check() -> None:
         backend = SessionFactory()
-        async with Sandbox(backend=backend) as sandbox:
-            pool = SandboxPool(sandbox, size=1, max_pending=0)
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
+            pool = SandboxPool(SandboxPoolConfiguration(sandbox, size=1, max_pending=0))
             with pytest.raises(SandboxStateError, match="not open"):
                 await pool.run(request("pass"))
             await pool.open()
@@ -132,8 +139,8 @@ def test_pool_admission_requires_open_and_bounds_waiters() -> None:
 def test_closing_the_pool_wakes_waiters_and_stops_running_work() -> None:
     async def check() -> None:
         backend = SessionFactory()
-        async with Sandbox(backend=backend) as sandbox:
-            pool = SandboxPool(sandbox, size=1)
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
+            pool = SandboxPool(SandboxPoolConfiguration(sandbox, size=1))
             await pool.open()
             running = asyncio.create_task(pool.run(request("import time; time.sleep(30)")))
             await backend.sessions[0].started.wait()
@@ -152,8 +159,8 @@ def test_closing_the_pool_wakes_waiters_and_stops_running_work() -> None:
 def test_unhealthy_instances_are_retired_replaced_and_reported() -> None:
     async def check() -> None:
         backend = SessionFactory()
-        sandbox = Sandbox(backend=backend)
-        pool = SandboxPool(sandbox, size=1)
+        sandbox = Sandbox(SandboxConfiguration(backend=backend))
+        pool = SandboxPool(SandboxPoolConfiguration(sandbox, size=1))
         await pool.open()
         backend.sessions[0].fail_termination = True
         with pytest.raises(TerminationVerificationError):
@@ -176,8 +183,8 @@ def test_unhealthy_instances_are_retired_replaced_and_reported() -> None:
 def test_failed_replacement_fails_the_empty_pool_closed() -> None:
     async def check() -> None:
         backend = SessionFactory(fail_at=1)
-        sandbox = Sandbox(backend=backend)
-        pool = SandboxPool(sandbox, size=1)
+        sandbox = Sandbox(SandboxConfiguration(backend=backend))
+        pool = SandboxPool(SandboxPoolConfiguration(sandbox, size=1))
         await pool.open()
         backend.sessions[0].fail_termination = True
         with pytest.raises(TerminationVerificationError):
@@ -198,8 +205,8 @@ def test_failed_replacement_fails_the_empty_pool_closed() -> None:
 def test_open_failure_closes_created_instances() -> None:
     async def check() -> None:
         backend = SessionFactory(fail_at=1)
-        async with Sandbox(backend=backend) as sandbox:
-            pool = SandboxPool(sandbox, size=3)
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
+            pool = SandboxPool(SandboxPoolConfiguration(sandbox, size=3))
             with pytest.raises(SandboxBackendError, match="preparation"):
                 await pool.open()
             assert (pool.state, pool.instances) == ("failed", 0)
@@ -212,7 +219,7 @@ def test_supervisor_restarts_failed_exits_with_backoff_events(tmp_path: Path) ->
     async def check() -> None:
         events = RecordingEventSink()
         async with (
-            Sandbox(backend=SessionFactory(), event_sink=events) as sandbox,
+            Sandbox(SandboxConfiguration(backend=SessionFactory(), event_sink=events)) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             supervised = await run_supervised(
@@ -243,7 +250,7 @@ def test_supervisor_restarts_failed_exits_with_backoff_events(tmp_path: Path) ->
 def test_supervisor_stops_when_restarts_are_exhausted_or_not_requested(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=SessionFactory()) as sandbox,
+            Sandbox(SandboxConfiguration(backend=SessionFactory())) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             exhausted = await run_supervised(
@@ -273,7 +280,7 @@ def test_supervisor_restarts_verified_timeouts_then_raises() -> None:
     async def check() -> None:
         events = RecordingEventSink()
         async with (
-            Sandbox(backend=SessionFactory(), event_sink=events) as sandbox,
+            Sandbox(SandboxConfiguration(backend=SessionFactory(), event_sink=events)) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
@@ -308,7 +315,7 @@ def test_uncertain_termination_is_never_restarted() -> None:
     async def check() -> None:
         events = RecordingEventSink()
         backend = SessionFactory()
-        sandbox = Sandbox(backend=backend, event_sink=events)
+        sandbox = Sandbox(SandboxConfiguration(backend=backend, event_sink=events))
         instance = await sandbox.create(SandboxCreateRequest())
         backend.sessions[0].fail_termination = True
         with pytest.raises(TerminationVerificationError):
@@ -326,7 +333,10 @@ def test_uncertain_termination_is_never_restarted() -> None:
 def test_supervisor_over_a_pool_continues_on_a_replacement(tmp_path: Path) -> None:
     async def check() -> None:
         backend = SessionFactory()
-        async with Sandbox(backend=backend) as sandbox, SandboxPool(sandbox, size=1) as pool:
+        async with (
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
+            SandboxPool(SandboxPoolConfiguration(sandbox, size=1)) as pool,
+        ):
             supervised = await run_supervised(
                 SupervisedExecutionRequest(
                     pool,
@@ -342,7 +352,7 @@ def test_supervisor_over_a_pool_continues_on_a_replacement(tmp_path: Path) -> No
 def test_supervisor_validates_arguments() -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=SessionFactory()) as sandbox,
+            Sandbox(SandboxConfiguration(backend=SessionFactory())) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(TypeError, match="runner"):

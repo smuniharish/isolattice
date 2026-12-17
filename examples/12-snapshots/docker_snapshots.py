@@ -11,6 +11,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -35,7 +36,7 @@ async def main(
     )
     with tempfile.TemporaryDirectory() as directory:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(
                     ExecutionRequest(

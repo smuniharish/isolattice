@@ -16,7 +16,7 @@ podman --connection podman-machine-default pull docker.io/library/alpine:3.22
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -24,7 +24,7 @@ async def main() -> None:
         connection="podman-machine-default", image="docker.io/library/alpine:3.22"
     )
     policy = SandboxPolicy()
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=("/bin/sh", "-c", "printf 'Hello from Isolattice\\n'"))

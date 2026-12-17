@@ -1,7 +1,7 @@
 # Events reference
 
 The runtime reports lifecycle transitions as `SandboxEvent` objects to the
-`EventSink` passed to `Sandbox(event_sink=...)`, by default a `LoggingEventSink` that
+`EventSink` passed to `SandboxConfiguration(event_sink=...)`, by default a `LoggingEventSink` that
 writes to the `isolattice` logger. See the [events API](../api/events.md) and
 [observability](../operations/observability.md).
 

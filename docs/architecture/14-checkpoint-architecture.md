@@ -41,7 +41,7 @@ The runtime seals an `EXECUTION_CHECKPOINT` manifest with format
 `backend-checkpoint` and publishes it to the artifact store. The manifest records
 the capturing environment from `Backend.artifact_environment()`: for Podman, the
 engine version, kernel, architecture, OCI runtime and its version, and the image
-ID. `Sandbox(artifact_secrets=...)` refuses to publish an archive that contains a
+ID. `SandboxConfiguration(artifact_secrets=...)` refuses to publish an archive that contains a
 configured secret.
 The optional signing configuration in the
 [snapshot architecture](13-snapshot-architecture.md) applies to checkpoints too.

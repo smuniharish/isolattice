@@ -1,5 +1,5 @@
 flowchart TD
-    Caller["Application constructs<br/>one backend instance"] --> Owner["Sandbox(backend=...)"]
+    Caller["Application constructs<br/>one backend instance"] --> Owner["SandboxConfiguration(backend=...)"]
     Owner --> Discover["discover(): BackendReport"]
     Owner --> Create["create(SandboxCreateRequest)"]
     Create --> Prepare["Backend.prepare"]

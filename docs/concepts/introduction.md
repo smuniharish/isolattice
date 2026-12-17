@@ -21,7 +21,7 @@ creation with `SandboxCapabilityError`. Nothing is quietly downgraded.
 | `ExecutionResult` | Exit code, bounded output, duration and a `TerminationReport`. |
 
 ```python
-async with Sandbox(backend=backend) as sandbox:
+async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         result = await instance.run(request)
 ```

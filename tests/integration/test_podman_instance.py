@@ -27,6 +27,7 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
@@ -78,7 +79,7 @@ def test_scratch_tmpfs_is_size_capped(podman_config: tuple[str, str]) -> None:
             termination=_TERMINATION,
         )
         async with (
-            Sandbox(backend=configured) as sandbox,
+            Sandbox(SandboxConfiguration(backend=configured)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             sandbox_id = instance.sandbox_id
@@ -117,7 +118,9 @@ def test_workspace_persists_and_snapshot_restores(
         key = "workspace.tar"
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         configured = PodmanBackend(connection=connection, image=image)
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 first_id = first.sandbox_id
                 assert first.workspace_path == "/workspace"
@@ -174,7 +177,7 @@ def test_rootless_instance_budget_is_rejected(
         evidence = report.capabilities[Capability.INSTANCE_LIMITS]
         assert evidence.state is CapabilityState.UNSUPPORTED
         assert "rootless" in evidence.detail
-        async with Sandbox(backend=configured) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=configured)) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="rootful"):
                 await sandbox.create(
                     SandboxCreateRequest(
@@ -194,7 +197,7 @@ def test_rootless_checkpoints_are_rejected(podman_config: tuple[str, str]) -> No
         configured = PodmanBackend(connection=connection, image=image)
         report = await configured.discover()
         assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.UNSUPPORTED
-        async with Sandbox(backend=configured) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=configured)) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="rootful"):
                 await sandbox.create(
                     SandboxCreateRequest(
@@ -232,7 +235,7 @@ def test_rootful_pod_budget_is_shared_by_executions(
             )
         )
         async with (
-            Sandbox(backend=configured) as sandbox,
+            Sandbox(SandboxConfiguration(backend=configured)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             sandbox_id = instance.sandbox_id
@@ -275,7 +278,9 @@ def test_rootful_checkpoint_restores_into_new_instance(
         report = await configured.discover()
         assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.LIMITED
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 source_id = source.sandbox_id
                 handle = await source.start(counter)
@@ -394,8 +399,10 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
         async with Sandbox(
-            backend=configured,
-            artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            SandboxConfiguration(
+                backend=configured,
+                artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            )
         ) as sandbox:
             if not established:
                 # Without --tcp-close the dump refuses established TCP and the workload runs on.
@@ -520,7 +527,9 @@ def test_restore_rejects_foreign_archive(
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(store_root))
         await store.publish(ArtifactPublication(key, archive, manifest))
         configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             async with await sandbox.create(
                 SandboxCreateRequest(
                     policy=SandboxPolicy(
@@ -562,7 +571,9 @@ def test_capped_workspace_is_enforced_persisted_and_snapshotted(
     async def check() -> None:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
         configured = PodmanBackend(connection=connection, image=image)
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 first_id = first.sandbox_id
                 filled = await first.run(fill)
@@ -617,8 +628,10 @@ def test_restore_can_keep_established_connections(
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
         async with Sandbox(
-            backend=configured,
-            artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            SandboxConfiguration(
+                backend=configured,
+                artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            )
         ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 source_id = source.sandbox_id
@@ -697,8 +710,10 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
 
         configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
         async with Sandbox(
-            backend=configured,
-            artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            SandboxConfiguration(
+                backend=configured,
+                artifact_store=LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path)),
+            )
         ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 instance_id = instance.sandbox_id

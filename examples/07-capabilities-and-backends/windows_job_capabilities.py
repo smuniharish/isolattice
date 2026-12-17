@@ -10,6 +10,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
@@ -18,7 +19,7 @@ from isolattice import (
 
 async def main(working_directory: Path) -> None:
     backend = WindowsJobBackend(working_directory=working_directory)
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         print(f"Backend: {report.name} (available: {report.available})")
         for capability, evidence in report.capabilities.items():

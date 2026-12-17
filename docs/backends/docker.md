@@ -45,7 +45,7 @@ reported as Podman, not as Docker Engine.
 ```python
 import asyncio
 
-from isolattice import DockerBackend, ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import DockerBackend, ExecutionRequest, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -54,7 +54,7 @@ async def main() -> None:
         image="docker.io/library/alpine:3.22",
     )
     policy = SandboxPolicy(memory_bytes=64 * 1024**2)
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "id -u")))
             print(result.stdout.decode(), end="")

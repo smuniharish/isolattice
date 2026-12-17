@@ -31,7 +31,7 @@ For files only, use [snapshots](snapshots.md) instead; they work on more backend
   Without root, discovery reports `CHECKPOINTS` unsupported and policies that require
   it fail closed. Windows and macOS clients have no such restriction.
 - `PodmanBackend(..., allow_rootful=True)`.
-- An artifact store: `Sandbox(artifact_store=...)`.
+- An artifact store: `SandboxConfiguration(artifact_store=...)`.
 - A policy that requires `Capability.CHECKPOINTS`. At `Sandbox.create()` the backend
   then checkpoints a throwaway hardened probe container to prove CRIU works, and fails
   closed if it does not.
@@ -50,6 +50,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -70,7 +71,7 @@ async def checkpoint_and_resume() -> bytes:
         allow_rootful=True,
     )
     store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
-    async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
             handle = await source.start(COUNTER)
             stream = handle.output()
@@ -102,7 +103,7 @@ What happens:
 2. The archive and its SHA-256 manifest are published under `key`, with an
    `artifact.published` event. The manifest records the capturing environment:
    Podman version, kernel, architecture, OCI runtime and its version, and image
-   ID. With `Sandbox(artifact_secrets=...)`, an archive containing a configured
+   ID. With `SandboxConfiguration(artifact_secrets=...)`, an archive containing a configured
    secret is refused before publication. Optional caller-configured signing applies to
    checkpoints as well as filesystem snapshots; see the
    [signing API](../api/signing.md).
@@ -186,7 +187,7 @@ between servers; archives up to 16 GiB are transferred and digest-checked.
 
 Checkpoints of large processes take time and space. `PodmanBackend(transfer_timeout=...)`
 (default 300 seconds) bounds checkpoint export and restore import. Archives are
-staged in `Sandbox(staging_directory=...)`: put it on storage that is private to the
+staged in `SandboxConfiguration(staging_directory=...)`: put it on storage that is private to the
 service, because staged checkpoints hold workload memory.
 
 ## Examples and design

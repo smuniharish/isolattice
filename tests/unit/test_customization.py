@@ -40,6 +40,7 @@ from isolattice import (
     ResourceController,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     TerminationDriver,
@@ -489,7 +490,9 @@ def test_sandbox_validators_refuse_before_backend_work() -> None:
     async def check() -> None:
         backend = FakeBackend(FakeSession())
         baseline = BaselinePolicyValidator(max_execution_timeout=10)
-        async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=backend, policy_validators=[baseline])
+        ) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="baseline"):
                 await sandbox.create(
                     SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=30))
@@ -499,7 +502,9 @@ def test_sandbox_validators_refuse_before_backend_work() -> None:
                 SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=5))
             )
             await instance.close()
-        async with Sandbox(backend=FakeBackend(FakeSession()), policy_validators=(Broken(),)) as s:
+        async with Sandbox(
+            SandboxConfiguration(backend=FakeBackend(FakeSession()), policy_validators=(Broken(),))
+        ) as s:
             with pytest.raises(SandboxCapabilityError, match="Broken failed") as raised:
                 await s.create(SandboxCreateRequest())
             assert isinstance(raised.value.__cause__, RuntimeError)
@@ -514,7 +519,9 @@ def test_admitting_validators_cannot_bypass_backend_refusal() -> None:
 
     async def check() -> None:
         backend = ReportBackend("strict")
-        async with Sandbox(backend=backend, policy_validators=[AdmitsAll()]) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=backend, policy_validators=[AdmitsAll()])
+        ) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="enforces nothing"):
                 await sandbox.create(SandboxCreateRequest())
 
@@ -525,8 +532,10 @@ def test_admitting_validators_cannot_bypass_backend_refusal() -> None:
 def test_sandbox_validator_argument_types(validators: object) -> None:
     with pytest.raises(TypeError, match="policy_validators"):
         Sandbox(
-            backend=FakeBackend(FakeSession()),
-            policy_validators=validators,  # pyrefly: ignore[bad-argument-type]
+            SandboxConfiguration(
+                backend=FakeBackend(FakeSession()),
+                policy_validators=validators,  # pyrefly: ignore[bad-argument-type]
+            )
         )
 
 

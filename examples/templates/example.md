@@ -48,7 +48,7 @@ also require `## Run` and `## Expected output`.
 
 ## Rules for scripts
 
-- Every script constructs a real backend, passes it to `Sandbox(backend=...)` and is
+- Every script constructs a real backend, passes it to `SandboxConfiguration(backend=...)` and is
   run as a separate process by a live test. Script names start with `podman_`,
   `windows_`, `linux_`, `docker_` or `kubernetes_`.
 - Scripts check measurable behavior and raise on any mismatch or unverified cleanup.

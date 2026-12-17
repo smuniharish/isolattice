@@ -39,7 +39,7 @@ instance budgets and CRIU checkpoints.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -48,7 +48,7 @@ async def main() -> None:
         image="docker.io/library/alpine:3.22",
     )
     policy = SandboxPolicy(scratch_bytes=16 * 1024**2)
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         if not report.available:
             raise RuntimeError(report.error)
@@ -161,6 +161,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -170,7 +171,7 @@ policy = SandboxPolicy(read_only_root=False)
 
 async def capture(backend: PodmanBackend) -> None:
     store = LocalArtifactStore(LocalArtifactStoreConfiguration("/var/lib/myapp/artifacts"))
-    async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             handle = await instance.start(
                 ExecutionRequest(argv=("/bin/sh", "-c", "echo tuned > /etc/tool.conf; sleep 60"))

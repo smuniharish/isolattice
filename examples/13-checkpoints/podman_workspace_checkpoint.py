@@ -18,6 +18,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -43,7 +44,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     with tempfile.TemporaryDirectory() as directory:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with (
-            Sandbox(backend=backend, artifact_store=store) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(COUNTER)

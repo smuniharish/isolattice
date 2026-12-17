@@ -24,6 +24,7 @@ from isolattice import (
     PodmanBackend,
     PythonExecutionRequest,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -76,7 +77,9 @@ async def main(connection: str, image: str, python: str, root: Path) -> None:
         execution_timeout=60,
     )
     async with (
-        Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
+        Sandbox(
+            SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+        ) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(

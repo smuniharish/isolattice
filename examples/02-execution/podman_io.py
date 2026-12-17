@@ -3,13 +3,22 @@
 import argparse
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxConfiguration,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main(connection: str, image: str) -> None:
     policy = SandboxPolicy(execution_timeout=60, stdout_limit=8, stderr_limit=4)
     async with (
-        Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
+        Sandbox(
+            SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+        ) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         first, second = await asyncio.gather(

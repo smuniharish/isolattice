@@ -7,10 +7,10 @@ import logging
 import os
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, NoReturn, Self
+from typing import TYPE_CHECKING, Literal, NoReturn, Self, cast
 
 from . import _artifacts
 from ._async import (
@@ -86,7 +86,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
     from types import TracebackType
 
-__all__ = ["ExecutionHandle", "Sandbox", "SandboxInstance"]
+__all__ = ["ExecutionHandle", "Sandbox", "SandboxConfiguration", "SandboxInstance"]
 
 _CHUNK_SIZE = 65536
 _DRAIN_TIMEOUT = 5.0
@@ -1590,74 +1590,75 @@ class SandboxInstance:
         return handle
 
 
-class Sandbox:
-    """Explicit async owner for instances of a selected backend."""
+@dataclass(frozen=True, slots=True)
+class SandboxConfiguration:
+    """Immutable configuration for a :class:`Sandbox` owner.
 
-    def __init__(
-        self,
-        *,
-        backend: Backend,
-        artifact_store: ArtifactStore | None = None,
-        artifact_signer: ArtifactSigner | None = None,
-        trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] | None = None,
-        require_signed_artifacts: bool = False,
-        event_sink: EventSink | None = None,
-        staging_directory: str | os.PathLike[str] | None = None,
-        policy_validators: Sequence[PolicyValidator] = (),
-        artifact_secrets: Sequence[str | bytes] = (),
-        max_instances: int | None = None,
-        resource_controller: ResourceController | None = None,
-        tenant: str = "default",
-    ) -> None:
-        """Own instances of ``backend``.
+    Attributes:
+        backend: The backend that prepares every instance.
+        artifact_store: Where snapshots and checkpoints are published; artifact
+            operations fail closed when it is omitted.
+        artifact_signer: Optional caller-owned signer used for every published
+            snapshot and checkpoint.
+        trusted_artifact_verifiers: Caller-configured verifiers keyed by their
+            explicit trusted key IDs, copied into a read-only mapping. Signed
+            artifacts always require a matching verifier, even when signatures are
+            not required for unsigned artifacts.
+        require_signed_artifacts: Reject unsigned artifacts during restore and
+            require a signer for publication.
+        event_sink: Receives lifecycle events; ``None`` uses :class:`LoggingEventSink`.
+        staging_directory: Parent of private per-operation staging directories,
+            normalized to a ``Path``; ``None`` uses the system temporary directory.
+            Staged checkpoints hold workload memory, so it must be as protected as
+            the workload.
+        policy_validators: Admission checks run in order by ``create()`` before
+            any backend work; any refusal or failure refuses the policy.
+        artifact_secrets: Values that must never leave in a snapshot or
+            checkpoint, normalized to unique ``bytes``. Each archive's raw bytes are
+            scanned before publication and refused if any value appears; encoded,
+            compressed or split copies are not detected. Never shown in ``repr``.
+        max_instances: The most instances this owner may hold at once.
+        resource_controller: Admits every instance's
+            :class:`~isolattice.ResourceClaim` before backend work.
+        tenant: The tenant this owner's claims are charged to.
 
-        Args:
-            backend: The backend that prepares every instance.
-            artifact_store: Where snapshots and checkpoints are published; artifact
-                operations fail closed when it is omitted.
-            artifact_signer: Optional caller-owned signer used for every published
-                snapshot and checkpoint.
-            trusted_artifact_verifiers: Caller-configured verifiers keyed by their
-                explicit trusted key IDs. Signed artifacts always require a matching
-                verifier, even when signatures are not required for unsigned artifacts.
-            require_signed_artifacts: Reject unsigned artifacts during restore and
-                require a signer for publication.
-            event_sink: Receives lifecycle events; defaults to :class:`LoggingEventSink`.
-            staging_directory: Parent of private per-operation staging directories;
-                defaults to the system temporary directory. Staged checkpoints hold
-                workload memory, so it must be as protected as the workload.
-            policy_validators: Admission checks run in order by ``create()`` before
-                any backend work; any refusal or failure refuses the policy.
-            artifact_secrets: Values that must never leave in a snapshot or
-                checkpoint. Each archive's raw bytes are scanned before
-                publication and refused if any value appears; encoded, compressed
-                or split copies are not detected.
-            max_instances: The most instances this owner may hold at once.
-            resource_controller: Admits every instance's
-                :class:`~isolattice.ResourceClaim` before backend work.
-            tenant: The tenant this owner's claims are charged to.
+    Raises:
+        TypeError: If a field has the wrong type.
+        ValueError: If trusted verifier IDs do not match, required verification has
+            no trusted keys, or a secret, limit or tenant is out of range.
+    """
 
-        Raises:
-            TypeError: If an argument has the wrong type.
-            ValueError: If trusted verifier IDs do not match or required verification
-                has no trusted keys.
-        """
-        if not isinstance(backend, Backend):
+    backend: Backend
+    artifact_store: ArtifactStore | None = None
+    artifact_signer: ArtifactSigner | None = None
+    trusted_artifact_verifiers: Mapping[str, ArtifactVerifier] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    require_signed_artifacts: bool = False
+    event_sink: EventSink | None = None
+    staging_directory: str | os.PathLike[str] | None = None
+    policy_validators: Sequence[PolicyValidator] = ()
+    artifact_secrets: Sequence[str | bytes] = field(default=(), repr=False)
+    max_instances: int | None = None
+    resource_controller: ResourceController | None = None
+    tenant: str = "default"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.backend, Backend):
             raise TypeError("backend must be a Backend")
-        if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
+        if self.artifact_store is not None and not isinstance(self.artifact_store, ArtifactStore):
             raise TypeError("artifact_store must be an ArtifactStore")
-        if artifact_signer is not None and not isinstance(artifact_signer, ArtifactSigner):
+        signer = self.artifact_signer
+        if signer is not None and not isinstance(signer, ArtifactSigner):
             raise TypeError("artifact_signer must be an ArtifactSigner")
-        if artifact_signer is not None:
-            ArtifactSignature(artifact_signer.algorithm, artifact_signer.key_id, b"metadata")
-        if trusted_artifact_verifiers is not None and not isinstance(
-            trusted_artifact_verifiers, Mapping
-        ):
+        if signer is not None:
+            ArtifactSignature(signer.algorithm, signer.key_id, b"metadata")
+        if not isinstance(self.trusted_artifact_verifiers, Mapping):
             raise TypeError("trusted_artifact_verifiers must be a mapping")
-        if not isinstance(require_signed_artifacts, bool):
+        if not isinstance(self.require_signed_artifacts, bool):
             raise TypeError("require_signed_artifacts must be a bool")
         verifiers: dict[str, ArtifactVerifier] = {}
-        for key_id, verifier in (trusted_artifact_verifiers or {}).items():
+        for key_id, verifier in self.trusted_artifact_verifiers.items():
             if not isinstance(key_id, str) or not isinstance(verifier, ArtifactVerifier):
                 raise TypeError(
                     "trusted artifact verifiers must map string IDs to ArtifactVerifier"
@@ -1666,24 +1667,26 @@ class Sandbox:
                 raise ValueError("trusted verifier mapping keys must match verifier key_id values")
             ArtifactSignature(verifier.algorithm, key_id, b"metadata")
             verifiers[key_id] = verifier
-        if require_signed_artifacts and not verifiers:
+        if self.require_signed_artifacts and not verifiers:
             raise ValueError("required signed artifacts need at least one trusted verifier")
-        if event_sink is not None and not isinstance(event_sink, EventSink):
+        if self.event_sink is not None and not isinstance(self.event_sink, EventSink):
             raise TypeError("event_sink must be an EventSink")
-        if staging_directory is not None and not isinstance(staging_directory, (str, os.PathLike)):
+        staging = self.staging_directory
+        if staging is not None and not isinstance(staging, (str, os.PathLike)):
             raise TypeError("staging_directory must be a path")
-        if isinstance(policy_validators, (str, bytes)) or not isinstance(
-            policy_validators, Sequence
+        if isinstance(self.policy_validators, (str, bytes)) or not isinstance(
+            self.policy_validators, Sequence
         ):
             raise TypeError("policy_validators must be a sequence of PolicyValidator")
-        validators = tuple(policy_validators)
+        validators = tuple(self.policy_validators)
         if not all(isinstance(validator, PolicyValidator) for validator in validators):
             raise TypeError("policy_validators must contain PolicyValidator instances")
-        self._policy_validators = validators
-        if isinstance(artifact_secrets, (str, bytes)) or not isinstance(artifact_secrets, Sequence):
+        if isinstance(self.artifact_secrets, (str, bytes)) or not isinstance(
+            self.artifact_secrets, Sequence
+        ):
             raise TypeError("artifact_secrets must be a sequence of str or bytes")
         secrets: list[bytes] = []
-        for secret in artifact_secrets:
+        for secret in self.artifact_secrets:
             if not isinstance(secret, (str, bytes)):
                 raise TypeError("artifact_secrets must contain str or bytes values")
             data = secret.encode() if isinstance(secret, str) else bytes(secret)
@@ -1694,38 +1697,69 @@ class Sandbox:
             secrets.append(data)
         if len(secrets) > _MAX_ARTIFACT_SECRETS:
             raise ValueError(f"at most {_MAX_ARTIFACT_SECRETS} artifact secrets are supported")
-        self._artifact_secrets = tuple(dict.fromkeys(secrets))
-        if max_instances is not None and (type(max_instances) is not int or max_instances < 1):
+        limit = self.max_instances
+        if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("max_instances must be a positive integer or None")
-        self._max_instances = max_instances
+        controller = self.resource_controller
+        if controller is not None and not isinstance(controller, ResourceController):
+            raise TypeError("resource_controller must be a ResourceController")
+        object.__setattr__(self, "tenant", validate_tenant(self.tenant))
+        object.__setattr__(self, "trusted_artifact_verifiers", MappingProxyType(verifiers))
+        object.__setattr__(self, "staging_directory", None if staging is None else Path(staging))
+        object.__setattr__(self, "policy_validators", validators)
+        object.__setattr__(self, "artifact_secrets", tuple(dict.fromkeys(secrets)))
+
+
+class Sandbox:
+    """Explicit async owner for instances of a selected backend."""
+
+    def __init__(self, configuration: SandboxConfiguration, /) -> None:
+        """Own instances of ``configuration.backend``.
+
+        Args:
+            configuration: The validated backend, artifact, admission and telemetry
+                settings this owner uses for its whole lifetime.
+
+        Raises:
+            TypeError: If ``configuration`` is not a ``SandboxConfiguration``.
+        """
+        if not isinstance(configuration, SandboxConfiguration):
+            raise TypeError("configuration must be a SandboxConfiguration")
+        self._configuration = configuration
+        self._policy_validators = tuple(configuration.policy_validators)
+        self._artifact_secrets = cast("tuple[bytes, ...]", configuration.artifact_secrets)
+        self._max_instances = configuration.max_instances
         self._admissions: dict[str, _Admission] = {}
         self._uncertain_admissions: dict[str, _UncertainAdmission] = {}
         self._pending_instances: set[SandboxInstance] = set()
         self._pending_claims: dict[ResourceClaim, float] = {}
         self._pending_claim_releases: dict[ResourceClaim, asyncio.Task[None]] = {}
         self._admission_cleanups: dict[asyncio.Task[None], SandboxInstance] = {}
-        if resource_controller is not None and not isinstance(
-            resource_controller, ResourceController
-        ):
-            raise TypeError("resource_controller must be a ResourceController")
-        self._resource_controller = resource_controller
-        self._tenant = validate_tenant(tenant)
-        self._backend = backend
-        self._artifact_store = artifact_store
-        self._artifact_signer = artifact_signer
-        self._trusted_artifact_verifiers = MappingProxyType(verifiers)
-        self._require_signed_artifacts = require_signed_artifacts
-        self._event_sink = event_sink if event_sink is not None else LoggingEventSink()
-        self._staging_directory = None if staging_directory is None else Path(staging_directory)
+        self._resource_controller = configuration.resource_controller
+        self._tenant = configuration.tenant
+        self._backend = configuration.backend
+        self._artifact_store = configuration.artifact_store
+        self._artifact_signer = configuration.artifact_signer
+        self._trusted_artifact_verifiers = configuration.trusted_artifact_verifiers
+        self._require_signed_artifacts = configuration.require_signed_artifacts
+        sink = configuration.event_sink
+        self._event_sink = sink if sink is not None else LoggingEventSink()
+        staging = configuration.staging_directory
+        self._staging_directory = None if staging is None else Path(staging)
         self._instances: set[SandboxInstance] = set()
         self._lock = asyncio.Lock()
         self._state = "open"
         self._close_task: asyncio.Task[None] | None = None
 
+    @property
+    def configuration(self) -> SandboxConfiguration:
+        """The immutable configuration this owner was created with."""
+        return self._configuration
+
     def _require_store(self) -> ArtifactStore:
         if self._artifact_store is None:
             raise SandboxCapabilityError(
-                "snapshots and checkpoints require Sandbox(artifact_store=...)"
+                "snapshots and checkpoints require SandboxConfiguration(artifact_store=...)"
             )
         return self._artifact_store
 

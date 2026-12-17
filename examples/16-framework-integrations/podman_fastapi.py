@@ -14,6 +14,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxInstance,
     SandboxPolicy,
@@ -31,7 +32,7 @@ def create_app(backend: Backend) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         nonlocal instance
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as owned_instance,
         ):
             instance = owned_instance

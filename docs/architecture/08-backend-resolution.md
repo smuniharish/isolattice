@@ -2,7 +2,7 @@
 
 ## Explicit selection
 
-The application constructs one backend and passes it to `Sandbox(backend=...)`. There
+The application constructs one backend and passes it to `SandboxConfiguration(backend=...)`. There
 is no automatic backend selection, ranking, fallback chain or plugin discovery. A
 backend that cannot enforce the policy rejects it; Isolattice never retries on a
 different or weaker backend.
@@ -15,7 +15,7 @@ Applications that support several environments choose explicitly, for example by
 configuration, and can call `discover()` first to check availability and evidence:
 
 ```python
-async with Sandbox(backend=configured_backend) as sandbox:
+async with Sandbox(SandboxConfiguration(backend=configured_backend)) as sandbox:
     (report,) = await sandbox.discover()
     if not report.available:
         raise RuntimeError(report.error)

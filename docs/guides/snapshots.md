@@ -20,7 +20,7 @@ support neither kind.
 
 ## Choose an artifact store
 
-Snapshots need `Sandbox(artifact_store=...)`; without one, `snapshot()` and
+Snapshots need `SandboxConfiguration(artifact_store=...)`; without one, `snapshot()` and
 `create()` with `SandboxCreateRequest(workspace_snapshot=...)` raise `SandboxCapabilityError`.
 
 ```python
@@ -29,11 +29,12 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
 )
 
 store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
 backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
-sandbox = Sandbox(backend=backend, artifact_store=store)
+sandbox = Sandbox(SandboxConfiguration(backend=backend, artifact_store=store))
 ```
 
 | Store | Use |
@@ -42,7 +43,7 @@ sandbox = Sandbox(backend=backend, artifact_store=store)
 | `S3ArtifactStore(S3ArtifactStoreConfiguration(bucket=...))` | A bucket on an endpoint enforcing conditional writes and deletes; install `isolattice[s3]` |
 | Your own `ArtifactStore` | See [custom integrations](custom-integrations.md#custom-artifact-store) |
 
-Archives are staged in `Sandbox(staging_directory=...)`, which defaults to the system
+Archives are staged in `SandboxConfiguration(staging_directory=...)`, which defaults to the system
 temporary directory. The local store copies them into its own storage; provide
 enough space for both staging and the stored archive.
 
@@ -60,7 +61,7 @@ public-key verifier when authentic artifacts are required:
 ```python
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from isolattice import Sandbox
+from isolattice import Sandbox, SandboxConfiguration
 from isolattice.signing import (
     Ed25519ArtifactSigner,
     Ed25519ArtifactVerifier,
@@ -75,13 +76,13 @@ def signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     verifier = Ed25519ArtifactVerifier(
         Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
-    return Sandbox(
+    return Sandbox(SandboxConfiguration(
         backend=backend,
         artifact_store=store,
         artifact_signer=signer,
         trusted_artifact_verifiers={verifier.key_id: verifier},
         require_signed_artifacts=True,
-    )
+    ))
 ```
 
 Isolattice never creates or persists keys. Present signatures are always verified;

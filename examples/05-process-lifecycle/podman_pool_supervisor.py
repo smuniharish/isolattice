@@ -19,9 +19,11 @@ from isolattice import (
     RecordingEventSink,
     RestartPolicy,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxPool,
+    SandboxPoolConfiguration,
     ShellExecutionRequest,
     SupervisedExecutionRequest,
     run_supervised,
@@ -39,7 +41,9 @@ async def main(connection: str, image: str) -> None:
     events = RecordingEventSink(capacity=200)
     policy = SandboxPolicy(execution_timeout=120)
     async with Sandbox(
-        backend=PodmanBackend(connection=connection, image=image), event_sink=events
+        SandboxConfiguration(
+            backend=PodmanBackend(connection=connection, image=image), event_sink=events
+        )
     ) as sandbox:
         requests = [
             ExecutionRequest.shell(
@@ -47,7 +51,7 @@ async def main(connection: str, image: str) -> None:
             )
             for task in range(6)
         ]
-        async with SandboxPool(sandbox, size=2, policy=policy) as pool:
+        async with SandboxPool(SandboxPoolConfiguration(sandbox, size=2, policy=policy)) as pool:
             results = await pool.map(requests)
             print(f"Pool size: {pool.instances}")
         outputs = [result.stdout.decode().strip() for result in results]

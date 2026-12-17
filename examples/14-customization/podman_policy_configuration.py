@@ -3,7 +3,7 @@
 A ``TomlConfigurationProvider`` reads named ``SandboxPolicy`` values from a file and
 refuses the whole file on any unknown key or invalid value. A baseline
 ``PolicyValidator`` is loaded with ``load_trusted_plugin``, which imports only
-references on an explicit allowlist. ``Sandbox(policy_validators=...)`` runs it
+references on an explicit allowlist. ``SandboxConfiguration(policy_validators=...)`` runs it
 before any backend work, so a policy weaker than the baseline is refused up front.
 ``select_backend`` probes the candidate backends concurrently and returns the first
 one whose report satisfies the policy. The chosen backend still validates and
@@ -25,6 +25,7 @@ from isolattice import (
     PolicyValidator,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     ShellExecutionRequest,
     TomlConfigurationProvider,
@@ -82,7 +83,9 @@ async def main(connection: str, image: str) -> None:
     backend = await select_backend(untrusted, [missing, real])
     print(f"Selected the reachable backend: {backend is real}")
 
-    async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
+    async with Sandbox(
+        SandboxConfiguration(backend=backend, policy_validators=[baseline])
+    ) as sandbox:
         try:
             await sandbox.create(SandboxCreateRequest(policy=loose))
         except SandboxCapabilityError as error:

@@ -26,6 +26,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxBackendError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -65,7 +66,9 @@ async def rejected(url: str, token: str) -> bool:
     """Return whether the server refuses to create a session for ``token``."""
     try:
         async with (
-            Sandbox(backend=RemoteBackend([RemoteEndpoint(url, token)])) as sandbox,
+            Sandbox(
+                SandboxConfiguration(backend=RemoteBackend([RemoteEndpoint(url, token)]))
+            ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())),
         ):
             return False
@@ -90,7 +93,7 @@ async def main(connection: str, image: str) -> None:
         async with server:
             backend = RemoteBackend([RemoteEndpoint(server.url, valid)])
             async with (
-                Sandbox(backend=backend) as sandbox,
+                Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
             ):
                 result = await instance.run(ExecutionRequest(argv=("/bin/echo", "signed:hello")))

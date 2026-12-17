@@ -6,10 +6,10 @@ Isolattice reports lifecycle events through an `EventSink`. Pass one to
 ```python
 import logging
 
-from isolattice import LoggingEventSink, Sandbox
+from isolattice import LoggingEventSink, Sandbox, SandboxConfiguration
 
 logging.basicConfig(level=logging.INFO)
-sandbox = Sandbox(backend=backend, event_sink=LoggingEventSink())
+sandbox = Sandbox(SandboxConfiguration(backend=backend, event_sink=LoggingEventSink()))
 ```
 
 `LoggingEventSink` writes to the `isolattice` logger, or a logger you pass. It
@@ -69,7 +69,7 @@ from opentelemetry import metrics
 from isolattice.otel import OpenTelemetryMetricsEventSink
 
 event_sink = OpenTelemetryMetricsEventSink(metrics.get_meter("my-service.isolattice"))
-sandbox = Sandbox(backend=backend, event_sink=event_sink)
+sandbox = Sandbox(SandboxConfiguration(backend=backend, event_sink=event_sink))
 ```
 
 Configure the OpenTelemetry SDK provider, metric reader and exporter in the

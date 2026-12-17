@@ -11,6 +11,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -54,7 +55,7 @@ async def main(
         executable=executable,
         workload="job",
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         if not report.available:
             raise RuntimeError(f"Kubernetes Job backend is unavailable: {report.error}")

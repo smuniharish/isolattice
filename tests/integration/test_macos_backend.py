@@ -28,6 +28,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxExecutionError,
     SandboxPolicy,
@@ -112,7 +113,7 @@ def test_discovery_verifies_the_profile_on_this_host(backend: MacOSSeatbeltBacke
 def test_commands_exit_codes_stdin_and_environment(backend: MacOSSeatbeltBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             echoed = await instance.run(ExecutionRequest(argv=("echo", "hello")))
@@ -167,7 +168,7 @@ def test_profile_denies_host_access(backend: MacOSSeatbeltBackend, tmp_path: Pat
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(code))
@@ -196,7 +197,7 @@ def test_executables_outside_the_read_paths_are_rejected(
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True))) as instance,
         ):
             created = await instance.run(
@@ -236,7 +237,7 @@ def test_timeout_graceful_and_forced_termination(backend: MacOSSeatbeltBackend) 
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
@@ -287,7 +288,7 @@ def test_orphaned_workload_is_killed_by_verified_identity(
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(python(code))
@@ -308,14 +309,17 @@ def test_caller_crash_kills_the_workload(state: Path) -> None:
     driver = textwrap.dedent(
         f"""
         import asyncio
-        from isolattice import ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxCreateRequest
+        from isolattice import (
+            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxConfiguration,
+            SandboxCreateRequest,
+        )
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
         async def main():
             backend = MacOSSeatbeltBackend(
                 read_only_paths=(*DEFAULT_READ_ONLY_PATHS, {PREFIX!r}),
                 state_directory={str(state)!r},
             )
-            sandbox = Sandbox(backend=backend)
+            sandbox = Sandbox(SandboxConfiguration(backend=backend))
             instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(ExecutionRequest(argv=(
                 {PYTHON!r}, "-I", "-S", "-c",
@@ -348,7 +352,8 @@ def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
         f"""
         import asyncio, signal
         from isolattice import (
-            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxCreateRequest,
+            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxConfiguration,
+            SandboxCreateRequest,
             shutdown_on_signals,
         )
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
@@ -359,7 +364,7 @@ def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
             )
             async with (
                 shutdown_on_signals() as shutdown,
-                Sandbox(backend=backend) as sandbox,
+                Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
                 await sandbox.create(SandboxCreateRequest()) as instance,
             ):
                 handle = await instance.start(ExecutionRequest(argv=(
@@ -405,7 +410,7 @@ def test_workspace_persists_and_snapshots_restore(
     store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path / "artifacts"))
 
     async def check() -> None:
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=workspace)) as first:
                 assert first.workspace_path == "/workspace"
                 await first.run(
@@ -439,7 +444,7 @@ def test_workspace_persists_and_snapshots_restore(
 
 def test_unenforceable_policies_fail_closed(backend: MacOSSeatbeltBackend) -> None:
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             for bad, message in (
                 (policy(network=NetworkAccess.ENABLED), "network=NONE"),
                 (policy(read_only_root=False), "read-only host"),

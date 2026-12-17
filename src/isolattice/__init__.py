@@ -108,7 +108,7 @@ from .resolution import (
     policy_compatibility,
     select_backend,
 )
-from .runtime import ExecutionHandle, Sandbox, SandboxInstance
+from .runtime import ExecutionHandle, Sandbox, SandboxConfiguration, SandboxInstance
 from .s3 import S3ArtifactStore, S3ArtifactStoreConfiguration, S3Credentials
 from .shutdown import ShutdownSignals, default_shutdown_signals, shutdown_on_signals
 from .storage import (
@@ -125,6 +125,7 @@ from .supervision import (
     FailedAttempt,
     RestartPolicy,
     SandboxPool,
+    SandboxPoolConfiguration,
     SupervisedExecutionRequest,
     SupervisedResult,
     run_supervised,
@@ -233,6 +234,7 @@ __all__ = [
     "SandboxArtifactError",
     "SandboxBackendError",
     "SandboxCapabilityError",
+    "SandboxConfiguration",
     "SandboxCreateRequest",
     "SandboxDiagnostics",
     "SandboxError",
@@ -242,6 +244,7 @@ __all__ = [
     "SandboxInstance",
     "SandboxPolicy",
     "SandboxPool",
+    "SandboxPoolConfiguration",
     "SandboxQuotaError",
     "SandboxStateError",
     "SandboxTerminationError",

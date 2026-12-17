@@ -270,12 +270,12 @@ Backend rules:
 ## Use it
 
 ```python
-from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest
+from isolattice import ExecutionRequest, Sandbox, SandboxConfiguration, SandboxCreateRequest
 
 
 async def run_on_example(engine: Engine) -> int:
     policy = SandboxPolicy()
-    async with Sandbox(backend=ExampleBackend(engine)) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=ExampleBackend(engine))) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/true",)))
             return result.exit_code

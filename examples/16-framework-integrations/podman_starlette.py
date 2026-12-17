@@ -23,6 +23,7 @@ from isolattice import (
     PodmanBackend,
     PythonExecutionRequest,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxInstance,
     SandboxPolicy,
@@ -52,7 +53,7 @@ def create_app(backend: Backend, python: str, *, concurrency: int = 2) -> Starle
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[State]:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60))
             ) as instance,

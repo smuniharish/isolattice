@@ -26,6 +26,7 @@ from isolattice import (
     S3ArtifactStoreConfiguration,
     Sandbox,
     SandboxArtifactError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
@@ -336,7 +337,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
     async def check() -> None:
         store = _store(s3_config, s3_prefix)
         backend = PodmanBackend(connection=connection, image=image)
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 written = await first.run(
                     ExecutionRequest(
@@ -396,11 +397,13 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
         store = _store(s3_config, s3_prefix)
         backend = PodmanBackend(connection=connection, image=image)
         async with Sandbox(
-            backend=backend,
-            artifact_store=store,
-            artifact_signer=signer,
-            trusted_artifact_verifiers={verifier.key_id: verifier},
-            require_signed_artifacts=True,
+            SandboxConfiguration(
+                backend=backend,
+                artifact_store=store,
+                artifact_signer=signer,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+            )
         ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 written = await source.run(
@@ -425,7 +428,9 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
                 )
                 assert result.stdout == b"signed"
 
-            async with Sandbox(backend=backend, artifact_store=store) as untrusted:
+            async with Sandbox(
+                SandboxConfiguration(backend=backend, artifact_store=store)
+            ) as untrusted:
                 with pytest.raises(SandboxArtifactError, match="not trusted"):
                     await untrusted.create(
                         SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")

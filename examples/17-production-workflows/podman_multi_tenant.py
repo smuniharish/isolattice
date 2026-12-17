@@ -18,6 +18,7 @@ from isolattice import (
     PodmanBackend,
     QuotaResourceController,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxQuotaError,
@@ -33,8 +34,12 @@ async def main(connection: str, image: str) -> None:
     quotas = QuotaResourceController(max_instances=2, max_memory_bytes=256 * MIB)
     backend = PodmanBackend(connection=connection, image=image)
     async with (
-        Sandbox(backend=backend, resource_controller=quotas, tenant="acme") as acme,
-        Sandbox(backend=backend, resource_controller=quotas, tenant="globex") as globex,
+        Sandbox(
+            SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="acme")
+        ) as acme,
+        Sandbox(
+            SandboxConfiguration(backend=backend, resource_controller=quotas, tenant="globex")
+        ) as globex,
     ):
         async with (
             await acme.create(SandboxCreateRequest(policy=POLICY)) as first,

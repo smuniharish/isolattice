@@ -17,6 +17,7 @@ from isolattice import (
     FanOutEventSink,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -58,7 +59,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     backend = PodmanBackend(connection=connection, image=image, allow_rootful=allow_rootful)
     try:
         async with (
-            Sandbox(backend=backend, event_sink=sink) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend, event_sink=sink)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
         ):
             await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "echo token=s3cr3t")))

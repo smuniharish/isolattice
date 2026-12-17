@@ -31,6 +31,7 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxExecutionError,
     SandboxInstance,
@@ -146,7 +147,7 @@ def test_discovery_reports_enforced_capabilities(backend: LinuxNamespaceBackend)
 def test_workload_identity_has_no_privileges(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(
@@ -187,7 +188,7 @@ def test_filesystem_is_read_only_and_private(
 
         async def check() -> None:
             async with (
-                Sandbox(backend=backend) as sandbox,
+                Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
             ):
                 result = await instance.run(shell(script))
@@ -228,7 +229,7 @@ def _check_landlock_denies_writes(linux_cgroup_root: str, tmp_path: Path, expose
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(
@@ -260,7 +261,7 @@ def test_network_is_isolated(backend: LinuxNamespaceBackend) -> None:
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(code))
@@ -292,7 +293,7 @@ def test_seccomp_denies_namespace_and_mount_syscalls(backend: LinuxNamespaceBack
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(code))
@@ -311,7 +312,7 @@ def test_environment_stdin_and_working_directory(
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(
@@ -347,7 +348,7 @@ def test_environment_stdin_and_working_directory(
 def test_missing_executable_is_a_start_error(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxExecutionError, match="not found"):
@@ -361,7 +362,7 @@ def test_missing_executable_is_a_start_error(backend: LinuxNamespaceBackend) -> 
 def test_descendants_die_with_the_root(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(shell("sleep 300 & sleep 300 & echo started"))
@@ -422,7 +423,7 @@ def test_daemonized_respawning_and_pooled_descendants_are_contained(
         return line, report
 
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy())) as instance:
                 daemon = await instance.run(python(DAEMON))
                 assert daemon.exit_code == 0, daemon.stderr
@@ -449,7 +450,7 @@ def test_daemonized_respawning_and_pooled_descendants_are_contained(
 
 def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy())) as instance:
                 with pytest.raises(SandboxTimeoutError) as raised:
                     await instance.run(shell("sleep 300 & sleep 300", timeout=1))
@@ -487,7 +488,7 @@ def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend)
 def test_cgroup_freeze_pauses_and_termination_thaws(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=policy(execution_timeout=120))
             ) as instance,
@@ -525,7 +526,7 @@ def test_memory_cpu_and_process_budgets(backend: LinuxNamespaceBackend) -> None:
         """
 
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy(memory_bytes=64 << 20))
             ) as instance:
@@ -551,7 +552,7 @@ def test_memory_cpu_and_process_budgets(backend: LinuxNamespaceBackend) -> None:
 def test_scratch_space_is_capped(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(
                     policy=policy(
@@ -572,7 +573,7 @@ def test_scratch_space_is_capped(backend: LinuxNamespaceBackend) -> None:
 def test_scratch_inode_count_is_capped(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(
                     policy=policy(
@@ -595,7 +596,7 @@ def test_instance_budget_is_shared(backend: LinuxNamespaceBackend) -> None:
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(
                     policy=policy(
@@ -625,7 +626,7 @@ def test_workspace_persists_and_snapshots_restore(
     store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
 
     async def check() -> None:
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=workspace)) as first:
                 assert first.workspace_path == "/workspace"
                 await first.run(
@@ -649,7 +650,7 @@ def test_workspace_persists_and_snapshots_restore(
 
 def test_unenforceable_policies_fail_closed(backend: LinuxNamespaceBackend) -> None:
     async def check() -> None:
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             for bad, message in (
                 (policy(network=NetworkAccess.ENABLED), "network=NONE"),
                 (policy(read_only_root=False), "read-only root"),
@@ -673,7 +674,7 @@ def test_unenforceable_policies_fail_closed(backend: LinuxNamespaceBackend) -> N
 def test_cleanup_leaves_no_cgroups_or_state(backend: LinuxNamespaceBackend, tmp_path: Path) -> None:
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True))) as instance,
         ):
             await instance.run(shell("chmod 000 /workspace; mkdir /tmp/x"))
@@ -689,11 +690,12 @@ def test_caller_crash_kills_the_contained_tree(linux_cgroup_root: str) -> None:
         f"""
         import asyncio
         from isolattice import (
-            ExecutionRequest, LinuxNamespaceBackend, Sandbox, SandboxCreateRequest,
+            ExecutionRequest, LinuxNamespaceBackend, Sandbox, SandboxConfiguration,
+            SandboxCreateRequest,
         )
         async def main():
             backend = LinuxNamespaceBackend(cgroup_root={linux_cgroup_root!r})
-            sandbox = Sandbox(backend=backend)
+            sandbox = Sandbox(SandboxConfiguration(backend=backend))
             instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(ExecutionRequest(
                 argv=("/bin/sh", "-c", "sleep 300 & echo $! ; sleep 300")))
@@ -830,7 +832,7 @@ def test_usage_reads_the_cgroup_of_the_whole_tree(backend: LinuxNamespaceBackend
 
     async def check() -> None:
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=policy(memory_bytes=256 << 20, process_limit=16))
             ) as instance,

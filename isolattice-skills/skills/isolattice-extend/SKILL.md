@@ -30,10 +30,10 @@ named loader imports only references explicitly allowlisted by the caller.
 
 | Extension point | Subclass | Pass it to |
 | --- | --- | --- |
-| Artifact storage | `isolattice.ArtifactStore` | `Sandbox(artifact_store=...)` |
-| Lifecycle events | `isolattice.EventSink` | `Sandbox(event_sink=...)` |
+| Artifact storage | `isolattice.ArtifactStore` | `SandboxConfiguration(artifact_store=...)` |
+| Lifecycle events | `isolattice.EventSink` | `SandboxConfiguration(event_sink=...)` |
 | Engine client processes | `isolattice.CommandRunner` | `PodmanBackend`, `DockerBackend` or `KubernetesBackend` (`runner=...`) |
-| Isolation technology | `isolattice.Backend`, `BackendSession`, `TerminationDriver` | `Sandbox(backend=...)` |
+| Isolation technology | `isolattice.Backend`, `BackendSession`, `TerminationDriver` | `SandboxConfiguration(backend=...)` |
 
 ## Workflow
 

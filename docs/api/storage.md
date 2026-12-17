@@ -20,12 +20,13 @@ from isolattice import (
     S3ArtifactStore,
     S3ArtifactStoreConfiguration,
     Sandbox,
+    SandboxConfiguration,
 )
 
 local_store = LocalArtifactStore(LocalArtifactStoreConfiguration("artifacts"))
-local = Sandbox(backend=backend, artifact_store=local_store)
+local = Sandbox(SandboxConfiguration(backend=backend, artifact_store=local_store))
 remote_store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="sandbox-artifacts"))
-remote = Sandbox(backend=backend, artifact_store=remote_store)
+remote = Sandbox(SandboxConfiguration(backend=backend, artifact_store=remote_store))
 ```
 
 `S3ArtifactStore` needs the `s3` extra, and Ed25519 implementations need

@@ -37,7 +37,7 @@ running. After it exits, list leftovers by label, for example
 
 | Error | Cause |
 | --- | --- |
-| `snapshots and checkpoints require Sandbox(artifact_store=...)` | No artifact store was given. |
+| `snapshots and checkpoints require SandboxConfiguration(artifact_store=...)` | No artifact store was given. |
 | `artifact ... already exists` | Keys are write-once; choose a new key. |
 | `artifact archive does not match its integrity manifest` | The stored archive changed after publication. Treat the store as tampered with. |
 | `cold snapshots require no active executions` | Wait for executions to finish before `snapshot()`. |

@@ -63,6 +63,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -74,7 +75,7 @@ policy = SandboxPolicy(
 )
 backend = PodmanBackend(connection="podman-machine-default", image="python:3.14-slim")
 async with (
-    Sandbox(backend=backend) as sandbox,
+    Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
     await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
 ):
     result = await instance.run(ExecutionRequest(argv=("python", "-c", "print(6 * 7)")))
@@ -114,7 +115,7 @@ async with (
   policy administration remain trusted.
 - `DockerBackend` was verified against Podman's Docker-compatible API and Docker
   Engine in `docker:dind`, not on a native Docker host.
-- Snapshots and checkpoints need `Sandbox(artifact_store=...)`.
+- Snapshots and checkpoints need `SandboxConfiguration(artifact_store=...)`.
 - Read [references/TROUBLESHOOTING.md](references/TROUBLESHOOTING.md) for each
   `SandboxCapabilityError` message and its fix.
 

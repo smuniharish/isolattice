@@ -6,10 +6,10 @@ an abstract base class exported from `isolattice`.
 
 | Need | Extension point | Passed to |
 | --- | --- | --- |
-| Store snapshots and checkpoints elsewhere | `ArtifactStore` | `Sandbox(artifact_store=...)` |
-| Send lifecycle events to your telemetry | `EventSink` | `Sandbox(event_sink=...)` |
+| Store snapshots and checkpoints elsewhere | `ArtifactStore` | `SandboxConfiguration(artifact_store=...)` |
+| Send lifecycle events to your telemetry | `EventSink` | `SandboxConfiguration(event_sink=...)` |
 | Audit or wrap engine client processes | `CommandRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
-| Control where archives are staged | a directory path | `Sandbox(staging_directory=...)` |
+| Control where archives are staged | a directory path | `SandboxConfiguration(staging_directory=...)` |
 | Tune the S3 client | `client_options` | `S3ArtifactStoreConfiguration(...)` |
 | A new isolation mechanism | `Backend` | See [custom backends](custom-backend.md) |
 
@@ -215,18 +215,18 @@ remote engine instead.
 ## Staging directory
 
 Snapshot and checkpoint archives are written to a private, per-operation directory
-created under `Sandbox(staging_directory=...)` (the system temporary directory by
+created under `SandboxConfiguration(staging_directory=...)` (the system temporary directory by
 default) and removed afterwards.
 
 ```python
-from isolattice import LocalArtifactStore, LocalArtifactStoreConfiguration, Sandbox
+from isolattice import LocalArtifactStore, LocalArtifactStoreConfiguration, Sandbox, SandboxConfiguration
 
 store = LocalArtifactStore(LocalArtifactStoreConfiguration("/srv/isolattice/artifacts"))
-sandbox = Sandbox(
+sandbox = Sandbox(SandboxConfiguration(
     backend=backend,
     artifact_store=store,
     staging_directory="/srv/isolattice/staging",
-)
+))
 ```
 
 Choose a directory that is:

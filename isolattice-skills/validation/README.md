@@ -93,7 +93,7 @@ Check that the descriptions send each task to the right skill:
 | --- | --- | --- | --- |
 | "Run generated code without network access." | `isolattice` | A strict `SandboxPolicy` with required capabilities and a prepared backend. | Building shell strings from untrusted input. |
 | "Why does my backend refuse this policy?" | `isolattice` | `discover()`, `unmet_requirements()` and the troubleshooting reference. | Removing a required capability to silence the error. |
-| "Snapshot the workspace and restore it later." | `isolattice` | `Sandbox(artifact_store=...)`, `workspace=True`, `snapshot()` and `create(SandboxCreateRequest(workspace_snapshot=...))`. | Claiming snapshots on backends that refuse them. |
+| "Snapshot the workspace and restore it later." | `isolattice` | `SandboxConfiguration(artifact_store=...)`, `workspace=True`, `snapshot()` and `create(SandboxCreateRequest(workspace_snapshot=...))`. | Claiming snapshots on backends that refuse them. |
 | "close() raised TerminationVerificationError." | `isolattice` | Treat it as unverified cleanup and alert an operator. | Reporting the run as stopped. |
 | "Store snapshots in PostgreSQL." | `isolattice-extend` | The store template, its tests and `check_store.py`. | Skipping `max_bytes` or overwrite checks. |
 | "Export lifecycle events to our telemetry." | `isolattice-extend` | The buffered event-sink template. | Blocking I/O inside `emit`. |

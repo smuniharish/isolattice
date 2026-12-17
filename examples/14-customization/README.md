@@ -17,13 +17,13 @@ or imported automatically.
 
 | Extension point | Module | Built-in implementations | Passed to |
 | --- | --- | --- | --- |
-| `ArtifactStore` | `isolattice.storage` | `LocalArtifactStore(LocalArtifactStoreConfiguration(root))`, `S3ArtifactStore(S3ArtifactStoreConfiguration(...))` (`isolattice[s3]` extra) | `Sandbox(artifact_store=...)` |
-| `EventSink` | `isolattice.events` | `LoggingEventSink(logger=None)` | `Sandbox(event_sink=...)`; see [15](../15-observability/README.md) |
+| `ArtifactStore` | `isolattice.storage` | `LocalArtifactStore(LocalArtifactStoreConfiguration(root))`, `S3ArtifactStore(S3ArtifactStoreConfiguration(...))` (`isolattice[s3]` extra) | `SandboxConfiguration(artifact_store=...)` |
+| `EventSink` | `isolattice.events` | `LoggingEventSink(logger=None)` | `SandboxConfiguration(event_sink=...)`; see [15](../15-observability/README.md) |
 | `CommandRunner` | `isolattice.commands` | `SubprocessRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
-| `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `Sandbox(backend=...)` |
+| `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `SandboxConfiguration(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
 | `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServer(backend, authenticator)` |
-| `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(...)` | `Sandbox(policy_validators=[...])` |
+| `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(...)` | `SandboxConfiguration(policy_validators=[...])` |
 | `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(path)` | Your application |
 | `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(prefer=...)` | `select_backend(policy, backends, resolver=...)` |
 

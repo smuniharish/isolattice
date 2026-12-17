@@ -20,7 +20,7 @@ The built-in audit log, retention, redaction and diagnostics need no extra.
 
 What the API provides:
 
-- `Sandbox(event_sink=...)` delivers `SandboxEvent` values to an `EventSink`. The
+- `SandboxConfiguration(event_sink=...)` delivers `SandboxEvent` values to an `EventSink`. The
   default is `LoggingEventSink(logger=None)`, which writes to standard `logging`.
 - `EventKind` covers `SANDBOX_CREATED`, `SANDBOX_CLOSED`, `SANDBOX_CLEANUP_FAILED`,
   `EXECUTION_STARTED`, `EXECUTION_FINISHED`, `EXECUTION_FAILED`,

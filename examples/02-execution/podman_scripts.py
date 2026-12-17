@@ -8,6 +8,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     ShellExecutionRequest,
@@ -28,7 +29,9 @@ async def main(connection: str, image: str) -> None:
     environment = inherit_environment(EnvironmentInheritanceRequest(("APP_MODE",), host))
     policy = SandboxPolicy(execution_timeout=60)
     async with (
-        Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
+        Sandbox(
+            SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+        ) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(

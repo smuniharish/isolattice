@@ -219,7 +219,7 @@ put secrets in the evidence.
 ## Connect a client
 
 ```python
-from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
+from isolattice import ExecutionRequest, Sandbox, SandboxConfiguration, SandboxCreateRequest, SandboxPolicy
 from isolattice.remote import RemoteBackend, RemoteEndpoint
 
 endpoint = RemoteEndpoint(
@@ -230,7 +230,7 @@ endpoint = RemoteEndpoint(
     client_key="client-key.pem",
 )
 async with (
-    Sandbox(backend=RemoteBackend([endpoint])) as sandbox,
+    Sandbox(SandboxConfiguration(backend=RemoteBackend([endpoint]))) as sandbox,
     await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
 ):
     result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))

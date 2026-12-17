@@ -31,6 +31,10 @@
 - `Ed25519ArtifactSigner` and `Ed25519ArtifactVerifier` take
   `Ed25519SignerConfiguration` and `Ed25519VerifierConfiguration`. The verifier
   configuration accepts raw public-key bytes, replacing `from_public_bytes()`.
+- `Sandbox` takes one `SandboxConfiguration` and `SandboxPool` one
+  `SandboxPoolConfiguration`. Both validate and freeze their fields when built;
+  `trusted_artifact_verifiers` defaults to an empty read-only mapping instead of
+  `None`, and `artifact_secrets` is excluded from `repr()`.
 
 ## 0.3.1
 

@@ -25,6 +25,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxError,
     SandboxPolicy,
@@ -202,7 +203,7 @@ def test_real_restricted_execution_io_and_cleanup(
 
     async def check() -> None:
         before = await owned_pods(kubernetes_config)
-        async with Sandbox(backend=backend_for(kubernetes_config)) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox:
             (report,) = await sandbox.discover()
             assert report.available, report.error
             assert report.name == "kubernetes"
@@ -256,7 +257,7 @@ def test_real_memory_cpu_and_scratch_limits(kubernetes_config: KubernetesConfig)
             required_capabilities=(Capability.MEMORY_LIMIT, Capability.CPU_LIMIT),
         )
         async with (
-            Sandbox(backend=backend_for(kubernetes_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=limited)) as instance,
         ):
             result = await instance.run(ExecutionRequest(("/bin/sh", "-c", script)))
@@ -277,7 +278,7 @@ def test_real_timeout_deletes_the_pod(kubernetes_config: KubernetesConfig) -> No
     async def check() -> None:
         before = await owned_pods(kubernetes_config)
         async with (
-            Sandbox(backend=backend_for(kubernetes_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxTimeoutError):
@@ -300,7 +301,7 @@ def test_real_prelude_rejection_fails_closed(
     async def check() -> None:
         before = await owned_pods(kubernetes_config)
         async with (
-            Sandbox(backend=backend_for(kubernetes_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="prelude rejected"):
@@ -316,7 +317,7 @@ def test_real_concurrent_executions_are_separate_pods(
     async def check() -> None:
         before = await owned_pods(kubernetes_config)
         async with (
-            Sandbox(backend=backend_for(kubernetes_config)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             results = await asyncio.gather(
@@ -339,7 +340,9 @@ def test_real_network_policy_deny_and_allowlist(kubernetes_config: KubernetesCon
         pods = await owned_pods(kubernetes_config)
         policies = await owned(kubernetes_config, "networkpolicies")
         results: dict[NetworkAccess, list[str]] = {}
-        async with Sandbox(backend=network_backend(kubernetes_config)) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=network_backend(kubernetes_config))
+        ) as sandbox:
             (report,) = await sandbox.discover()
             assert (
                 report.capabilities[Capability.NETWORK_ALLOWLIST].state is CapabilityState.SUPPORTED
@@ -381,7 +384,9 @@ def test_real_foreign_network_policy_is_rejected(kubernetes_config: KubernetesCo
         )
         try:
             async with (
-                Sandbox(backend=network_backend(kubernetes_config)) as sandbox,
+                Sandbox(
+                    SandboxConfiguration(backend=network_backend(kubernetes_config))
+                ) as sandbox,
                 await sandbox.create(
                     SandboxCreateRequest(policy=policy(network=NetworkAccess.NONE))
                 ) as instance,
@@ -442,7 +447,7 @@ def test_real_service_account_and_node_pinning(
                 node_selector={"kubernetes.io/hostname": target},
             )
             async with (
-                Sandbox(backend=pinned) as sandbox,
+                Sandbox(SandboxConfiguration(backend=pinned)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
             ):
                 handle = await instance.start(
@@ -493,7 +498,7 @@ def test_real_unsatisfiable_node_selector_fails_closed(
     async def check() -> None:
         pods = await owned_pods(kubernetes_config)
         async with (
-            Sandbox(backend=pinned) as sandbox,
+            Sandbox(SandboxConfiguration(backend=pinned)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxError):
@@ -515,7 +520,7 @@ def test_real_missing_service_account_is_rejected(kubernetes_config: KubernetesC
     )
 
     async def check() -> None:
-        async with Sandbox(backend=missing) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=missing)) as sandbox:
             (report,) = await sandbox.discover()
             assert not report.available
             assert report.error is not None
@@ -634,7 +639,9 @@ def test_real_least_privilege_operator_runs_and_cleans_up(
     async def check() -> None:
         before = await owned_pods(kubernetes_operator_config)
         async with (
-            Sandbox(backend=backend_for(kubernetes_operator_config)) as sandbox,
+            Sandbox(
+                SandboxConfiguration(backend=backend_for(kubernetes_operator_config))
+            ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(ExecutionRequest(("/bin/echo", "operator")))
@@ -663,7 +670,9 @@ def test_real_job_execution_attaches_one_pod_and_cleans_up(
 ) -> None:
     async def check() -> None:
         before = await owned_jobs_and_pods(kubernetes_config)
-        async with Sandbox(backend=backend_for(kubernetes_config, workload="job")) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=backend_for(kubernetes_config, workload="job"))
+        ) as sandbox:
             (report,) = await sandbox.discover()
             assert report.available, report.error
             assert "Job" in report.capabilities[Capability.VERIFIED_TERMINATION].detail
@@ -695,7 +704,7 @@ def test_real_job_timeout_and_network_policy_release(
         before = await owned_jobs_and_pods(kubernetes_config)
         policies = await owned(kubernetes_config, "networkpolicies")
         backend = network_backend(kubernetes_config, workload="job")
-        async with Sandbox(backend=backend) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy(network=NetworkAccess.NONE))
             ) as instance:
@@ -759,7 +768,7 @@ def test_real_least_privilege_operator_runs_jobs(
         before = await owned_jobs_and_pods(kubernetes_operator_config)
         backend = backend_for(kubernetes_operator_config, workload="job")
         async with (
-            Sandbox(backend=backend) as sandbox,
+            Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(ExecutionRequest(("/bin/echo", "operator-job")))
@@ -778,7 +787,7 @@ WORKSPACE_SCRIPT = (
 async def run_workspace_twice(backend: KubernetesBackend, config: KubernetesConfig) -> str:
     """Write from one Pod and read from another; return the instance's sandbox ID."""
     async with (
-        Sandbox(backend=backend) as sandbox,
+        Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(
             SandboxCreateRequest(
                 policy=policy(workspace=True, required_capabilities=(Capability.WORKSPACE,))
@@ -825,7 +834,7 @@ def test_real_workspace_claim_persists_across_pods_and_is_released(
 
 def test_real_workspace_requires_configuration(kubernetes_config: KubernetesConfig) -> None:
     async def check() -> None:
-        async with Sandbox(backend=backend_for(kubernetes_config)) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend_for(kubernetes_config))) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="workspace_bytes"):
                 await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True)))
 

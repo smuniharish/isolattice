@@ -88,7 +88,7 @@ def test_stream_example_handles_fragmented_readiness_and_eof(
             assert isinstance(request, SandboxCreateRequest)
             return Instance()
 
-    def owner(**kwargs: object) -> Owner:
+    def owner(configuration: object, /) -> Owner:
         return Owner()
 
     script = (

@@ -25,6 +25,7 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     ShellExecutionRequest,
@@ -62,7 +63,7 @@ class UntrustedCodeAdmission(RemoteAdmission):
 async def submit(url: str, token: str, policy: SandboxPolicy, code: str) -> str:
     backend = RemoteBackend([RemoteEndpoint(url, token)])
     async with (
-        Sandbox(backend=backend) as sandbox,
+        Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(

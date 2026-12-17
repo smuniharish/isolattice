@@ -44,12 +44,12 @@
     {
       "id": 4,
       "prompt": "Snapshot the workspace of our isolattice Podman instance after each step and restore it into a fresh instance later. Store snapshots on our MinIO-compatible S3.",
-      "expected_output": "Uses isolattice[s3] with S3ArtifactStore (explicit endpoint, bucket, prefix and credentials from the environment), passes it as Sandbox(artifact_store=...), sets workspace=True in the policy, calls await instance.snapshot(key) after each step and restores with sandbox.create(SandboxCreateRequest(policy=..., workspace_snapshot=key)).",
+      "expected_output": "Uses isolattice[s3] with S3ArtifactStore (explicit endpoint, bucket, prefix and credentials from the environment), passes it as SandboxConfiguration(artifact_store=...), sets workspace=True in the policy, calls await instance.snapshot(key) after each step and restores with sandbox.create(SandboxCreateRequest(policy=..., workspace_snapshot=key)).",
       "files": [],
       "assertions": [
         "Installs or requires the isolattice[s3] extra",
         "Constructs S3ArtifactStore with credentials read from the environment or a secret store, not hard-coded",
-        "Passes the store as Sandbox(artifact_store=...)",
+        "Passes the store as SandboxConfiguration(artifact_store=...)",
         "The policy enables the workspace (workspace=True)",
         "Snapshots use instance.snapshot(key) and restoring uses sandbox.create(SandboxCreateRequest(workspace_snapshot=key))"
       ]

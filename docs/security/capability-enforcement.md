@@ -34,6 +34,7 @@ from isolattice import (
     Capability,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxCapabilityError,
     SandboxPolicy,
@@ -47,7 +48,7 @@ async def main() -> None:
     policy = SandboxPolicy(
         required_capabilities=(Capability.NETWORK_ISOLATION,),
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         for report in await sandbox.discover():
             evidence = report.capabilities[Capability.NETWORK_ISOLATION]
             print(report.name, evidence.state.value, "-", evidence.detail)

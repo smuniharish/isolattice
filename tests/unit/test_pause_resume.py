@@ -23,6 +23,7 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxExecutionError,
     SandboxStateError,
@@ -70,7 +71,9 @@ def test_pause_and_resume_track_state_and_emit_events() -> None:
         session = PausingSession()
         events = RecordingEventSink()
         async with (
-            Sandbox(backend=FakeBackend(session), event_sink=events) as sandbox,
+            Sandbox(
+                SandboxConfiguration(backend=FakeBackend(session), event_sink=events)
+            ) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
@@ -103,7 +106,7 @@ def test_failed_resume_keeps_the_execution_paused_and_can_be_retried() -> None:
     async def check() -> None:
         session = PausingSession()
         async with (
-            Sandbox(backend=FakeBackend(session)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
@@ -125,7 +128,7 @@ def test_unsupported_pause_fails_closed_without_changing_state() -> None:
     async def check() -> None:
         session = FakeSession()
         async with (
-            Sandbox(backend=FakeBackend(session)) as sandbox,
+            Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))

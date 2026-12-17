@@ -10,6 +10,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -18,7 +19,7 @@ from isolattice import (
 
 async def main(connection: str, image: str) -> None:
     backend = PodmanBackend(connection=connection, image=image)
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         try:
             # Podman's network mode none cannot filter egress, so a valid allowlist is refused.
             allowlist = (EgressRule("192.0.2.0/24", ports=(443,)),)

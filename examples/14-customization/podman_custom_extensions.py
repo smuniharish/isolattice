@@ -28,6 +28,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxArtifactError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SubprocessRunner,
@@ -178,7 +179,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         await check_artifact_store(store, conformance)
         print("Store conformance: passed")
         key = "custom/workspace.tar"
-        async with Sandbox(backend=backend, artifact_store=store) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(
                     ExecutionRequest(

@@ -31,6 +31,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -131,7 +132,7 @@ def test_remote_podman_execution_streams_and_releases_containers(
         async with server:
             remote = RemoteBackend([RemoteEndpoint(server.url, TOKEN)])
             policy = SandboxPolicy(execution_timeout=60, termination=TERMINATION)
-            async with Sandbox(backend=remote) as sandbox:
+            async with Sandbox(SandboxConfiguration(backend=remote)) as sandbox:
                 async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                     result = await instance.run(
                         sh(
@@ -287,7 +288,7 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
         ):
             source = RemoteBackend([RemoteEndpoint(source_server.url, TOKEN)])
             async with (
-                Sandbox(backend=source, artifact_store=store) as sandbox,
+                Sandbox(SandboxConfiguration(backend=source, artifact_store=store)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
                 handle = await instance.start(sh(COUNTER))
@@ -312,7 +313,7 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
             assert await owned_containers(connection, source_id) == []
             target = RemoteBackend([RemoteEndpoint(target_server.url, TOKEN)])
             async with (
-                Sandbox(backend=target, artifact_store=store) as sandbox,
+                Sandbox(SandboxConfiguration(backend=target, artifact_store=store)) as sandbox,
                 await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
                 resumed = await instance.restore(CheckpointRestoreRequest("moved.ckpt"))

@@ -144,7 +144,10 @@ def shutdown_on_signals(signals: Sequence[signal.Signals] | None = None) -> Shut
     Example::
 
         async def main() -> int:
-            async with shutdown_on_signals() as shutdown, Sandbox(backend=backend) as sandbox:
+            async with (
+                shutdown_on_signals() as shutdown,
+                Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
+            ):
                 ...
             return 130 if shutdown.received else 0
     """

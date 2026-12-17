@@ -13,6 +13,7 @@ from isolattice import (
     LocalArtifactStoreConfiguration,
     PodmanBackend,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -39,11 +40,13 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     with tempfile.TemporaryDirectory() as directory:
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(directory))
         async with Sandbox(
-            backend=backend,
-            artifact_store=store,
-            artifact_signer=signer,
-            trusted_artifact_verifiers={verifier.key_id: verifier},
-            require_signed_artifacts=True,
+            SandboxConfiguration(
+                backend=backend,
+                artifact_store=store,
+                artifact_signer=signer,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+            )
         ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 await source.run(

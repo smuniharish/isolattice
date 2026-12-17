@@ -96,7 +96,7 @@ class ArtifactStore(ExtensionPoint):  # contract_version = 3
   fetch destinations, and raises `ConformanceError`. Its sample signature tests
   storage fidelity, not cryptographic verification.
 
-Staging uses private directories under `Sandbox(staging_directory=...)` or the system
+Staging uses private directories under `SandboxConfiguration(staging_directory=...)` or the system
 temporary directory and is removed after each operation.
 
 See the [snapshots guide](../guides/snapshots.md) and the [storage API](../api/storage.md).

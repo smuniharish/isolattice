@@ -10,6 +10,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
 )
@@ -46,7 +47,7 @@ async def main(
         # Any image on the node with /bin/sh and nc; Alpine's BusyBox provides both.
         network_probe_image=image,
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         (report,) = await sandbox.discover()
         if not report.available:
             raise RuntimeError(f"Kubernetes backend is unavailable: {report.error}")

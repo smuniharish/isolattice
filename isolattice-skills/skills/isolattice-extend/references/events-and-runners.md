@@ -8,7 +8,7 @@ class EventSink(ABC):
     def emit(self, event: SandboxEvent) -> None: ...
 ```
 
-`Sandbox(event_sink=...)` receives one `SandboxEvent` per lifecycle
+`SandboxConfiguration(event_sink=...)` receives one `SandboxEvent` per lifecycle
 transition. The default is `LoggingEventSink`, which logs to the
 `isolattice` logger at WARNING for cleanup concerns and INFO otherwise.
 

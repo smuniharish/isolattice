@@ -40,6 +40,7 @@ from isolattice import (
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxEvent,
     SandboxPolicy,
@@ -190,7 +191,9 @@ def owner(
     staging = tmp_path / "staging"
     staging.mkdir(exist_ok=True)
     return Sandbox(
-        backend=backend, artifact_store=store, event_sink=sink, staging_directory=staging
+        SandboxConfiguration(
+            backend=backend, artifact_store=store, event_sink=sink, staging_directory=staging
+        )
     )
 
 
@@ -395,12 +398,14 @@ def test_signed_snapshot_restores_with_explicit_trusted_key(tmp_path: Path) -> N
         source = WorkspaceSession(source_root)
         async with (
             Sandbox(
-                backend=FakeBackend(source),
-                artifact_store=artifacts,
-                artifact_signer=signer,
-                trusted_artifact_verifiers={verifier.key_id: verifier},
-                require_signed_artifacts=True,
-                staging_directory=staging,
+                SandboxConfiguration(
+                    backend=FakeBackend(source),
+                    artifact_store=artifacts,
+                    artifact_signer=signer,
+                    trusted_artifact_verifiers={verifier.key_id: verifier},
+                    require_signed_artifacts=True,
+                    staging_directory=staging,
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
@@ -412,11 +417,13 @@ def test_signed_snapshot_restores_with_explicit_trusted_key(tmp_path: Path) -> N
         target = WorkspaceSession(target_root)
         async with (
             Sandbox(
-                backend=FakeBackend(target),
-                artifact_store=artifacts,
-                trusted_artifact_verifiers={verifier.key_id: verifier},
-                require_signed_artifacts=True,
-                staging_directory=staging,
+                SandboxConfiguration(
+                    backend=FakeBackend(target),
+                    artifact_store=artifacts,
+                    trusted_artifact_verifiers={verifier.key_id: verifier},
+                    require_signed_artifacts=True,
+                    staging_directory=staging,
+                )
             ) as sandbox,
             await sandbox.create(
                 SandboxCreateRequest(policy=workspace_policy(), workspace_snapshot="runs/signed")
@@ -444,12 +451,14 @@ def test_signed_snapshot_rejects_tampering_before_import(tmp_path: Path, tamper:
         source = WorkspaceSession(source_root)
         async with (
             Sandbox(
-                backend=FakeBackend(source),
-                artifact_store=artifacts,
-                artifact_signer=signer,
-                trusted_artifact_verifiers={verifier.key_id: verifier},
-                require_signed_artifacts=True,
-                staging_directory=staging,
+                SandboxConfiguration(
+                    backend=FakeBackend(source),
+                    artifact_store=artifacts,
+                    artifact_signer=signer,
+                    trusted_artifact_verifiers={verifier.key_id: verifier},
+                    require_signed_artifacts=True,
+                    staging_directory=staging,
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
@@ -465,11 +474,13 @@ def test_signed_snapshot_rejects_tampering_before_import(tmp_path: Path, tamper:
 
         target = WorkspaceSession(target_root)
         async with Sandbox(
-            backend=FakeBackend(target),
-            artifact_store=artifacts,
-            trusted_artifact_verifiers={verifier.key_id: verifier},
-            require_signed_artifacts=True,
-            staging_directory=staging,
+            SandboxConfiguration(
+                backend=FakeBackend(target),
+                artifact_store=artifacts,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=staging,
+            )
         ) as sandbox:
             with pytest.raises(SandboxArtifactError, match="signature is invalid"):
                 await sandbox.create(
@@ -501,11 +512,13 @@ def test_required_signature_rejects_unsigned_snapshot(tmp_path: Path) -> None:
 
         target = WorkspaceSession(target_root)
         async with Sandbox(
-            backend=FakeBackend(target),
-            artifact_store=artifacts,
-            trusted_artifact_verifiers={verifier.key_id: verifier},
-            require_signed_artifacts=True,
-            staging_directory=tmp_path / "staging",
+            SandboxConfiguration(
+                backend=FakeBackend(target),
+                artifact_store=artifacts,
+                trusted_artifact_verifiers={verifier.key_id: verifier},
+                require_signed_artifacts=True,
+                staging_directory=tmp_path / "staging",
+            )
         ) as sandbox:
             with pytest.raises(SandboxArtifactError, match="unsigned"):
                 await sandbox.create(
@@ -528,11 +541,13 @@ def test_required_signature_publication_without_signer_fails_closed(tmp_path: Pa
         session = WorkspaceSession(source_root)
         async with (
             Sandbox(
-                backend=FakeBackend(session),
-                artifact_store=artifacts,
-                trusted_artifact_verifiers={verifier.key_id: verifier},
-                require_signed_artifacts=True,
-                staging_directory=tmp_path / "staging",
+                SandboxConfiguration(
+                    backend=FakeBackend(session),
+                    artifact_store=artifacts,
+                    trusted_artifact_verifiers={verifier.key_id: verifier},
+                    require_signed_artifacts=True,
+                    staging_directory=tmp_path / "staging",
+                )
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
@@ -569,7 +584,7 @@ def test_snapshot_refuses_active_executions_and_missing_workspace_policy(tmp_pat
 def test_artifact_operations_fail_closed_without_a_store(tmp_path: Path) -> None:
     async def check() -> None:
         session = WorkspaceSession(tmp_path)
-        async with Sandbox(backend=FakeBackend(session)) as sandbox:
+        async with Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="artifact_store"):
                 await sandbox.create(
                     SandboxCreateRequest(policy=workspace_policy(), workspace_snapshot="base")
@@ -742,7 +757,7 @@ def test_workspace_validation_never_accepts_a_name_outside_the_root(
 def test_session_close_runs_once_and_failures_surface(tmp_path: Path) -> None:
     async def check() -> None:
         session = WorkspaceSession(tmp_path)
-        sandbox = Sandbox(backend=FakeBackend(session))
+        sandbox = Sandbox(SandboxConfiguration(backend=FakeBackend(session)))
         instance = await sandbox.create(SandboxCreateRequest())
         await instance.stop()
         await instance.stop()
@@ -751,7 +766,7 @@ def test_session_close_runs_once_and_failures_surface(tmp_path: Path) -> None:
 
         failing = WorkspaceSession(tmp_path)
         failing.fail_close = True
-        other = Sandbox(backend=FakeBackend(failing))
+        other = Sandbox(SandboxConfiguration(backend=FakeBackend(failing)))
         instance = await other.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup) as raised:
             await instance.stop()

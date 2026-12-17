@@ -23,6 +23,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -120,7 +121,7 @@ async def main(python: str, working_directory: Path) -> None:
         required_capabilities=(Capability.MEMORY_LIMIT,),
     )
     async with (
-        Sandbox(backend=backend) as sandbox,
+        Sandbox(SandboxConfiguration(backend=backend)) as sandbox,
         await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         probe = await instance.run(

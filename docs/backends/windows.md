@@ -58,6 +58,7 @@ from isolattice import (
     ExecutionRequest,
     ResourceBudget,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsAppContainerBackend,
@@ -74,7 +75,7 @@ async def main() -> None:
         workspace=True,
         instance_budget=ResourceBudget(memory_bytes=256 * 1024**2),
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=(PYTHON, "-I", "-c", "print('hello')"), cwd="/workspace")
@@ -155,6 +156,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     Sandbox,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
@@ -169,7 +171,7 @@ async def main() -> None:
         memory_bytes=128 * 1024**2,
         process_limit=4,
     )
-    async with Sandbox(backend=backend) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=(r"C:\Windows\System32\cmd.exe", "/c", "echo hello"))

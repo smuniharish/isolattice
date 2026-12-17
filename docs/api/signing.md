@@ -11,7 +11,7 @@ without this extra, and its signing tests are skipped.
 ```python
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from isolattice import Sandbox
+from isolattice import Sandbox, SandboxConfiguration
 from isolattice.signing import (
     Ed25519ArtifactSigner,
     Ed25519ArtifactVerifier,
@@ -26,13 +26,13 @@ def create_signed_sandbox(backend, store, private_key_bytes: bytes) -> Sandbox:
     verifier = Ed25519ArtifactVerifier(
         Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
     )
-    return Sandbox(
+    return Sandbox(SandboxConfiguration(
         backend=backend,
         artifact_store=store,
         artifact_signer=signer,
         trusted_artifact_verifiers={verifier.key_id: verifier},
         require_signed_artifacts=True,
-    )
+    ))
 ```
 
 `require_signed_artifacts` defaults to `False`. When enabled, unsigned artifacts are

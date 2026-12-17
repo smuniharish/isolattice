@@ -28,6 +28,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxStateError,
@@ -78,7 +79,11 @@ def _store(tmp_path: Path) -> LocalArtifactStore:
 def _sandbox(session: FakeSession, store: LocalArtifactStore | None, tmp_path: Path) -> Sandbox:
     staging = tmp_path / "staging"
     staging.mkdir(exist_ok=True)
-    return Sandbox(backend=FakeBackend(session), artifact_store=store, staging_directory=staging)
+    return Sandbox(
+        SandboxConfiguration(
+            backend=FakeBackend(session), artifact_store=store, staging_directory=staging
+        )
+    )
 
 
 def _validate(archive: Path, *, members: int = 10, size: int = 1024) -> None:

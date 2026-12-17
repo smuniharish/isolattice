@@ -18,8 +18,10 @@ from isolattice import (
     PodmanBackend,
     PythonExecutionRequest,
     Sandbox,
+    SandboxConfiguration,
     SandboxPolicy,
     SandboxPool,
+    SandboxPoolConfiguration,
 )
 
 WORKERS = 3
@@ -51,8 +53,12 @@ async def main(connection: str, image: str, python: str) -> None:
     queue: asyncio.Queue[int | None] = asyncio.Queue(maxsize=4)
     results: dict[int, str] = {}
     async with (
-        Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
-        SandboxPool(sandbox, size=2, policy=SandboxPolicy(execution_timeout=60)) as pool,
+        Sandbox(
+            SandboxConfiguration(backend=PodmanBackend(connection=connection, image=image))
+        ) as sandbox,
+        SandboxPool(
+            SandboxPoolConfiguration(sandbox, size=2, policy=SandboxPolicy(execution_timeout=60))
+        ) as pool,
         asyncio.TaskGroup() as group,
     ):
         for _ in range(WORKERS):

@@ -41,6 +41,38 @@ def _verified(report: TerminationReport | None) -> bool:
     return report is not None and report.state == "terminated" and report.resources_released
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxPoolConfiguration:
+    """Immutable configuration for a :class:`SandboxPool`.
+
+    Attributes:
+        sandbox: The owner that creates and tracks the pool's instances.
+        size: Number of instances, from 1 to ``MAX_POOL_SIZE``.
+        policy: Policy for every instance; ``None`` uses ``SandboxPolicy()``.
+        max_pending: Callers allowed to wait for an idle instance before
+            ``run()`` raises ``SandboxStateError``.
+
+    Raises:
+        TypeError: If ``sandbox`` or ``policy`` has the wrong type.
+        ValueError: If ``size`` or ``max_pending`` is out of range.
+    """
+
+    sandbox: Sandbox
+    size: int
+    policy: SandboxPolicy | None = None
+    max_pending: int = 1024
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sandbox, Sandbox):
+            raise TypeError("sandbox must be a Sandbox")
+        if type(self.size) is not int or not 1 <= self.size <= MAX_POOL_SIZE:
+            raise ValueError(f"size must be an integer from 1 to {MAX_POOL_SIZE}")
+        if type(self.max_pending) is not int or self.max_pending < 0:
+            raise ValueError("max_pending must be a non-negative integer")
+        if self.policy is not None and not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy")
+
+
 class SandboxPool:
     """A fixed set of instances, each running at most one execution at a time.
 
@@ -56,39 +88,21 @@ class SandboxPool:
     instances.
     """
 
-    def __init__(
-        self,
-        sandbox: Sandbox,
-        *,
-        size: int,
-        policy: SandboxPolicy | None = None,
-        max_pending: int = 1024,
-    ) -> None:
+    def __init__(self, configuration: SandboxPoolConfiguration, /) -> None:
         """Configure a pool; no instance exists until ``open()``.
 
         Args:
-            sandbox: The owner that creates and tracks the pool's instances.
-            size: Number of instances, from 1 to ``MAX_POOL_SIZE``.
-            policy: Policy for every instance; defaults to ``SandboxPolicy()``.
-            max_pending: Callers allowed to wait for an idle instance before
-                ``run()`` raises ``SandboxStateError``.
+            configuration: The owner, size, policy and waiter bound for the pool.
 
         Raises:
-            TypeError: If an argument has the wrong type.
-            ValueError: If ``size`` or ``max_pending`` is out of range.
+            TypeError: If ``configuration`` is not a ``SandboxPoolConfiguration``.
         """
-        if not isinstance(sandbox, Sandbox):
-            raise TypeError("sandbox must be a Sandbox")
-        if type(size) is not int or not 1 <= size <= MAX_POOL_SIZE:
-            raise ValueError(f"size must be an integer from 1 to {MAX_POOL_SIZE}")
-        if type(max_pending) is not int or max_pending < 0:
-            raise ValueError("max_pending must be a non-negative integer")
-        if policy is not None and not isinstance(policy, SandboxPolicy):
-            raise TypeError("policy must be a SandboxPolicy")
-        self._sandbox = sandbox
-        self._policy = policy
-        self.size = size
-        self.max_pending = max_pending
+        if not isinstance(configuration, SandboxPoolConfiguration):
+            raise TypeError("configuration must be a SandboxPoolConfiguration")
+        self._sandbox = configuration.sandbox
+        self._policy = configuration.policy
+        self.size = configuration.size
+        self.max_pending = configuration.max_pending
         self._idle: asyncio.Queue[SandboxInstance | None] = asyncio.Queue()
         self._instances: set[SandboxInstance] = set()
         self._failures: list[BaseException] = []

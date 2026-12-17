@@ -23,6 +23,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxStateError,
@@ -120,7 +121,7 @@ async def _check_round_trip(
     report = await configured.discover()
     assert report.capabilities[Capability.SNAPSHOTS].state is CapabilityState.SUPPORTED
     assert "root-filesystem" in report.capabilities[Capability.SNAPSHOTS].detail
-    async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+    async with Sandbox(SandboxConfiguration(backend=configured, artifact_store=store)) as sandbox:
         await _snapshot_running(sandbox, "root.tar", connection)
         restored_policy = SandboxPolicy(termination=_TERMINATION)
         async with await sandbox.create(
@@ -179,7 +180,9 @@ def test_tampered_container_snapshot_is_rejected_before_import(
 
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image)
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             await _snapshot_running(sandbox, "root.tar", connection)
             # Seal an intact copy as the wrong kind before tampering with the original.
             intact = tmp_path / "intact.tar"
@@ -211,7 +214,9 @@ def test_container_snapshot_requires_running_execution(
     async def check() -> None:
         configured = PodmanBackend(connection=connection, image=image)
         store = LocalArtifactStore(LocalArtifactStoreConfiguration(tmp_path))
-        async with Sandbox(backend=configured, artifact_store=store) as sandbox:
+        async with Sandbox(
+            SandboxConfiguration(backend=configured, artifact_store=store)
+        ) as sandbox:
             async with await sandbox.create(SandboxCreateRequest(policy=_POLICY)) as instance:
                 handle = await instance.start(ExecutionRequest(argv=("/bin/true",)))
                 async for _ in handle.output():
