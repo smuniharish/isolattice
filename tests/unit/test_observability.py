@@ -16,12 +16,16 @@ from isolattice import (
     AuditLogError,
     AuditLogEventSink,
     AuditLogVerification,
+    CancellationRequest,
     EventKind,
     EventSink,
     ExecutionResult,
     FanOutEventSink,
+    FanOutEventSinkConfiguration,
     OutputChunk,
+    OutputRedactionRequest,
     RecordingEventSink,
+    RecordingEventSinkConfiguration,
     RedactingEventSink,
     RedactingEventSinkConfiguration,
     RedactionRequest,
@@ -118,7 +122,7 @@ async def _chunks(parts: Iterable[tuple[str, bytes]]) -> AsyncGenerator[OutputCh
 
 async def _collect(redactor: SecretRedactor, parts: list[tuple[str, bytes]]) -> dict[str, bytes]:
     joined = {"stdout": b"", "stderr": b""}
-    async for chunk in redactor.redact_output(_chunks(parts)):
+    async for chunk in redactor.redact_output(OutputRedactionRequest(_chunks(parts))):
         joined[chunk.stream] += chunk.data
     return joined
 
@@ -165,7 +169,14 @@ def test_redacted_stream_from_a_real_execution() -> None:
                     "    sys.stdout.buffer.write(part); sys.stdout.flush()"
                 )
             )
-            data = b"".join([chunk.data async for chunk in redactor.redact_output(handle.output())])
+            data = b"".join(
+                [
+                    chunk.data
+                    async for chunk in redactor.redact_output(
+                        OutputRedactionRequest(handle.output())
+                    )
+                ]
+            )
             assert data == b"pw=[REDACTED] ok"
             assert redactor.redact_result(await handle.wait()).stdout == data
 
@@ -178,17 +189,19 @@ class Failing(EventSink):
 
 
 def test_recording_fan_out_and_redacting_sinks() -> None:
-    recorder = RecordingEventSink(capacity=2)
+    recorder = RecordingEventSink(RecordingEventSinkConfiguration(capacity=2))
     other = RecordingEventSink()
     fan_out = FanOutEventSink(
-        (
-            Failing(),
-            recorder,
-            RedactingEventSink(
-                RedactingEventSinkConfiguration(
-                    other, SecretRedactor(SecretRedactorConfiguration(["tenant-7"]))
-                )
-            ),
+        FanOutEventSinkConfiguration(
+            (
+                Failing(),
+                recorder,
+                RedactingEventSink(
+                    RedactingEventSinkConfiguration(
+                        other, SecretRedactor(SecretRedactorConfiguration(["tenant-7"]))
+                    )
+                ),
+            )
         )
     )
     for index in range(3):
@@ -200,10 +213,12 @@ def test_recording_fan_out_and_redacting_sinks() -> None:
     recorder.clear()
     assert (recorder.events, recorder.evicted) == ((), 0)
     with pytest.raises(ValueError, match="capacity"):
-        RecordingEventSink(0)
+        RecordingEventSink(RecordingEventSinkConfiguration(0))
     with pytest.raises(TypeError):
-        FanOutEventSink(())
+        FanOutEventSink(FanOutEventSinkConfiguration(()))
     with pytest.raises(TypeError, match="sequence"):
+        FanOutEventSinkConfiguration(recorder)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="FanOutEventSinkConfiguration"):
         FanOutEventSink(recorder)  # type: ignore[arg-type]
 
 
@@ -348,7 +363,7 @@ def test_diagnostics_report_runtime_state_without_workload_data() -> None:
                 )
                 assert item.active_executions == 1
                 assert "sleep" not in repr(report)
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
         final = sandbox.diagnostics()
         assert (final.state, final.instances, final.healthy) == ("closed", (), True)
 

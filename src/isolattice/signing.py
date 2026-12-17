@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .storage import ArtifactSigner, ArtifactVerifier, SignatureVerification
+from .storage import ArtifactSigner, ArtifactSigningRequest, ArtifactVerifier, SignatureVerification
 
 __all__ = [
     "Ed25519ArtifactSigner",
@@ -119,10 +119,10 @@ class Ed25519ArtifactSigner(ArtifactSigner):
         )
 
     @override
-    async def sign(self, payload: bytes) -> bytes:
-        if not isinstance(payload, bytes):
-            raise TypeError("payload must be bytes")
-        return self._private_key.sign(payload)
+    async def sign(self, request: ArtifactSigningRequest, /) -> bytes:
+        if not isinstance(request, ArtifactSigningRequest):
+            raise TypeError("request must be an ArtifactSigningRequest")
+        return self._private_key.sign(request.payload)
 
 
 class Ed25519ArtifactVerifier(ArtifactVerifier):

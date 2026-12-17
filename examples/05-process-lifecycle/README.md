@@ -6,7 +6,7 @@ status: runnable
 # 05 Process lifecycle
 
 The lifecycle API is `SandboxInstance.start()`, `ExecutionHandle.wait()`,
-`ExecutionHandle.pause()`, `ExecutionHandle.resume()`, `ExecutionHandle.cancel()`,
+`ExecutionHandle.pause()`, `ExecutionHandle.resume()`, `ExecutionHandle.cancel(CancellationRequest())`,
 `SandboxInstance.stop()`, `SandboxInstance.kill()` and `close()`, all backed by
 verified, identity-based termination.
 `SandboxPool` and `run_supervised` build bounded pools and restart supervision on

@@ -18,9 +18,12 @@ from isolattice import (
     AuditLogVerification,
     ExecutionRequest,
     FanOutEventSink,
+    FanOutEventSinkConfiguration,
+    OutputRedactionRequest,
     PodmanBackend,
     PodmanBackendConfiguration,
     RecordingEventSink,
+    RecordingEventSinkConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -36,7 +39,7 @@ async def main(connection: str, image: str) -> None:
     token = secrets.token_hex(16)
     key = secrets.token_bytes(32)
     redactor = SecretRedactor(SecretRedactorConfiguration([token]))
-    recent = RecordingEventSink(capacity=100)
+    recent = RecordingEventSink(RecordingEventSinkConfiguration(capacity=100))
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "audit.jsonl"
         async with (
@@ -46,7 +49,7 @@ async def main(connection: str, image: str) -> None:
                     backend=PodmanBackend(
                         PodmanBackendConfiguration(connection=connection, image=image)
                     ),
-                    event_sink=FanOutEventSink((audit, recent)),
+                    event_sink=FanOutEventSink(FanOutEventSinkConfiguration((audit, recent))),
                 )
             ) as sandbox,
         ):
@@ -60,7 +63,12 @@ async def main(connection: str, image: str) -> None:
                     )
                 )
                 streamed = b"".join(
-                    [chunk.data async for chunk in redactor.redact_output(handle.output())]
+                    [
+                        chunk.data
+                        async for chunk in redactor.redact_output(
+                            OutputRedactionRequest(handle.output())
+                        )
+                    ]
                 )
                 result = redactor.redact_result(await handle.wait())
                 diagnostics = sandbox.diagnostics()

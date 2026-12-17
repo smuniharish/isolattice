@@ -19,6 +19,7 @@ from isolattice import (
     PodmanBackendConfiguration,
     QuotaConfiguration,
     QuotaResourceController,
+    QuotaUsageRequest,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -49,7 +50,7 @@ async def main(connection: str, image: str) -> None:
             await acme.create(SandboxCreateRequest(policy=POLICY)) as first,
             await acme.create(SandboxCreateRequest(policy=POLICY)) as second,
         ):
-            print("acme usage:", quotas.usage("acme")[:2])
+            print("acme usage:", quotas.usage(QuotaUsageRequest("acme"))[:2])
             try:
                 await acme.create(SandboxCreateRequest(policy=POLICY))
             except SandboxQuotaError:
@@ -62,11 +63,11 @@ async def main(connection: str, image: str) -> None:
                     second.run(ExecutionRequest(argv=("/bin/echo", "acme-2"))),
                     other.run(ExecutionRequest(argv=("/bin/echo", "globex-1"))),
                 )
-                print("globex unaffected:", quotas.usage("globex")[0] == 1)
+                print("globex unaffected:", quotas.usage(QuotaUsageRequest("globex"))[0] == 1)
         if not all(result.termination.resources_released for result in results):
             raise RuntimeError("a tenant execution was not released")
         print("Outputs:", ", ".join(result.stdout.decode().strip() for result in results))
-        print("acme usage after release:", quotas.usage("acme")[:2])
+        print("acme usage after release:", quotas.usage(QuotaUsageRequest("acme"))[:2])
         try:
             await acme.create(SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60)))
         except SandboxQuotaError:

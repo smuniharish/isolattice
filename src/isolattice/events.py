@@ -13,7 +13,13 @@ from typing import override
 
 from .contracts import ExtensionPoint
 
-__all__ = ["EventKind", "EventSink", "LoggingEventSink", "SandboxEvent"]
+__all__ = [
+    "EventKind",
+    "EventSink",
+    "LoggingEventSink",
+    "LoggingEventSinkConfiguration",
+    "SandboxEvent",
+]
 
 
 class EventKind(StrEnum):
@@ -93,13 +99,34 @@ class EventSink(ExtensionPoint):
         """Record one event."""
 
 
+@dataclass(frozen=True, slots=True)
+class LoggingEventSinkConfiguration:
+    """The logger :class:`LoggingEventSink` writes to.
+
+    Attributes:
+        logger: The logger to use; ``None`` selects the ``isolattice`` logger.
+
+    Raises:
+        TypeError: If ``logger`` is neither ``None`` nor a ``logging.Logger``.
+    """
+
+    logger: logging.Logger | None = None
+
+    def __post_init__(self) -> None:
+        if self.logger is not None and not isinstance(self.logger, logging.Logger):
+            raise TypeError("logger must be a logging.Logger")
+
+
 class LoggingEventSink(EventSink):
     """Write events to a :mod:`logging` logger, at WARNING for cleanup concerns."""
 
-    def __init__(self, logger: logging.Logger | None = None) -> None:
-        """Use ``logger``, or the ``isolattice`` logger when omitted."""
-        if logger is not None and not isinstance(logger, logging.Logger):
-            raise TypeError("logger must be a logging.Logger")
+    def __init__(self, configuration: LoggingEventSinkConfiguration | None = None, /) -> None:
+        """Use the configured logger, or the ``isolattice`` logger when omitted."""
+        if configuration is None:
+            configuration = LoggingEventSinkConfiguration()
+        if not isinstance(configuration, LoggingEventSinkConfiguration):
+            raise TypeError("configuration must be a LoggingEventSinkConfiguration")
+        logger = configuration.logger
         self._logger = logger if logger is not None else logging.getLogger("isolattice")
 
     @override

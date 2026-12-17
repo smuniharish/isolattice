@@ -16,6 +16,7 @@ from hypothesis import strategies as st
 
 from isolattice import (
     EventKind,
+    ExecutionBatchRequest,
     RecordingEventSink,
     RestartPolicy,
     Sandbox,
@@ -73,7 +74,9 @@ def test_pool_map_keeps_order_and_bounds_instances() -> None:
             SandboxPool(SandboxPoolConfiguration(sandbox, size=2)) as pool,
         ):
             assert (pool.state, pool.instances) == ("open", 2)
-            results = await pool.map(request(f"print({index})") for index in range(5))
+            results = await pool.map(
+                ExecutionBatchRequest(request(f"print({index})") for index in range(5))
+            )
             assert [result.stdout.strip() for result in results] == [
                 str(index).encode() for index in range(5)
             ]

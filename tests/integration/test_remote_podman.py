@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, override
 import aiohttp
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CheckpointRequest,
     CheckpointRestoreRequest,
@@ -45,6 +46,7 @@ from isolattice.remote import (
     RemoteServer,
     RemoteServerConfiguration,
     TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
     _wire,
 )
 
@@ -60,14 +62,19 @@ TERMINATION = TerminationPolicy(
 SERVER = """
 import asyncio, sys
 from isolattice import PodmanBackend, PodmanBackendConfiguration, TerminationPolicy
-from isolattice.remote import RemoteServer, RemoteServerConfiguration, TokenAuthenticator
+from isolattice.remote import (
+    RemoteServer,
+    RemoteServerConfiguration,
+    TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
+)
 
 async def main() -> None:
     connection, image, journal, token = sys.argv[1:5]
     server = RemoteServer(
         RemoteServerConfiguration(
             PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-            TokenAuthenticator({token: "tester"}),
+            TokenAuthenticator(TokenAuthenticatorConfiguration({token: "tester"})),
             journal=journal,
             lease_seconds=3600,
         )
@@ -132,7 +139,7 @@ def test_remote_podman_execution_streams_and_releases_containers(
         server = RemoteServer(
             RemoteServerConfiguration(
                 backend,
-                TokenAuthenticator({TOKEN: "tester"}),
+                TokenAuthenticator(TokenAuthenticatorConfiguration({TOKEN: "tester"})),
                 journal=tmp_path / "journal.sqlite3",
             )
         )
@@ -172,7 +179,7 @@ def test_lease_expiry_removes_an_abandoned_session(
         server = RemoteServer(
             RemoteServerConfiguration(
                 PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                TokenAuthenticator({TOKEN: "tester"}),
+                TokenAuthenticator(TokenAuthenticatorConfiguration({TOKEN: "tester"})),
                 journal=tmp_path / "journal.sqlite3",
                 lease_seconds=3,
                 termination=TERMINATION,
@@ -245,7 +252,7 @@ def test_restarted_server_reconciles_containers_of_a_killed_server(
         server = RemoteServer(
             RemoteServerConfiguration(
                 PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                TokenAuthenticator({TOKEN: "tester"}),
+                TokenAuthenticator(TokenAuthenticatorConfiguration({TOKEN: "tester"})),
                 journal=journal,
                 termination=TERMINATION,
             )
@@ -293,14 +300,14 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
             RemoteServer(
                 RemoteServerConfiguration(
                     source_backend,
-                    TokenAuthenticator({TOKEN: "tester"}),
+                    TokenAuthenticator(TokenAuthenticatorConfiguration({TOKEN: "tester"})),
                     journal=tmp_path / "source.sqlite3",
                 )
             ) as source_server,
             RemoteServer(
                 RemoteServerConfiguration(
                     target_backend,
-                    TokenAuthenticator({TOKEN: "tester"}),
+                    TokenAuthenticator(TokenAuthenticatorConfiguration({TOKEN: "tester"})),
                     journal=tmp_path / "target.sqlite3",
                 )
             ) as target_server,
@@ -327,7 +334,7 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
                     pass
                 with pytest.raises(asyncio.CancelledError):
                     await handle.wait()
-                report = await handle.cancel()
+                report = await handle.cancel(CancellationRequest())
                 assert report is not None
                 assert report.resources_released
             [source_id] = source_backend.prepared

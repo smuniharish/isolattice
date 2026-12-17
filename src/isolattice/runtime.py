@@ -37,6 +37,10 @@ from .backend import (
     ExitCodeRequest,
     PreparationRequest,
     ReconciliationRequest,
+    RestoreEnvironmentRequest,
+    RootImportRequest,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
     _preparation_session,
 )
 from .configuration import PolicyValidator, run_validators
@@ -53,19 +57,25 @@ from .errors import (
 from .events import EventKind, EventSink, LoggingEventSink, SandboxEvent
 from .models import (
     PROXY_ENVIRONMENT,
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactKind,
+    ArtifactListRequest,
     ArtifactManifest,
     ArtifactSignature,
     BackendReport,
+    CancellationRequest,
     Capability,
     CheckpointRequest,
     CheckpointRestoreRequest,
+    ContainerSnapshotRequest,
     ExecutionRequest,
     ExecutionResult,
     OutputChunk,
     ResourceUsage,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
     TerminationReport,
     validate_artifact_key,
 )
@@ -76,6 +86,7 @@ from .storage import (
     ArtifactFetch,
     ArtifactPublication,
     ArtifactSigner,
+    ArtifactSigningRequest,
     ArtifactStore,
     ArtifactVerifier,
     SignatureVerification,
@@ -181,7 +192,7 @@ async def _publish(
         raise SandboxArtifactError(
             "signed artifacts are required but no artifact signer is configured"
         )
-    if await store.exists(key):
+    if await store.exists(ArtifactExistenceRequest(key)):
         raise SandboxArtifactError(f"artifact {key!r} already exists")
     staging = await _artifacts.stage(owner._staging_directory, owned_staging=owned_staging)
     try:
@@ -205,7 +216,7 @@ async def _publish(
             signer = owner._artifact_signer
             algorithm = signer.algorithm
             key_id = signer.key_id
-            signature = await signer.sign(manifest.signing_payload())
+            signature = await signer.sign(ArtifactSigningRequest(manifest.signing_payload()))
             manifest = replace(
                 manifest,
                 signature=ArtifactSignature(algorithm, key_id, signature),
@@ -290,7 +301,7 @@ async def _fetch(
             max_bytes=_MAX_ARTIFACT_BYTES,
         )
         if kind is ArtifactKind.EXECUTION_CHECKPOINT:
-            await session.check_restore_environment(manifest.metadata)
+            await session.check_restore_environment(RestoreEnvironmentRequest(manifest.metadata))
         if validate is not None:
             await validate(archive)
     except BaseException as error:
@@ -649,7 +660,7 @@ class ExecutionHandle:
                 owned_staging=self._instance._artifact_staging,
             )
 
-    async def snapshot_container(self, key: str) -> ArtifactManifest:
+    async def snapshot_container(self, request: ContainerSnapshotRequest, /) -> ArtifactManifest:
         """Publish a pause-consistent root-filesystem snapshot of this running execution.
 
         The workload is paused while its root is exported and resumed afterwards.
@@ -658,11 +669,13 @@ class ExecutionHandle:
         protected like it.
 
         Args:
-            key: A new artifact key; see :func:`isolattice.validate_artifact_key`.
+            request: The new artifact key.
 
         Returns:
             The integrity manifest published with the snapshot.
         """
+        if not isinstance(request, ContainerSnapshotRequest):
+            raise TypeError("request must be a ContainerSnapshotRequest")
 
         async def produce(archive: Path) -> None:
             await self._session.snapshot_boundary(BoundarySnapshotRequest(boundary, archive))
@@ -679,7 +692,7 @@ class ExecutionHandle:
                 self.execution_id,
                 ArtifactKind.CONTAINER_SNAPSHOT,
                 _artifacts.ROOTFS_FORMAT,
-                key,
+                request.key,
                 produce,
                 owned_staging=self._instance._artifact_staging,
             )
@@ -974,9 +987,19 @@ class ExecutionHandle:
         self._mark_observed()
         return result
 
-    async def cancel(self, *, force: bool = False) -> TerminationReport | None:
-        """Cancel this execution's independent boundary and await owned cleanup."""
-        self._request_stop(force=force)
+    async def cancel(self, request: CancellationRequest, /) -> TerminationReport | None:
+        """Cancel this execution's independent boundary and await owned cleanup.
+
+        Args:
+            request: Whether to force-terminate without the graceful stop signal.
+
+        Returns:
+            The verified termination report, or ``None`` when the execution
+            finished before a boundary needed terminating.
+        """
+        if not isinstance(request, CancellationRequest):
+            raise TypeError("request must be a CancellationRequest")
+        self._request_stop(force=request.force)
         outcome = await settle(self._task)
         self._mark_observed()
         error = outcome.error
@@ -1389,23 +1412,25 @@ class SandboxInstance:
         """Persistent workspace path seen by workloads, when the policy requested one."""
         return self._session.workspace_path
 
-    async def snapshot(self, key: str) -> ArtifactManifest:
+    async def snapshot(self, request: SnapshotRequest, /) -> ArtifactManifest:
         """Publish a cold workspace snapshot and its SHA-256 manifest to the artifact store.
 
         No execution may be active; new executions are refused until it finishes.
 
         Args:
-            key: A new artifact key; see :func:`isolattice.validate_artifact_key`.
+            request: The new artifact key.
 
         Returns:
             The integrity manifest published with the snapshot.
         """
+        if not isinstance(request, SnapshotRequest):
+            raise TypeError("request must be a SnapshotRequest")
         if not self.policy.workspace:
             raise SandboxCapabilityError("snapshots require a policy with workspace=True")
         _require_enabled(self.policy, Capability.SNAPSHOTS, "snapshotting")
 
         async def produce(archive: Path) -> None:
-            await self._session.export_workspace(archive)
+            await self._session.export_workspace(WorkspaceExportRequest(archive))
             await _validate_workspace(archive)
 
         async with self._lock:
@@ -1423,7 +1448,7 @@ class SandboxInstance:
                     None,
                     ArtifactKind.WORKSPACE_SNAPSHOT,
                     _artifacts.WORKSPACE_FORMAT,
-                    key,
+                    request.key,
                     produce,
                     owned_staging=self._artifact_staging,
                 ),
@@ -1873,23 +1898,24 @@ class Sandbox:
             report.available, report, report.error, diagnostics, self._max_instances
         )
 
-    async def list_artifacts(self, prefix: str = "") -> tuple[str, ...]:
-        """Return the sorted keys of complete artifacts whose key starts with ``prefix``.
+    async def list_artifacts(self, request: ArtifactListRequest, /) -> tuple[str, ...]:
+        """Return the sorted keys of complete artifacts that start with the request prefix.
 
         Raises:
             SandboxCapabilityError: No artifact store is configured, or it cannot list.
         """
-        if not isinstance(prefix, str):
-            raise TypeError("prefix must be a string")
-        keys = await self._require_store().list(prefix)
-        return tuple(sorted(key for key in keys if key.startswith(prefix)))
+        if not isinstance(request, ArtifactListRequest):
+            raise TypeError("request must be an ArtifactListRequest")
+        keys = await self._require_store().list(request)
+        return tuple(sorted(key for key in keys if key.startswith(request.prefix)))
 
-    async def delete_artifact(self, key: str) -> bool:
+    async def delete_artifact(self, request: ArtifactDeletionRequest, /) -> bool:
         """Delete an artifact and its manifest; return whether one existed."""
-        validate_artifact_key(key)
-        deleted = await self._require_store().delete(key)
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
+        deleted = await self._require_store().delete(request)
         if deleted:
-            self._emit(EventKind.ARTIFACT_DELETED, "", "", None, key=key)
+            self._emit(EventKind.ARTIFACT_DELETED, "", "", None, key=request.key)
         return deleted
 
     async def discover(self) -> tuple[BackendReport, ...]:
@@ -2114,7 +2140,7 @@ class Sandbox:
                     ArtifactKind.CONTAINER_SNAPSHOT,
                     _artifacts.ROOTFS_FORMAT,
                     _validate_rootfs,
-                    session.import_root,
+                    lambda source: session.import_root(RootImportRequest(source)),
                     instance._artifact_staging,
                 )
             if workspace_snapshot is not None:
@@ -2125,7 +2151,7 @@ class Sandbox:
                     ArtifactKind.WORKSPACE_SNAPSHOT,
                     _artifacts.WORKSPACE_FORMAT,
                     _validate_workspace,
-                    session.import_workspace,
+                    lambda source: session.import_workspace(WorkspaceImportRequest(source)),
                     instance._artifact_staging,
                 )
             async with self._lock:

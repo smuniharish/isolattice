@@ -83,7 +83,7 @@ async def checkpoint_and_resume() -> bytes:
                     break
             # leave_running=False stops the source as part of the dump: a move.
             await handle.checkpoint(CheckpointRequest("checkpoints/counter-1", leave_running=False))
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
 
         async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
             resumed = await target.restore(
@@ -147,7 +147,7 @@ CRIU dumped, so both ends of a connection inside the workload keep their state:
 async def move_with_connections(source_handle, target) -> None:
     # The source must be stopped by the dump and removed before the restore.
     await source_handle.checkpoint(CheckpointRequest("checkpoints/server", leave_running=False))
-    await source_handle.cancel()
+    await source_handle.cancel(CancellationRequest())
     resumed = await target.restore(
         CheckpointRestoreRequest("checkpoints/server", keep_connections=True)
     )

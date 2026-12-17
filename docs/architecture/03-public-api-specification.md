@@ -24,20 +24,20 @@ architectural contract.
 | Group | Names |
 | --- | --- |
 | Runtime | `Sandbox`, `SandboxConfiguration`, `SandboxInstance`, `ExecutionHandle` |
-| Pools and supervision | `SandboxPool`, `SandboxPoolConfiguration`, `RestartPolicy`, `run_supervised`, `SupervisedExecutionRequest`, `SupervisedResult`, `FailedAttempt` |
-| Shutdown | `ShutdownSignals`, `default_shutdown_signals`, `shutdown_on_signals` |
-| Quotas | `ResourceController`, `QuotaResourceController`, `QuotaConfiguration`, `ResourceClaim`, `ResourceClaimRequest`, `ResourceUsage` |
-| Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `BaselinePolicyConfiguration`, `ConfigurationProvider`, `MappingConfigurationProvider`, `TomlConfigurationProvider`, `TomlConfigurationProviderConfiguration`, `policy_from_mapping`, `BackendResolver`, `ResolutionRequest`, `CapabilityResolver`, `CapabilityResolverConfiguration`, `Candidate`, `PolicyRequirement`, `CompatibilityRequest`, `policy_compatibility`, `EvidenceFreshness`, `BackendSelectionRequest`, `select_backend` |
+| Pools and supervision | `SandboxPool`, `SandboxPoolConfiguration`, `ExecutionBatchRequest`, `RestartPolicy`, `run_supervised`, `SupervisedExecutionRequest`, `SupervisedResult`, `FailedAttempt` |
+| Shutdown | `ShutdownSignals`, `ShutdownSignalsConfiguration`, `default_shutdown_signals`, `shutdown_on_signals` |
+| Quotas | `ResourceController`, `QuotaResourceController`, `QuotaConfiguration`, `QuotaUsageRequest`, `ResourceClaim`, `ResourceClaimRequest`, `ResourceUsage` |
+| Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `BaselinePolicyConfiguration`, `ConfigurationProvider`, `PolicyLookupRequest`, `MappingConfigurationProvider`, `MappingConfigurationProviderConfiguration`, `TomlConfigurationProvider`, `TomlConfigurationProviderConfiguration`, `policy_from_mapping`, `BackendResolver`, `ResolutionRequest`, `CapabilityResolver`, `CapabilityResolverConfiguration`, `Candidate`, `PolicyRequirement`, `CompatibilityRequest`, `policy_compatibility`, `EvidenceFreshness`, `BackendSelectionRequest`, `select_backend` |
 | Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `PluginLoadRequest`, `load_trusted_plugin` |
-| Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest`, `CheckpointRequest`, `CheckpointRestoreRequest`, `EnvironmentInheritanceRequest`, `inherit_environment`, `TransportProtocol`, `DISABLEABLE_CAPABILITIES` |
+| Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest`, `CheckpointRequest`, `CheckpointRestoreRequest`, `SnapshotRequest`, `ContainerSnapshotRequest`, `CancellationRequest`, `EnvironmentInheritanceRequest`, `inherit_environment`, `TransportProtocol`, `DISABLEABLE_CAPABILITIES` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `PodmanBackendConfiguration`, `DockerBackend`, `DockerBackendConfiguration`, `KubernetesBackend`, `KubernetesBackendConfiguration`, `LinuxNamespaceBackend`, `LinuxNamespaceBackendConfiguration`, `MacOSSeatbeltBackend`, `MacOSSeatbeltBackendConfiguration`, `WindowsJobBackend`, `WindowsJobBackendConfiguration`, `WindowsAppContainerBackend`, `WindowsAppContainerBackendConfiguration` |
-| Backend extension | `Backend`, `BackendSession`, `Boundary`, `PreparationRequest`, `RecoverablePreparationRequest`, `ReconciliationRequest`, `RecoverableReconciliationRequest`, `BoundaryCreationRequest`, `BoundaryStartRequest`, `ExitCodeRequest`, `BoundaryTerminationRequest`, `BoundaryRestoreRequest`, `BoundaryCheckpointRequest`, `BoundarySnapshotRequest`, `RecoveryContext`, `RecoveryState`, `RecoveryBoundary`, `RecoveryResource` |
-| Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `DriverTerminationRequest`, `TerminationProgress`, `terminate_boundary` |
+| Backend extension | `Backend`, `BackendSession`, `Boundary`, `PreparationRequest`, `RecoverablePreparationRequest`, `ReconciliationRequest`, `RecoverableReconciliationRequest`, `BoundaryCreationRequest`, `BoundaryStartRequest`, `ExitCodeRequest`, `BoundaryTerminationRequest`, `BoundaryRestoreRequest`, `BoundaryCheckpointRequest`, `BoundarySnapshotRequest`, `WorkspaceExportRequest`, `WorkspaceImportRequest`, `RootImportRequest`, `RestoreEnvironmentRequest`, `RecoveryContext`, `RecoveryState`, `RecoveryBoundary`, `RecoveryResource` |
+| Termination extension | `TerminationDriver`, `Observation`, `BoundaryState`, `DriverTerminationRequest`, `TerminationSignalRequest`, `TerminationProgress`, `terminate_boundary` |
 | Command extension | `CommandRunner`, `CommandRequest`, `SubprocessRunner` |
-| Artifacts | `ArtifactStore`, `ArtifactSigner`, `ArtifactVerifier`, `ArtifactPublication`, `ArtifactFetch`, `SignatureVerification`, `LocalArtifactStore`, `LocalArtifactStoreConfiguration`, `S3ArtifactStore`, `S3ArtifactStoreConfiguration`, `S3Credentials`, `ArtifactManifest`, `ArtifactSignature`, `ArtifactKind`, `validate_artifact_key` |
-| Events | `EventSink`, `LoggingEventSink`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `RecordingEventSink`, `RedactingEventSink`, `RedactingEventSinkConfiguration`, `AuditLogEventSink`, `AuditLogConfiguration`, `AuditLogVerification`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |
-| Redaction and diagnostics | `Redactor`, `RedactionRequest`, `SecretRedactor`, `SecretRedactorConfiguration`, `RegexRedactor`, `RegexRedactorConfiguration`, `SandboxDiagnostics`, `InstanceDiagnostics`, `SandboxHealth` |
+| Artifacts | `ArtifactStore`, `ArtifactSigner`, `ArtifactSigningRequest`, `ArtifactVerifier`, `ArtifactPublication`, `ArtifactFetch`, `SignatureVerification`, `LocalArtifactStore`, `LocalArtifactStoreConfiguration`, `S3ArtifactStore`, `S3ArtifactStoreConfiguration`, `S3Credentials`, `ArtifactManifest`, `ArtifactSignature`, `ArtifactKind`, `ArtifactListRequest`, `ArtifactExistenceRequest`, `ArtifactDeletionRequest`, `validate_artifact_key` |
+| Events | `EventSink`, `LoggingEventSink`, `LoggingEventSinkConfiguration`, `SandboxEvent`, `EventKind`, `FanOutEventSink`, `FanOutEventSinkConfiguration`, `RecordingEventSink`, `RecordingEventSinkConfiguration`, `RedactingEventSink`, `RedactingEventSinkConfiguration`, `AuditLogEventSink`, `AuditLogConfiguration`, `AuditLogVerification`, `AuditLogSummary`, `AuditLogError`, `verify_audit_log` |
+| Redaction and diagnostics | `Redactor`, `RedactorConfiguration`, `RedactionRequest`, `OutputRedactionRequest`, `SecretRedactor`, `SecretRedactorConfiguration`, `RegexRedactor`, `RegexRedactorConfiguration`, `SandboxDiagnostics`, `InstanceDiagnostics`, `SandboxHealth` |
 | Errors | `SandboxError`, `SandboxCapabilityError`, `SandboxStateError`, `SandboxBackendError`, `SandboxExecutionError`, `SandboxTimeoutError`, `SandboxTerminationError`, `TerminationVerificationError`, `SandboxArtifactError`, `SandboxQuotaError`, `BackendPreparationError` |
 | Metadata | `__version__` |
 
@@ -46,13 +46,20 @@ request or configuration object.
 
 | Module | Names |
 | --- | --- |
-| `isolattice.testing` | `ConformanceError`, `check_artifact_store`, `ArtifactStoreCheck`, `check_authenticator`, `AuthenticatorCheck`, `check_backend_resolver`, `BackendResolverCheck`, `check_configuration_provider`, `check_placement_strategy`, `PlacementStrategyCheck`, `check_policy_validator`, `PolicyValidatorCheck`, `check_redactor`, `RedactorCheck` |
-| `isolattice.remote` (`remote` extra) | `RemoteServer`, `RemoteServerConfiguration`, `Authenticator`, `TokenAuthenticator`, `RemoteAdmission`, `RemoteAdmissionRequest`, `RemoteBackend`, `RemoteBackendConfiguration`, `RemoteEndpoint`, `PlacementStrategy`, `EndpointStatus`, `LeastLoadedPlacement`, `PriorityPlacement`, `RoundRobinPlacement`, `LowestLatencyPlacement`, `UnreconciledSession`, `UnreconciledSessionResolution`, `unreconciled_sessions`, `resolve_unreconciled_session` |
+| `isolattice.testing` | `ConformanceError`, `check_artifact_store`, `ArtifactStoreCheck`, `check_authenticator`, `AuthenticatorCheck`, `check_backend_resolver`, `BackendResolverCheck`, `check_configuration_provider`, `ConfigurationProviderCheck`, `check_placement_strategy`, `PlacementStrategyCheck`, `check_policy_validator`, `PolicyValidatorCheck`, `check_redactor`, `RedactorCheck` |
+| `isolattice.remote` (`remote` extra) | `RemoteServer`, `RemoteServerConfiguration`, `Authenticator`, `AuthenticationRequest`, `TokenAuthenticator`, `TokenAuthenticatorConfiguration`, `RemoteAdmission`, `RemoteAdmissionRequest`, `RemoteBackend`, `RemoteBackendConfiguration`, `RemoteEndpoint`, `PlacementStrategy`, `PlacementRequest`, `EndpointStatus`, `LeastLoadedPlacement`, `PriorityPlacement`, `PriorityPlacementConfiguration`, `RoundRobinPlacement`, `LowestLatencyPlacement`, `UnreconciledSession`, `UnreconciledSessionResolution`, `UnreconciledSessionsRequest`, `unreconciled_sessions`, `resolve_unreconciled_session` |
 | `isolattice.otel` (`otel` extra) | `OpenTelemetryMetricsEventSink`, `OpenTelemetryMetricsConfiguration`, `OpenTelemetryTracingEventSink`, `OpenTelemetryTracingConfiguration` |
 | `isolattice.signing` (`signing` extra) | `Ed25519ArtifactSigner`, `Ed25519SignerConfiguration`, `Ed25519ArtifactVerifier`, `Ed25519VerifierConfiguration` |
 
 `tests/unit/test_public_api_contract.py` checks that these tables match each
-module's `__all__` and that no operational entry point takes more than one input.
+module's `__all__` and that every exported operation takes at most one input, which
+must be a frozen, self-validating request or configuration model documented under
+`docs/api`. Scalars, mappings, collections, mutable or unvalidated dataclasses,
+`*args` and `**kwargs` are rejected. The only exceptions are listed, each with a
+reason, in the test: runtime-created handle constructors, parsers and validators of
+untrusted serialized input, pure helpers on immutable models, and the two
+runtime-produced handles (`Boundary` and `ExecutionResult`) that are passed back
+to the operations that consume them.
 
 ## Runtime
 
@@ -74,6 +81,8 @@ Sandbox(configuration: SandboxConfiguration, /)
   async discover() -> tuple[BackendReport, ...]
   diagnostics() -> SandboxDiagnostics
   async create(request: SandboxCreateRequest) -> SandboxInstance
+  async list_artifacts(request: ArtifactListRequest) -> tuple[str, ...]
+  async delete_artifact(request: ArtifactDeletionRequest) -> bool
   async close() -> None
 
 SandboxInstance
@@ -84,7 +93,7 @@ SandboxInstance
   async __aenter__() / __aexit__()
   async start(request: ExecutionRequest) -> ExecutionHandle
   async run(request: ExecutionRequest) -> ExecutionResult
-  async snapshot(key: str) -> ArtifactManifest
+  async snapshot(request: SnapshotRequest) -> ArtifactManifest
   async restore(request: CheckpointRestoreRequest) -> ExecutionHandle
   async stop() -> tuple[TerminationReport, ...]
   async kill() -> tuple[TerminationReport, ...]
@@ -94,12 +103,12 @@ ExecutionHandle
   execution_id: str
   output() -> AsyncIterator[OutputChunk]  # one consumer
   async wait() -> ExecutionResult
-  async cancel(*, force: bool = False) -> TerminationReport | None
+  async cancel(request: CancellationRequest) -> TerminationReport | None
   paused: bool
   async pause() -> None
   async resume() -> None
   async checkpoint(request: CheckpointRequest) -> ArtifactManifest
-  async snapshot_container(key: str) -> ArtifactManifest
+  async snapshot_container(request: ContainerSnapshotRequest) -> ArtifactManifest
 
 SandboxPoolConfiguration(sandbox: Sandbox, size: int, policy: SandboxPolicy | None = None,
                          max_pending: int = 1024)
@@ -109,7 +118,8 @@ SandboxPool(configuration: SandboxPoolConfiguration, /)
   async __aenter__() / __aexit__()
   async open() -> None
   async run(request: ExecutionRequest) -> ExecutionResult
-  async map(requests: Iterable[ExecutionRequest]) -> list[ExecutionResult]
+  async map(request: ExecutionBatchRequest) -> tuple[ExecutionResult, ...]
+ExecutionBatchRequest(requests: Iterable[ExecutionRequest])   # frozen into a tuple
   async close() -> None
 
 RestartPolicy(*, max_restarts: int = 3, initial_delay: float = 0.5,
@@ -125,7 +135,8 @@ BaselinePolicyConfiguration(required_capabilities=(), allowed_network=None,
                             max_execution_timeout=None, max_memory_bytes=None,
                             require_read_only_root=False)
 BaselinePolicyValidator(configuration: BaselinePolicyConfiguration, /)
-async ConfigurationProvider.policy(name: str) -> SandboxPolicy   # KeyError if unknown
+PolicyLookupRequest(name: str)
+async ConfigurationProvider.policy(request: PolicyLookupRequest, /) -> SandboxPolicy  # contract 3; KeyError if unknown
 async ConfigurationProvider.names() -> tuple[str, ...]
 TomlConfigurationProviderConfiguration(path, max_bytes: int = 1048576)
 TomlConfigurationProvider(configuration: TomlConfigurationProviderConfiguration, /)
@@ -148,12 +159,48 @@ BackendReport.is_fresh(freshness: EvidenceFreshness, /) -> bool
 QuotaConfiguration(max_instances=None, max_memory_bytes=None, max_cpu_cores=None,
                    max_processes=None)                # at least one
 QuotaResourceController(configuration: QuotaConfiguration, /)
+QuotaUsageRequest(tenant: str)
+QuotaResourceController.usage(request: QuotaUsageRequest, /) -> tuple[int, int, float, int]
+MappingConfigurationProviderConfiguration(policies: Mapping[str, SandboxPolicy])
+MappingConfigurationProvider(configuration: MappingConfigurationProviderConfiguration, /)
 ResourceClaimRequest(tenant: str, sandbox_id: str, policy: SandboxPolicy)
 ResourceClaim.from_policy(request: ResourceClaimRequest, /) -> ResourceClaim
 CommandRequest(argv: Sequence[str], stdin: bool = False)
 async CommandRunner.spawn(request: CommandRequest, /) -> asyncio.subprocess.Process  # contract 3
 PluginLoadRequest(reference: str, base: type[T], trusted: Collection[str])
 load_trusted_plugin(request: PluginLoadRequest[T], /) -> type[T]
+
+ArtifactListRequest(prefix: str = "")
+ArtifactExistenceRequest(key: str)
+ArtifactDeletionRequest(key: str)
+async ArtifactStore.exists(request: ArtifactExistenceRequest, /) -> bool  # contract 4
+async ArtifactStore.delete(request: ArtifactDeletionRequest, /) -> bool
+async ArtifactStore.list(request: ArtifactListRequest, /) -> tuple[str, ...]
+ArtifactSigningRequest(payload: bytes)
+ArtifactSigner.sign(request: ArtifactSigningRequest, /) -> bytes  # contract 3
+WorkspaceExportRequest(destination: Path)
+WorkspaceImportRequest(source: Path)
+RootImportRequest(source: Path)
+RestoreEnvironmentRequest(recorded: Mapping[str, str] = {})
+async BackendSession.export_workspace(request: WorkspaceExportRequest, /) -> None  # contract 5
+async BackendSession.import_workspace(request: WorkspaceImportRequest, /) -> None
+async BackendSession.import_root(request: RootImportRequest, /) -> None
+async BackendSession.check_restore_environment(request: RestoreEnvironmentRequest, /) -> None
+TerminationSignalRequest(force: bool = False)
+async TerminationDriver.signal(request: TerminationSignalRequest, /) -> None  # contract 3
+LoggingEventSinkConfiguration(logger: logging.Logger | None = None)
+LoggingEventSink(configuration: LoggingEventSinkConfiguration | None = None, /)
+FanOutEventSinkConfiguration(sinks: Sequence[EventSink])
+FanOutEventSink(configuration: FanOutEventSinkConfiguration, /)
+RecordingEventSinkConfiguration(capacity: int = 1000)
+RecordingEventSink(configuration: RecordingEventSinkConfiguration | None = None, /)
+RedactorConfiguration(replacement: bytes = b"[REDACTED]")
+Redactor(configuration: RedactorConfiguration | None = None, /)  # contract 4
+OutputRedactionRequest(chunks: AsyncIterable[OutputChunk])
+Redactor.redact_output(request: OutputRedactionRequest, /) -> AsyncGenerator[OutputChunk]
+ShutdownSignalsConfiguration(signals: Sequence[signal.Signals] | None = None)  # None: platform default
+ShutdownSignals(configuration: ShutdownSignalsConfiguration | None = None, /)
+shutdown_on_signals(configuration: ShutdownSignalsConfiguration | None = None, /)
 ```
 
 `SandboxConfiguration` validates and freezes every field when constructed; `Sandbox` rejects any other argument type with `TypeError`. `Sandbox` defaults `event_sink` to `LoggingEventSink()`. `artifact_secrets` is excluded from `repr()`. `SandboxCreateRequest()`
@@ -205,6 +252,11 @@ ResourceBudget(memory_bytes=None, cpu_cores=None, process_limit=None)
 SandboxCreateRequest(*, policy=None, workspace_snapshot=None, container_snapshot=None)
 CheckpointRequest(key, leave_running=True)
 CheckpointRestoreRequest(key, timeout=None, keep_connections=False)
+SnapshotRequest(key)
+ContainerSnapshotRequest(key)
+CancellationRequest(force=False)
+ArtifactListRequest(prefix="")    # artifact-key alphabet only
+ArtifactDeletionRequest(key)
 ExecutionRequest(argv: tuple[str, ...], stdin: bytes | None = None,
                  environment: Mapping[str, str] = {}, cwd="/", timeout: float | None = None)
 ShellExecutionRequest(script, *, args=(), interpreter="/bin/sh", stdin=None,

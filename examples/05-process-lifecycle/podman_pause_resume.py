@@ -11,11 +11,13 @@ import argparse
 import asyncio
 
 from isolattice import (
+    CancellationRequest,
     EventKind,
     ExecutionRequest,
     PodmanBackend,
     PodmanBackendConfiguration,
     RecordingEventSink,
+    RecordingEventSinkConfiguration,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -27,7 +29,7 @@ LOOP = "i=0; while true; do i=$((i+1)); echo $i; sleep 0.1; done"
 
 async def main(connection: str, image: str) -> None:
     """Pause a counting loop, verify it stops, resume it and cancel it while paused."""
-    events = RecordingEventSink(capacity=100)
+    events = RecordingEventSink(RecordingEventSinkConfiguration(capacity=100))
     lines: list[bytes] = []
     progress = asyncio.Condition()
     async with (
@@ -68,7 +70,7 @@ async def main(connection: str, image: str) -> None:
                 await progress.wait_for(lambda: len(lines) >= frozen_at + 5)
             print(f"Resumed and progressing: {len(lines) > frozen_at}")
             await handle.pause()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
         finally:
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)

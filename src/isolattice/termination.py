@@ -11,7 +11,7 @@ import contextlib
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal
+from typing import ClassVar, Literal
 
 from .contracts import ExtensionPoint
 from .errors import SandboxBackendError, TerminationVerificationError
@@ -23,6 +23,7 @@ __all__ = [
     "Observation",
     "TerminationDriver",
     "TerminationProgress",
+    "TerminationSignalRequest",
     "terminate_boundary",
 ]
 
@@ -84,8 +85,28 @@ def _require_terminated(report: object, boundary_id: str) -> TerminationReport:
     return report
 
 
+@dataclass(frozen=True, slots=True)
+class TerminationSignalRequest:
+    """A stop request for :meth:`TerminationDriver.signal`.
+
+    Attributes:
+        force: Request a forced kill instead of a graceful stop.
+
+    Raises:
+        TypeError: If ``force`` is not a ``bool``.
+    """
+
+    force: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.force, bool):
+            raise TypeError("force must be a bool")
+
+
 class TerminationDriver(ExtensionPoint):
     """Identity-bound control of one boundary.
+
+    Contract version 3 passes one :class:`TerminationSignalRequest` to ``signal``.
 
     Attributes:
         boundary_id: Immutable identity of the controlled boundary.
@@ -98,6 +119,8 @@ class TerminationDriver(ExtensionPoint):
             disappearance.
     """
 
+    contract_version: ClassVar[int] = 3
+
     boundary_id: str
     start_requested: bool
     signal_releases: bool = False
@@ -107,8 +130,8 @@ class TerminationDriver(ExtensionPoint):
         """Return the boundary's current state by its immutable identity."""
 
     @abstractmethod
-    async def signal(self, *, force: bool) -> None:
-        """Request a graceful stop, or a forced kill when ``force`` is true."""
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        """Request a graceful stop, or a forced kill when ``request.force`` is true."""
 
     @abstractmethod
     async def remove(self) -> None:
@@ -218,7 +241,7 @@ async def terminate_boundary(request: DriverTerminationRequest, /) -> Terminatio
 
     async def send_signal(*, force: bool) -> None:
         try:
-            await driver.signal(force=force)
+            await driver.signal(TerminationSignalRequest(force=force))
         except SandboxBackendError as error:
             record_failure("signal", error)
             return

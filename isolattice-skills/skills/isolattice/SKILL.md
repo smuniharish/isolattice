@@ -13,12 +13,12 @@ description: >-
   Podman or Kubernetes work that does not involve isolattice.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with isolattice 0.3 installed
+  Python 3.12 or newer with isolattice 0.4 installed
   (pip install isolattice; pip install "isolattice[s3]" for S3 storage).
   Running workloads needs one prepared backend host; the bundled script and
   template run offline.
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   documentation: "https://github.com/smuniharish/isolattice/tree/main/docs"
 ---
 

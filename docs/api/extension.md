@@ -13,6 +13,14 @@ boundary identities. See [Custom backends](../guides/custom-backend.md).
 
 ::: isolattice.Boundary
 
+::: isolattice.RecoveryContext
+
+::: isolattice.RecoveryState
+
+::: isolattice.RecoveryBoundary
+
+::: isolattice.RecoveryResource
+
 ## Operation requests
 
 Every backend operation takes one immutable, validated request object as its
@@ -40,6 +48,14 @@ only positional argument.
 
 ::: isolattice.BoundarySnapshotRequest
 
+::: isolattice.WorkspaceExportRequest
+
+::: isolattice.WorkspaceImportRequest
+
+::: isolattice.RootImportRequest
+
+::: isolattice.RestoreEnvironmentRequest
+
 ## Verified termination
 
 ::: isolattice.TerminationDriver
@@ -49,6 +65,10 @@ only positional argument.
 ::: isolattice.Observation
 
 ::: isolattice.DriverTerminationRequest
+
+::: isolattice.TerminationSignalRequest
+
+::: isolattice.TerminationProgress
 
 ::: isolattice.terminate_boundary
 
@@ -60,3 +80,5 @@ Pass your own runner to add auditing, tracing or a wrapper for a remote engine.
 ::: isolattice.CommandRunner
 
 ::: isolattice.SubprocessRunner
+
+::: isolattice.CommandRequest

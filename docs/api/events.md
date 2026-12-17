@@ -13,6 +13,8 @@ values or credentials.
 
 ::: isolattice.LoggingEventSink
 
+::: isolattice.LoggingEventSinkConfiguration
+
 The optional OpenTelemetry metrics adapter is documented at
 [OpenTelemetry metrics](otel.md). Fan-out, bounded retention, redaction and the
 tamper-evident audit log are documented at

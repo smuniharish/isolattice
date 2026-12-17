@@ -42,7 +42,7 @@ When a request sets `timeout`, the Kubernetes backend also gives the Pod an
 
 ## Cancel one execution
 
-`ExecutionHandle.cancel()` stops a started execution and waits for verified cleanup.
+`ExecutionHandle.cancel(CancellationRequest())` stops a started execution and waits for verified cleanup.
 It returns the `TerminationReport`, or `None` if no boundary was created yet.
 
 ```python
@@ -54,12 +54,12 @@ from isolattice import ExecutionRequest, SandboxInstance
 async def cancel_after(instance: SandboxInstance, seconds: float) -> None:
     handle = await instance.start(ExecutionRequest(argv=("/bin/sleep", "60")))
     await asyncio.sleep(seconds)
-    report = await handle.cancel()
+    report = await handle.cancel(CancellationRequest())
     if report is not None:
         print(report.state, report.resources_released)
 ```
 
-`cancel(force=True)` skips the graceful phase and forces termination immediately.
+`cancel(CancellationRequest(force=True))` skips the graceful phase and forces termination immediately.
 
 ## Cancel the awaiting task
 
@@ -85,8 +85,8 @@ boundary before `TimeoutError` reaches your code.
 
 | Call | Graceful phase | Scope |
 | --- | --- | --- |
-| `handle.cancel()` | yes | one execution |
-| `handle.cancel(force=True)` | no | one execution |
+| `handle.cancel(CancellationRequest())` | yes | one execution |
+| `handle.cancel(CancellationRequest(force=True))` | no | one execution |
 | `instance.stop()` / `instance.close()` | yes | every execution; the instance accepts no more |
 | `instance.kill()` | no | every execution; the instance accepts no more |
 

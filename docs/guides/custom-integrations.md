@@ -43,6 +43,8 @@ import asyncio
 from pathlib import Path
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactManifest,
     ArtifactPublication,
@@ -86,13 +88,17 @@ class MemoryArtifactStore(ArtifactStore):
         await asyncio.to_thread(_write_new, destination, data)
         return manifest
 
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
         async with self._lock:
-            return key in self._items
+            return request.key in self._items
 
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
         async with self._lock:
-            return self._items.pop(key, None) is not None
+            return self._items.pop(request.key, None) is not None
 ```
 
 ### Check conformance

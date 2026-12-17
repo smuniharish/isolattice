@@ -5,7 +5,9 @@ import asyncio
 import tempfile
 
 from isolattice import (
+    CancellationRequest,
     Capability,
+    ContainerSnapshotRequest,
     DockerBackend,
     DockerBackendConfiguration,
     ExecutionRequest,
@@ -15,6 +17,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
 )
 
 # The workload writes into its writable container layer, then waits to be snapshotted.
@@ -51,7 +54,7 @@ async def main(
                     ExecutionRequest(argv=("/bin/cat", "notes.txt"), cwd="/workspace")
                 )
                 print(f"Second execution reads: {again.stdout.decode().strip()}")
-                workspace = await first.snapshot("workspace.tar")
+                workspace = await first.snapshot(SnapshotRequest("workspace.tar"))
                 print(f"Workspace snapshot sha256: {workspace.sha256[:16]}...")
                 handle = await first.start(ExecutionRequest(argv=("/bin/sh", "-c", _WRITER)))
                 stream = handle.output()
@@ -60,9 +63,9 @@ async def main(
                         break
                 else:
                     raise RuntimeError("the workload exited before it was ready")
-                root = await handle.snapshot_container("root.tar")
+                root = await handle.snapshot_container(ContainerSnapshotRequest("root.tar"))
                 print(f"Root snapshot of the running workload: {root.sha256[:16]}...")
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
                 async for _ in stream:
                     pass
             # The restored instance keeps the default read-only root.

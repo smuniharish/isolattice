@@ -11,8 +11,10 @@ import asyncio
 import hashlib
 import hmac
 from abc import abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NoReturn
 
 from ._async import raise_with_cleanup, settle
@@ -22,7 +24,7 @@ from .models import ExecutionRequest, SandboxPolicy, TerminationPolicy
 from .termination import TerminationProgress
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable
 
     from .models import BackendReport, ResourceUsage, TerminationReport
 
@@ -45,6 +47,10 @@ __all__ = [
     "RecoveryContext",
     "RecoveryResource",
     "RecoveryState",
+    "RestoreEnvironmentRequest",
+    "RootImportRequest",
+    "WorkspaceExportRequest",
+    "WorkspaceImportRequest",
 ]
 
 
@@ -85,6 +91,13 @@ class RecoveryResource:
     name: str
     identifier: str | None = None
     owner_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_type(self.kind, str, "kind")
+        _require_type(self.name, str, "name")
+        for value, name in ((self.identifier, "identifier"), (self.owner_id, "owner_id")):
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"{name} must be a string or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,6 +350,71 @@ class BoundarySnapshotRequest:
         _require_type(self.destination, Path, "destination")
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspaceExportRequest:
+    """Destination for :meth:`BackendSession.export_workspace`.
+
+    Attributes:
+        destination: A new file, in runtime-owned staging, to write the tar archive to.
+    """
+
+    destination: Path
+
+    def __post_init__(self) -> None:
+        _require_type(self.destination, Path, "destination")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceImportRequest:
+    """Validated workspace archive for :meth:`BackendSession.import_workspace`.
+
+    Attributes:
+        source: A tar archive the runtime has verified and validated.
+    """
+
+    source: Path
+
+    def __post_init__(self) -> None:
+        _require_type(self.source, Path, "source")
+
+
+@dataclass(frozen=True, slots=True)
+class RootImportRequest:
+    """Validated root-filesystem archive for :meth:`BackendSession.import_root`.
+
+    Attributes:
+        source: A root-filesystem tar archive the runtime has verified and validated.
+    """
+
+    source: Path
+
+    def __post_init__(self) -> None:
+        _require_type(self.source, Path, "source")
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreEnvironmentRequest:
+    """Recorded checkpoint environment for :meth:`BackendSession.check_restore_environment`.
+
+    Attributes:
+        recorded: The signed environment from the checkpoint manifest, copied into a
+            read-only mapping. Empty for checkpoints that recorded none.
+
+    Raises:
+        TypeError: If ``recorded`` is not a mapping of strings to strings.
+    """
+
+    recorded: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.recorded, Mapping):
+            raise TypeError("recorded must be a mapping")
+        copied = dict(self.recorded)
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in copied.items()):
+            raise TypeError("recorded must map strings to strings")
+        object.__setattr__(self, "recorded", MappingProxyType(copied))
+
+
 class BackendSession(ExtensionPoint):
     """Trusted, cancellation-safe handoff of registered resources to the runtime.
 
@@ -348,14 +426,16 @@ class BackendSession(ExtensionPoint):
     be safe to retry; a successful close must be idempotent.
 
     Optional features fail closed with :class:`~isolattice.SandboxCapabilityError`
-    unless a subclass overrides them.
+    unless a subclass overrides them. Contract version 5 passes one request object
+    to the workspace, root-filesystem and restore-environment hooks; operations on a
+    registered boundary receive its runtime-owned :class:`Boundary` handle.
 
     Attributes:
         backend_name: Stable backend name recorded in artifact manifests and events.
     """
 
     backend_name: str
-    contract_version = 4
+    contract_version = 5
 
     def recovery_boundary_kind(self) -> str:
         """Return the backend resource type used for a recorded execution boundary."""
@@ -413,16 +493,16 @@ class BackendSession(ExtensionPoint):
         """Release instance resources after termination, safely retrying failures."""
         return
 
-    async def export_workspace(self, destination: Path) -> None:
-        """Write the quiesced workspace as an uncompressed tar archive.
+    async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
+        """Write the quiesced workspace to ``request.destination`` as an uncompressed tar.
 
         Raises:
             SandboxCapabilityError: The session has no workspace.
         """
         raise SandboxCapabilityError("this backend session has no workspace to snapshot")
 
-    async def import_workspace(self, source: Path) -> None:
-        """Populate the empty workspace from a validated tar archive.
+    async def import_workspace(self, request: WorkspaceImportRequest, /) -> None:
+        """Populate the empty workspace from the validated tar ``request.source``.
 
         Raises:
             SandboxCapabilityError: The session has no workspace.
@@ -450,10 +530,10 @@ class BackendSession(ExtensionPoint):
         """
         return {}
 
-    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+    async def check_restore_environment(self, request: RestoreEnvironmentRequest, /) -> None:
         """Refuse a checkpoint whose recorded environment this session cannot restore.
 
-        ``recorded`` is empty for checkpoints published before environments were
+        ``request.recorded`` is empty for checkpoints published before environments were
         recorded; the restore itself then remains the only compatibility check.
 
         Raises:
@@ -512,8 +592,8 @@ class BackendSession(ExtensionPoint):
         """
         raise SandboxCapabilityError("this backend session does not support container snapshots")
 
-    async def import_root(self, source: Path) -> None:
-        """Run this session's executions from a validated root-filesystem snapshot.
+    async def import_root(self, request: RootImportRequest, /) -> None:
+        """Run this session's executions from the validated root filesystem ``request.source``.
 
         Raises:
             SandboxCapabilityError: The session does not support container snapshots.

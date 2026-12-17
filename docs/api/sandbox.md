@@ -42,3 +42,9 @@ asyncio.run(main())
 ::: isolattice.SandboxInstance
 
 ::: isolattice.ExecutionHandle
+
+::: isolattice.SnapshotRequest
+
+::: isolattice.ContainerSnapshotRequest
+
+::: isolattice.CancellationRequest

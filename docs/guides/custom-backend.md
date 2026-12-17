@@ -59,6 +59,7 @@ from isolattice import (
     TerminationDriver,
     TerminationPolicy,
     TerminationReport,
+    TerminationSignalRequest,
     terminate_boundary,
 )
 
@@ -109,8 +110,10 @@ class ExampleDriver(TerminationDriver):
     async def observe(self) -> Observation:
         return await self._engine.observe(self.boundary_id)
 
-    async def signal(self, *, force: bool) -> None:
-        await self._engine.stop(self.boundary_id, force=force)
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        await self._engine.stop(self.boundary_id, force=request.force)
 
     async def remove(self) -> None:
         await self._engine.remove(self.boundary_id)

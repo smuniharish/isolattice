@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import override
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactManifest,
     ArtifactPublication,
@@ -137,11 +139,17 @@ class SQLiteArtifactStore(ArtifactStore):
         return await asyncio.to_thread(self._fetch, key, destination, max_bytes)
 
     @override
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
+        key = request.key
         return await asyncio.to_thread(self._exists, key)
 
     @override
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
+        key = request.key
         return await asyncio.to_thread(self._delete, key)
 
 

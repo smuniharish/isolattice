@@ -32,7 +32,10 @@ Abstract: `create_boundary`, `start_boundary`, `workload_exited`, `exit_code`
 and `terminate`. `close` releases per-instance resources.
 
 Every operation takes one typed request object from `isolattice.backend` as its
-only positional argument (contract version 4).
+only positional argument (contract version 5). The optional
+`export_workspace(WorkspaceExportRequest)`, `import_workspace(WorkspaceImportRequest)`,
+`import_root(RootImportRequest)` and
+`check_restore_environment(RestoreEnvironmentRequest)` follow the same rule.
 
 - `create_boundary(BoundaryCreationRequest(execution, sandbox_id, execution_id,
   register))` creates the
@@ -59,7 +62,7 @@ Optional members raise `SandboxCapabilityError` unless overridden:
 ```python
 class TerminationDriver(ABC):
     async def observe(self) -> Observation: ...
-    async def signal(self, *, force: bool) -> None: ...
+    async def signal(self, request: TerminationSignalRequest, /) -> None: ...
     async def remove(self) -> None: ...
     async def exists(self) -> bool: ...
 ```

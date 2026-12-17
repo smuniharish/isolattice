@@ -17,13 +17,20 @@ import asyncio
 import signal
 import sys
 import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from types import FrameType, TracebackType
 
-__all__ = ["ShutdownSignals", "default_shutdown_signals", "shutdown_on_signals"]
+__all__ = [
+    "ShutdownSignals",
+    "ShutdownSignalsConfiguration",
+    "default_shutdown_signals",
+    "shutdown_on_signals",
+]
 
 type _Handler = Callable[[int, FrameType | None], object] | int | None
 
@@ -38,6 +45,41 @@ def default_shutdown_signals() -> tuple[signal.Signals, ...]:
         return (signal.SIGINT, signal.SIGBREAK)
     else:
         return (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@dataclass(frozen=True, slots=True)
+class ShutdownSignalsConfiguration:
+    """The signals a :class:`ShutdownSignals` guard handles.
+
+    Attributes:
+        signals: Unique, catchable signals; ``None`` selects
+            :func:`default_shutdown_signals`. Normalized to a tuple.
+
+    Raises:
+        TypeError: If ``signals`` is not a sequence of ``signal.Signals`` members.
+        ValueError: If ``signals`` is empty, repeats a signal or names one that
+            cannot be caught.
+    """
+
+    signals: Sequence[signal.Signals] | None = None
+
+    def __post_init__(self) -> None:
+        if self.signals is None:
+            chosen = default_shutdown_signals()
+        elif isinstance(self.signals, (str, bytes)) or not isinstance(self.signals, Sequence):
+            raise TypeError("signals must be a sequence of signal.Signals members")
+        else:
+            chosen = tuple(self.signals)
+        if not chosen:
+            raise ValueError("at least one shutdown signal is required")
+        if len(set(chosen)) != len(chosen):
+            raise ValueError("shutdown signals must be unique")
+        for number in chosen:
+            if not isinstance(number, signal.Signals):
+                raise TypeError("shutdown signals must be signal.Signals members")
+            if number in {getattr(signal, "SIGKILL", None), getattr(signal, "SIGSTOP", None)}:
+                raise ValueError(f"{number.name} cannot be caught")
+        object.__setattr__(self, "signals", chosen)
 
 
 class ShutdownSignals:
@@ -55,18 +97,12 @@ class ShutdownSignals:
     nothing.
     """
 
-    def __init__(self, signals: Sequence[signal.Signals] | None = None) -> None:
-        chosen = tuple(default_shutdown_signals() if signals is None else signals)
-        if not chosen:
-            raise ValueError("at least one shutdown signal is required")
-        if len(set(chosen)) != len(chosen):
-            raise ValueError("shutdown signals must be unique")
-        for number in chosen:
-            if not isinstance(number, signal.Signals):
-                raise TypeError("shutdown signals must be signal.Signals members")
-            if number in {getattr(signal, "SIGKILL", None), getattr(signal, "SIGSTOP", None)}:
-                raise ValueError(f"{number.name} cannot be caught")
-        self._signals = chosen
+    def __init__(self, configuration: ShutdownSignalsConfiguration | None = None, /) -> None:
+        if configuration is None:
+            configuration = ShutdownSignalsConfiguration()
+        if not isinstance(configuration, ShutdownSignalsConfiguration):
+            raise TypeError("configuration must be a ShutdownSignalsConfiguration")
+        self._signals = tuple(configuration.signals or ())
         self._received: list[signal.Signals] = []
         self._previous: dict[signal.Signals, _Handler] = {}
         self._task: asyncio.Task[object] | None = None
@@ -138,7 +174,9 @@ class ShutdownSignals:
             task.cancel(f"shutdown requested by {number.name}")
 
 
-def shutdown_on_signals(signals: Sequence[signal.Signals] | None = None) -> ShutdownSignals:
+def shutdown_on_signals(
+    configuration: ShutdownSignalsConfiguration | None = None, /
+) -> ShutdownSignals:
     """Cancel the current task on a shutdown signal so owned sandboxes clean up.
 
     Example::
@@ -151,4 +189,4 @@ def shutdown_on_signals(signals: Sequence[signal.Signals] | None = None) -> Shut
                 ...
             return 130 if shutdown.received else 0
     """
-    return ShutdownSignals(signals)
+    return ShutdownSignals(configuration)

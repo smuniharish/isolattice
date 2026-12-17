@@ -55,7 +55,7 @@ cleanup that cannot be verified is reported as an error.
 `start_boundary` returns, the execution deadline is `request.timeout`, or
 `policy.execution_timeout` when unset. On either expiry the boundary is terminated
 and `SandboxTimeoutError` carries the report.
-`cancel(force=False)` terminates only that execution and returns its report.
+`cancel(CancellationRequest(force=False))` terminates only that execution and returns its report.
 
 ## Pause and resume
 

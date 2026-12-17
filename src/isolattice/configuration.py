@@ -23,7 +23,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
 from .contracts import ExtensionPoint
 from .errors import SandboxCapabilityError
@@ -43,6 +43,8 @@ __all__ = [
     "BaselinePolicyValidator",
     "ConfigurationProvider",
     "MappingConfigurationProvider",
+    "MappingConfigurationProviderConfiguration",
+    "PolicyLookupRequest",
     "PolicyValidator",
     "TomlConfigurationProvider",
     "TomlConfigurationProviderConfiguration",
@@ -249,33 +251,82 @@ def _check_name(name: object) -> str:
     return name
 
 
+@dataclass(frozen=True, slots=True)
+class PolicyLookupRequest:
+    """The named policy to read from a :class:`ConfigurationProvider`.
+
+    Attributes:
+        name: The policy name, 1 to ``MAX_POLICY_NAME`` characters.
+    """
+
+    name: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError("name must be a string")
+        _check_name(self.name)
+
+
+def _lookup(request: object) -> str:
+    if not isinstance(request, PolicyLookupRequest):
+        raise TypeError("request must be a PolicyLookupRequest")
+    return request.name
+
+
 class ConfigurationProvider(ExtensionPoint):
     """A source of named sandbox policies owned by the application."""
 
+    contract_version: ClassVar[int] = 3
+
     @abstractmethod
-    async def policy(self, name: str) -> SandboxPolicy:
-        """Return the named policy, or raise ``KeyError`` when it is not defined."""
+    async def policy(self, request: PolicyLookupRequest, /) -> SandboxPolicy:
+        """Return the requested policy, or raise ``KeyError`` when it is not defined.
+
+        Implementations must raise ``TypeError`` when ``request`` is not a
+        :class:`PolicyLookupRequest`.
+        """
 
     @abstractmethod
     async def names(self) -> tuple[str, ...]:
         """Return the defined policy names in a stable order."""
 
 
-class MappingConfigurationProvider(ConfigurationProvider):
-    """Named policies held in memory, built in code or parsed elsewhere."""
+@dataclass(frozen=True, slots=True)
+class MappingConfigurationProviderConfiguration:
+    """The named policies served by :class:`MappingConfigurationProvider`.
 
-    def __init__(self, policies: Mapping[str, SandboxPolicy]) -> None:
-        if not isinstance(policies, Mapping):
+    Attributes:
+        policies: Policy names mapped to policies; copied into a read-only mapping.
+
+    Raises:
+        TypeError: If ``policies`` is not a mapping of names to ``SandboxPolicy``.
+        ValueError: If a policy name is invalid.
+    """
+
+    policies: Mapping[str, SandboxPolicy]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policies, Mapping):
             raise TypeError("policies must be a mapping")
         checked: dict[str, SandboxPolicy] = {}
-        for name, policy in policies.items():
+        for name, policy in self.policies.items():
             if not isinstance(policy, SandboxPolicy):
                 raise TypeError("policies must map names to SandboxPolicy")
             checked[_check_name(name)] = policy
-        self._policies = MappingProxyType(checked)
+        object.__setattr__(self, "policies", MappingProxyType(checked))
 
-    async def policy(self, name: str) -> SandboxPolicy:
-        """Return the named policy."""
+
+class MappingConfigurationProvider(ConfigurationProvider):
+    """Named policies held in memory, built in code or parsed elsewhere."""
+
+    def __init__(self, configuration: MappingConfigurationProviderConfiguration, /) -> None:
+        if not isinstance(configuration, MappingConfigurationProviderConfiguration):
+            raise TypeError("configuration must be a MappingConfigurationProviderConfiguration")
+        self._policies = configuration.policies
+
+    async def policy(self, request: PolicyLookupRequest, /) -> SandboxPolicy:
+        """Return the requested policy."""
+        name = _lookup(request)
         try:
             return self._policies[name]
         except KeyError:
@@ -339,8 +390,9 @@ class TomlConfigurationProvider(ConfigurationProvider):
     async def _load(self) -> dict[str, SandboxPolicy]:
         return await asyncio.to_thread(self._read)
 
-    async def policy(self, name: str) -> SandboxPolicy:
-        """Read the file and return the named policy."""
+    async def policy(self, request: PolicyLookupRequest, /) -> SandboxPolicy:
+        """Read the file and return the requested policy."""
+        name = _lookup(request)
         policies = await self._load()
         try:
             return policies[name]

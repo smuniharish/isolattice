@@ -26,6 +26,7 @@ from isolattice import (
     SandboxCapabilityError,
     SandboxPolicy,
     TerminationReport,
+    TerminationSignalRequest,
     TerminationVerificationError,
     TransportProtocol,
 )
@@ -971,10 +972,10 @@ def test_deletion_is_uid_preconditioned(
     monkeypatch.setattr(kubernetes, "_invoke", invoke)
     driver = kubernetes._KubernetesDriver(cluster(), session(), BOUNDARY)
     if accepted:
-        asyncio.run(driver.signal(force=True))
+        asyncio.run(driver.signal(TerminationSignalRequest(force=True)))
     else:
         with pytest.raises(SandboxBackendError):
-            asyncio.run(driver.signal(force=True))
+            asyncio.run(driver.signal(TerminationSignalRequest(force=True)))
     args, kwargs = calls[0]
     assert f"--raw=/api/v1/namespaces/isolattice-test/pods/{NAME}" in args
     body = json.loads(kwargs["stdin"])  # pyrefly: ignore[bad-argument-type]
@@ -1473,7 +1474,7 @@ def test_job_deletion_removes_the_job_before_each_owned_pod(
     calls: list[tuple[str, tuple[str, ...], Any]] = []
     job_api(monkeypatch, [[job_pod()]], job_object(), calls)
     driver = kubernetes._KubernetesDriver(job_cluster(), job_session(), BOUNDARY)
-    asyncio.run(driver.signal(force=True))
+    asyncio.run(driver.signal(TerminationSignalRequest(force=True)))
     deletions = [
         (op, args, json.loads(body)) for op, args, body in calls if op.endswith("deletion")
     ]  # pyrefly: ignore[bad-argument-type]

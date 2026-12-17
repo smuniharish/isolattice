@@ -14,10 +14,12 @@ import asyncio
 
 from isolattice import (
     EventKind,
+    ExecutionBatchRequest,
     ExecutionRequest,
     PodmanBackend,
     PodmanBackendConfiguration,
     RecordingEventSink,
+    RecordingEventSinkConfiguration,
     RestartPolicy,
     Sandbox,
     SandboxConfiguration,
@@ -39,7 +41,7 @@ FLAKY = (
 
 async def main(connection: str, image: str) -> None:
     """Map requests over a pool, then supervise a workload that crashes twice."""
-    events = RecordingEventSink(capacity=200)
+    events = RecordingEventSink(RecordingEventSinkConfiguration(capacity=200))
     policy = SandboxPolicy(execution_timeout=120)
     async with Sandbox(
         SandboxConfiguration(
@@ -54,7 +56,7 @@ async def main(connection: str, image: str) -> None:
             for task in range(6)
         ]
         async with SandboxPool(SandboxPoolConfiguration(sandbox, size=2, policy=policy)) as pool:
-            results = await pool.map(requests)
+            results = await pool.map(ExecutionBatchRequest(requests))
             print(f"Pool size: {pool.instances}")
         outputs = [result.stdout.decode().strip() for result in results]
         print(f"Results in request order: {outputs == [f'task {n}' for n in range(6)]}")

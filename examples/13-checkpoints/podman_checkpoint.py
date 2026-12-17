@@ -5,6 +5,7 @@ import asyncio
 import tempfile
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CheckpointRequest,
     CheckpointRestoreRequest,
@@ -53,7 +54,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                         break
                 await handle.checkpoint(CheckpointRequest(key))
                 print("Checkpointed after the counter reached 5; the source keeps running")
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
                 async for _ in stream:
                     pass
             async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:

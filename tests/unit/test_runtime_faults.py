@@ -15,6 +15,7 @@ import pytest
 from isolattice import (
     ArtifactFetch,
     ArtifactManifest,
+    CancellationRequest,
     CheckpointRequest,
     CheckpointRestoreRequest,
     EventKind,
@@ -34,6 +35,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
     SandboxStateError,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
@@ -482,7 +484,7 @@ def test_late_cleanup_without_a_boundary_reports_the_execution() -> None:
         handle = await instance.start(request(_SLEEP))
         await session.registered.wait()
         with pytest.raises(TerminationVerificationError) as raised:
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
         report = raised.value.report
         assert report is not None
         assert report.boundary_id == handle.execution_id
@@ -523,7 +525,7 @@ def test_failed_or_cancelled_late_cleanup_is_reported(outcome: str) -> None:
         handle = await instance.start(request(_SLEEP))
         await session.started.wait()
         with pytest.raises((TerminationVerificationError, BaseExceptionGroup)):
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
         (late,) = tuple(instance._late_cleanups)
         if outcome == "cancelled":
             late.cancel()
@@ -632,7 +634,7 @@ def test_cleanup_failures_are_all_retained(monkeypatch: pytest.MonkeyPatch) -> N
         handle = await instance.start(request(_SLEEP, stdin=b""))
         await session.started.wait()
         with pytest.raises(BaseExceptionGroup) as raised:
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
         messages = {str(error) for error in exceptions(raised.value)}
         assert {
             "injected stdin close failure",
@@ -667,7 +669,7 @@ def test_output_pipes_that_never_close_are_bounded(monkeypatch: pytest.MonkeyPat
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
             with pytest.raises(SandboxBackendError, match="did not close"):
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
             with pytest.raises(BaseExceptionGroup):
                 await instance.close()
             sandbox._instances.clear()
@@ -841,13 +843,13 @@ def test_restore_respects_instance_state_and_concurrency(tmp_path: Path) -> None
                 await instance.restore(CheckpointRestoreRequest("run"))
             with pytest.raises(SandboxStateError, match="concurrency"):
                 await instance.start(request("pass"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             await instance.close()
             with pytest.raises(SandboxStateError, match="not accepting"):
                 await instance.restore(CheckpointRestoreRequest("run"))
             instance.policy = SandboxPolicy(workspace=True)
             with pytest.raises(SandboxStateError, match="not ready for a snapshot"):
-                await instance.snapshot("late")
+                await instance.snapshot(SnapshotRequest("late"))
 
     asyncio.run(check())
     assert list(staging.iterdir()) == []

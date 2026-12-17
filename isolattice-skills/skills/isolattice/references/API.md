@@ -106,7 +106,7 @@ handle = await instance.start(ExecutionRequest(argv=("python", "worker.py")))
 async for chunk in handle.output():  # OutputChunk(stream, data)
     print(chunk.stream, chunk.data)
 result = await handle.wait()
-await handle.cancel(force=False)  # stop this execution and verify cleanup
+await handle.cancel(CancellationRequest(force=False))  # stop this execution and verify cleanup
 ```
 
 `await handle.pause()` freezes the whole boundary and `await handle.resume()`
@@ -139,8 +139,8 @@ verifies size and SHA-256 after every fetch, and extracts archives safely.
 
 | Operation | Call | Restore with | Backends |
 | --- | --- | --- | --- |
-| Workspace snapshot (cold, no active execution) | `await instance.snapshot(key)` with `workspace=True` | `sandbox.create(SandboxCreateRequest(policy=..., workspace_snapshot=key))` | Podman, Linux namespaces, Windows AppContainer |
-| Container root snapshot (paused, running execution) | `await handle.snapshot_container(key)` | `sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman |
+| Workspace snapshot (cold, no active execution) | `await instance.snapshot(SnapshotRequest(key))` with `workspace=True` | `sandbox.create(SandboxCreateRequest(policy=..., workspace_snapshot=key))` | Podman, Linux namespaces, Windows AppContainer |
+| Container root snapshot (paused, running execution) | `await handle.snapshot_container(ContainerSnapshotRequest(key))` | `sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman |
 | CRIU execution checkpoint | `await handle.checkpoint(CheckpointRequest(key))` with `Capability.CHECKPOINTS` required | `await instance.restore(CheckpointRestoreRequest(key, timeout=...))` | rootful Podman |
 
 ```python
@@ -158,7 +158,7 @@ policy = SandboxPolicy(workspace=True)
 async with Sandbox(SandboxConfiguration(backend=backend, artifact_store=store)) as sandbox:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         await instance.run(request)
-        manifest = await instance.snapshot("runs/42/workspace.tar")
+        manifest = await instance.snapshot(SnapshotRequest("runs/42/workspace.tar"))
     async with await sandbox.create(
         SandboxCreateRequest(policy=policy, workspace_snapshot="runs/42/workspace.tar"),
     ) as restored:

@@ -10,6 +10,7 @@ import asyncio
 import tempfile
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CheckpointRequest,
     CheckpointRestoreRequest,
@@ -60,7 +61,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
             await handle.checkpoint(CheckpointRequest("workspace.ckpt", leave_running=False))
             async for _ in stream:
                 pass
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
             if report is None or not report.resources_released:
                 raise RuntimeError("the checkpointed execution was not released")
             print("Checkpointed and stopped after the counter reached 5")

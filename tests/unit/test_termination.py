@@ -4,7 +4,12 @@ from typing import override
 
 import pytest
 
-from isolattice import SandboxBackendError, TerminationPolicy, TerminationVerificationError
+from isolattice import (
+    SandboxBackendError,
+    TerminationPolicy,
+    TerminationSignalRequest,
+    TerminationVerificationError,
+)
 from isolattice.termination import (
     BoundaryState,
     DriverTerminationRequest,
@@ -36,7 +41,8 @@ class Driver(TerminationDriver):
         return Observation(state)
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        force = request.force
         self.signals.append(force)
         if self.fail_signal:
             raise SandboxBackendError("signal rejected")

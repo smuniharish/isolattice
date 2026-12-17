@@ -21,10 +21,13 @@ from hypothesis import strategies as st
 
 from isolattice import (
     ArtifactKind,
+    CancellationRequest,
     Capability,
+    ContainerSnapshotRequest,
     ExecutionRequest,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
+    RootImportRequest,
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
@@ -104,7 +107,8 @@ class SnapshotSession(FakeSession):
         self.snapshots.append(boundary.boundary_id)
         await asyncio.to_thread(destination.write_bytes, self.payload)
 
-    async def import_root(self, source: Path) -> None:
+    async def import_root(self, request: RootImportRequest, /) -> None:
+        source = request.source
         self.imported.append(await asyncio.to_thread(source.read_bytes))
 
     async def close(self) -> None:
@@ -208,8 +212,13 @@ def test_snapshot_seals_and_restore_imports_a_verified_root(tmp_path: Path) -> N
         ):
             handle = await instance.start(_SLEEPER)
             await source.started.wait()
-            manifest = await handle.snapshot_container("roots/base")
-            await handle.cancel()
+            with pytest.raises(TypeError, match="ContainerSnapshotRequest"):
+                await handle.snapshot_container("roots/base")  # pyrefly: ignore[bad-argument-type]
+            with pytest.raises(TypeError, match="CancellationRequest"):
+                await handle.cancel(True)  # pyrefly: ignore[bad-argument-type]
+            assert not source.snapshots
+            manifest = await handle.snapshot_container(ContainerSnapshotRequest("roots/base"))
+            await handle.cancel(CancellationRequest())
         assert manifest.kind is ArtifactKind.CONTAINER_SNAPSHOT
         assert manifest.format == "rootfs-tar"
         assert manifest.size == (store.root / "roots" / "base").stat().st_size
@@ -239,13 +248,13 @@ def test_snapshot_rejects_idle_executions_and_unsafe_engine_output(tmp_path: Pat
                 pass
             await finished.wait()
             with pytest.raises(SandboxStateError, match="running"):
-                await finished.snapshot_container("late")
+                await finished.snapshot_container(ContainerSnapshotRequest("late"))
             session.started.clear()
             handle = await instance.start(_SLEEPER)
             await session.started.wait()
             with pytest.raises(SandboxArtifactError, match="special"):
-                await handle.snapshot_container("device")
-            await handle.cancel()
+                await handle.snapshot_container(ContainerSnapshotRequest("device"))
+            await handle.cancel(CancellationRequest())
         assert session.snapshots
         assert len(session.snapshots) == 1
 
@@ -265,8 +274,8 @@ def test_default_sessions_fail_closed(tmp_path: Path) -> None:
         ):
             handle = await instance.start(_SLEEPER)
             await source.started.wait()
-            await handle.snapshot_container("root")
-            await handle.cancel()
+            await handle.snapshot_container(ContainerSnapshotRequest("root"))
+            await handle.cancel(CancellationRequest())
         plain = FakeSession()
         async with _sandbox(plain, store, tmp_path) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="container snapshots"):
@@ -275,8 +284,8 @@ def test_default_sessions_fail_closed(tmp_path: Path) -> None:
                 handle = await instance.start(_SLEEPER)
                 await plain.started.wait()
                 with pytest.raises(SandboxCapabilityError, match="container snapshots"):
-                    await handle.snapshot_container("unsupported")
-                await handle.cancel()
+                    await handle.snapshot_container(ContainerSnapshotRequest("unsupported"))
+                await handle.cancel(CancellationRequest())
         async with _sandbox(FakeSession(), None, tmp_path) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="artifact_store"):
                 await sandbox.create(SandboxCreateRequest(container_snapshot="root"))
@@ -294,8 +303,8 @@ def test_restore_rejects_tampered_or_mismatched_roots(tmp_path: Path) -> None:
             async with await sandbox.create(SandboxCreateRequest()) as instance:
                 handle = await instance.start(_SLEEPER)
                 await source.started.wait()
-                await handle.snapshot_container("root")
-                await handle.cancel()
+                await handle.snapshot_container(ContainerSnapshotRequest("root"))
+                await handle.cancel(CancellationRequest())
             with pytest.raises(SandboxArtifactError, match="workspace-snapshot"):
                 await sandbox.create(
                     SandboxCreateRequest(

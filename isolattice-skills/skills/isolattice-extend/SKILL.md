@@ -13,11 +13,11 @@ description: >-
   does not involve isolattice.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with isolattice 0.3 installed
+  Python 3.12 or newer with isolattice 0.4 installed
   (pip install isolattice). The bundled script and templates run offline with pytest;
   a custom Backend needs its own host.
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   documentation: "https://github.com/smuniharish/isolattice/tree/main/docs"
 ---
 
@@ -60,10 +60,11 @@ named loader imports only references explicitly allowlisted by the caller.
 - Subclass the ABC explicitly. Isolattice checks `isinstance` and refuses
   duck-typed objects.
 - Audit the implementation against the installed contracts before use. To pin
-  a reviewed version, declare a literal `contract_version` in the class (4 for
-  backends and backend sessions; 3 for artifact stores and verifiers, redactors,
-  command runners, backend resolvers and remote admission; 2 for other extension
-  points);
+  a reviewed version, declare a literal `contract_version` in the class (5 for
+  backend sessions; 4 for backends, artifact stores and redactors; 3 for artifact
+  signers and verifiers, authenticators, backend resolvers, command runners,
+  configuration providers, placement strategies, remote admission and termination
+  drivers; 2 for other extension points);
   inheriting the version or assigning the imported `CONTRACT_VERSION` follows
   later upgrades and does not prove compatibility. A pin is not an audit.
 - Report failures with `SandboxArtifactError` (stores) or

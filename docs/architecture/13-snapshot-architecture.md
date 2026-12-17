@@ -4,8 +4,8 @@
 
 | Kind | Created by | Restored by | Format | Backends |
 | --- | --- | --- | --- | --- |
-| Workspace snapshot | `SandboxInstance.snapshot(key)` | `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | `tar` | Linux, Windows AppContainer, Podman |
-| Container snapshot | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | `rootfs-tar` | Podman |
+| Workspace snapshot | `SandboxInstance.snapshot(SnapshotRequest(key))` | `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | `tar` | Linux, Windows AppContainer, Podman |
+| Container snapshot | `ExecutionHandle.snapshot_container(ContainerSnapshotRequest(key))` | `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | `rootfs-tar` | Podman |
 | Execution checkpoint | `ExecutionHandle.checkpoint(CheckpointRequest(key))` | `SandboxInstance.restore(CheckpointRestoreRequest(key))` | `backend-checkpoint` | Rootful Podman; see [checkpoints](14-checkpoint-architecture.md) |
 
 All kinds are implemented. A backend without the feature raises
@@ -65,11 +65,12 @@ Archive validation:
 ## Stores
 
 ```text
-class ArtifactStore(ExtensionPoint):  # contract_version = 3
+class ArtifactStore(ExtensionPoint):  # contract_version = 4
     async publish(ArtifactPublication(key, archive, manifest)) -> None
     async fetch(ArtifactFetch(key, destination, max_bytes)) -> ArtifactManifest
-    async exists(key) -> bool
-    async delete(key) -> bool
+    async exists(ArtifactExistenceRequest(key)) -> bool
+    async delete(ArtifactDeletionRequest(key)) -> bool
+    async list(ArtifactListRequest(prefix="")) -> tuple[str, ...]   # optional
 ```
 
 - `publish` never overwrites: an existing key raises `SandboxArtifactError`. The

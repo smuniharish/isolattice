@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import override
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactManifest,
     ArtifactPublication,
@@ -33,6 +35,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
     SubprocessRunner,
 )
 from isolattice.testing import ArtifactStoreCheck, check_artifact_store
@@ -140,11 +143,17 @@ class SQLiteArtifactStore(ArtifactStore):
         return await asyncio.to_thread(self._fetch, key, destination, max_bytes)
 
     @override
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
+        key = request.key
         return await asyncio.to_thread(self._exists, key)
 
     @override
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
+        key = request.key
         return await asyncio.to_thread(self._delete, key)
 
 
@@ -188,8 +197,8 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                         cwd="/workspace",
                     )
                 )
-                await first.snapshot(key)
-            print("Snapshot stored in SQLite:", await store.exists(key))
+                await first.snapshot(SnapshotRequest(key))
+            print("Snapshot stored in SQLite:", await store.exists(ArtifactExistenceRequest(key)))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot=key)
             ) as second:
@@ -199,7 +208,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         if restored.stdout != b"kept in SQLite\n":
             raise RuntimeError("the workspace snapshot was not restored from SQLite")
         print("Restored workspace reads:", restored.stdout.decode().strip())
-        print("Snapshot deleted:", await store.delete(key))
+        print("Snapshot deleted:", await store.delete(ArtifactDeletionRequest(key)))
     if not runner.starts:
         raise RuntimeError("the custom runner started no engine clients")
     print("Engine clients started through the custom runner:", sum(runner.starts.values()))

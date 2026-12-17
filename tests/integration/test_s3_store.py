@@ -17,8 +17,11 @@ import pytest
 from botocore.exceptions import ClientError
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactKind,
+    ArtifactListRequest,
     ArtifactPublication,
     Capability,
     ExecutionRequest,
@@ -30,6 +33,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
     TerminationPolicy,
 )
 from isolattice._artifacts import WORKSPACE_FORMAT, seal
@@ -145,8 +149,8 @@ def test_multipart_archive_round_trips_byte_for_byte(
         assert fetched.read_bytes() == payload
         with pytest.raises(SandboxArtifactError, match="size limit"):
             await store.fetch(ArtifactFetch("big", tmp_path / "bounded", max_bytes=_PART))
-        assert await store.delete("big")
-        assert not await store.exists("big")
+        assert await store.delete(ArtifactDeletionRequest("big"))
+        assert not await store.exists(ArtifactExistenceRequest("big"))
         with pytest.raises(SandboxArtifactError, match="does not exist"):
             await store.fetch(ArtifactFetch("big", tmp_path / "missing", max_bytes=_MAX_BYTES))
 
@@ -188,7 +192,7 @@ def test_concurrent_multipart_publications_never_overwrite(
             s3_config, "list_multipart_uploads", Bucket=s3_config[1], Prefix=s3_prefix + "/"
         )
         assert not pending.get("Uploads", [])
-        assert await store.delete("race")
+        assert await store.delete(ArtifactDeletionRequest("race"))
 
     asyncio.run(check())
 
@@ -211,7 +215,7 @@ def test_stale_manifest_etag_cannot_delete_a_republished_artifact(
             async with response["Body"] as body:
                 await body.read()
             old_etag = response["ETag"]
-        assert await store.delete("race")
+        assert await store.delete(ArtifactDeletionRequest("race"))
         await store.publish(ArtifactPublication("race", archive, manifest))
         async with store._client() as client:
             with pytest.raises(ClientError) as caught:
@@ -222,7 +226,7 @@ def test_stale_manifest_etag_cannot_delete_a_republished_artifact(
             await store.fetch(ArtifactFetch("race", destination, max_bytes=_MAX_BYTES)) == manifest
         )
         assert destination.read_bytes() == payload
-        assert await store.delete("race")
+        assert await store.delete(ArtifactDeletionRequest("race"))
 
     asyncio.run(check())
 
@@ -254,7 +258,7 @@ def test_existing_manifest_and_archive_remain_readable_and_deletable(
             == manifest
         )
         assert destination.read_bytes() == payload
-        assert await store.delete("existing")
+        assert await store.delete(ArtifactDeletionRequest("existing"))
         assert await _objects(s3_config, s3_prefix + "/") == []
 
     asyncio.run(check())
@@ -277,12 +281,12 @@ def test_listing_returns_only_published_keys_under_the_prefix(
         await _client_call(
             s3_config, "put_object", Bucket=s3_config[1], Key=f"{s3_prefix}/jobs/c", Body=b"x"
         )
-        assert await store.list("jobs/") == ("jobs/a", "jobs/b")
-        assert await store.list() == ("jobs/a", "jobs/b", "other")
-        assert await store.list("missing/") == ()
+        assert await store.list(ArtifactListRequest("jobs/")) == ("jobs/a", "jobs/b")
+        assert await store.list(ArtifactListRequest()) == ("jobs/a", "jobs/b", "other")
+        assert await store.list(ArtifactListRequest("missing/")) == ()
         for key in ("jobs/a", "jobs/b", "other"):
-            assert await store.delete(key)
-        assert await store.list() == ()
+            assert await store.delete(ArtifactDeletionRequest(key))
+        assert await store.list(ArtifactListRequest()) == ()
         await _client_call(
             s3_config, "delete_object", Bucket=s3_config[1], Key=f"{s3_prefix}/jobs/c"
         )
@@ -305,7 +309,7 @@ def test_wrong_credentials_fail_closed_without_leaking_the_secret(
         )
         failures: list[SandboxArtifactError] = []
         for operation in (
-            store.exists("key"),
+            store.exists(ArtifactExistenceRequest("key")),
             store.publish(ArtifactPublication("key", archive, manifest)),
             store.fetch(ArtifactFetch("key", tmp_path / "fetched", max_bytes=_MAX_BYTES)),
         ):
@@ -345,7 +349,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
                     )
                 )
                 assert written.exit_code == 0, written.stderr
-                manifest = await first.snapshot("workspace.tar")
+                manifest = await first.snapshot(SnapshotRequest("workspace.tar"))
                 assert manifest.kind is ArtifactKind.WORKSPACE_SNAPSHOT
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot="workspace.tar")
@@ -410,7 +414,7 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
                     ExecutionRequest(argv=("/bin/sh", "-c", "printf signed > /workspace/data.txt"))
                 )
                 assert written.exit_code == 0, written.stderr
-                manifest = await source.snapshot("signed.tar")
+                manifest = await source.snapshot(SnapshotRequest("signed.tar"))
                 assert manifest.signature is not None
                 assert manifest.signature.key_id == signer.key_id
 

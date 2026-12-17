@@ -13,7 +13,7 @@ observed the boundary empty and released.
 ## What you get back
 
 Every execution ends with a `TerminationReport`, available as
-`ExecutionResult.termination`, from `handle.cancel()`, from `instance.stop()` or
+`ExecutionResult.termination`, from `handle.cancel(CancellationRequest())`, from `instance.stop()` or
 `instance.kill()`, and on `SandboxTimeoutError.report`.
 
 | Field | Meaning |

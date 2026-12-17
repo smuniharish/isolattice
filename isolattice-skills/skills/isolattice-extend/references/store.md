@@ -11,13 +11,15 @@ keeps bytes.
 ```python
 async def publish(self, request: ArtifactPublication, /) -> None
 async def fetch(self, request: ArtifactFetch, /) -> ArtifactManifest
-async def exists(self, key: str) -> bool
-async def delete(self, key: str) -> bool
+async def exists(self, request: ArtifactExistenceRequest, /) -> bool
+async def delete(self, request: ArtifactDeletionRequest, /) -> bool
 ```
 
 `ArtifactPublication` carries `key`, `archive` and `manifest`; `ArtifactFetch`
-carries `key`, `destination` and `max_bytes`. Both validate the key and field
-types when built. The store contract version is 3.
+carries `key`, `destination` and `max_bytes`; `ArtifactExistenceRequest` and
+`ArtifactDeletionRequest` carry one `key`. Each validates the key and field
+types when built. Every method raises `TypeError` for any other argument type.
+The store contract version is 4.
 
 ## Promises
 
@@ -36,6 +38,8 @@ types when built. The store contract version is 3.
    credential. Wrap client exceptions with `raise ... from error`.
 7. Blocking I/O runs off the event loop (`asyncio.to_thread`) or uses an async
    client.
+8. Every method rejects an argument that is not its request model with
+   `TypeError`.
 
 Keys arrive already validated by `isolattice.validate_artifact_key`: relative,
 `/`-separated, no empty, `.` or `..` segments, and never ending in the

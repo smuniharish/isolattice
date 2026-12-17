@@ -53,7 +53,7 @@ anything was dropped.
 | --- | --- |
 | The process exits | `exit_code` is set. Termination still verifies that the boundary is empty. |
 | The timeout expires | `SandboxTimeoutError` after verified termination. |
-| `handle.cancel()` or task cancellation | Verified termination, then the cancellation continues. |
+| `handle.cancel(CancellationRequest())` or task cancellation | Verified termination, then the cancellation continues. |
 | Termination cannot be verified | `TerminationVerificationError`. The state is `unknown`; cleanup stays owned and is retried. |
 
 `ExecutionResult.termination` is a `TerminationReport` with the number of

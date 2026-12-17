@@ -157,11 +157,11 @@ the container before executing argv.
 
 ## Snapshots
 
-**Workspace snapshots.** `SandboxInstance.snapshot(key)` exports the workspace volume
+**Workspace snapshots.** `SandboxInstance.snapshot(SnapshotRequest(key))` exports the workspace volume
 while no execution runs; `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` imports it into a new
 instance. Archives are checked for unsafe members before import.
 
-**Container snapshots.** `ExecutionHandle.snapshot_container(key)` pauses a running
+**Container snapshots.** `ExecutionHandle.snapshot_container(ContainerSnapshotRequest(key))` pauses a running
 execution, exports its root filesystem with `podman export` and always resumes it.
 `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` imports the archive as an owned image used by
 every execution of the new instance and removed on close. The workspace volume and
@@ -193,8 +193,8 @@ async def capture(backend: PodmanBackend) -> None:
                 ExecutionRequest(argv=("/bin/sh", "-c", "echo tuned > /etc/tool.conf; sleep 60"))
             )
             await asyncio.sleep(1)
-            await handle.snapshot_container("images/tuned-root")
-            await handle.cancel()
+            await handle.snapshot_container(ContainerSnapshotRequest("images/tuned-root"))
+            await handle.cancel(CancellationRequest())
         async with await sandbox.create(
             SandboxCreateRequest(policy=policy, container_snapshot="images/tuned-root"),
         ) as derived:
@@ -236,10 +236,10 @@ async def move(sandbox: Sandbox) -> None:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
         handle = await source.start(ExecutionRequest(argv=("/bin/sleep", "60")))
         await handle.checkpoint(CheckpointRequest("jobs/sleeper.ckpt"))
-        await handle.cancel()
+        await handle.cancel(CancellationRequest())
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
         resumed = await target.restore(CheckpointRestoreRequest("jobs/sleeper.ckpt"))
-        await resumed.cancel()
+        await resumed.cancel(CancellationRequest())
 ```
 
 See [checkpoints](../guides/checkpoints.md).

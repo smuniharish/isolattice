@@ -26,6 +26,7 @@ from isolattice import (
     PluginLoadRequest,
     PodmanBackend,
     PodmanBackendConfiguration,
+    PolicyLookupRequest,
     PolicyValidator,
     Sandbox,
     SandboxCapabilityError,
@@ -37,7 +38,10 @@ from isolattice import (
     load_trusted_plugin,
     select_backend,
 )
-from isolattice.testing import check_configuration_provider
+from isolattice.testing import (
+    ConfigurationProviderCheck,
+    check_configuration_provider,
+)
 
 POLICIES = """
 [policies.untrusted]
@@ -62,11 +66,11 @@ async def main(connection: str, image: str) -> None:
         path = Path(directory) / "policies.toml"
         path.write_text(POLICIES, encoding="utf-8")
         provider = TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))
-        await check_configuration_provider(provider)
+        await check_configuration_provider(ConfigurationProviderCheck(provider))
         print("Provider conformance: passed")
         print(f"Policies: {', '.join(await provider.names())}")
-        untrusted = await provider.policy("untrusted")
-        loose = await provider.policy("loose")
+        untrusted = await provider.policy(PolicyLookupRequest("untrusted"))
+        loose = await provider.policy(PolicyLookupRequest("loose"))
 
     try:
         load_trusted_plugin(

@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from isolattice import ArtifactSignature, SignatureVerification
+from isolattice import ArtifactSignature, ArtifactSigningRequest, SignatureVerification
 
 _signing = pytest.importorskip("isolattice.signing")
 _ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
@@ -25,7 +25,9 @@ def test_ed25519_signer_and_explicit_public_key_verifier() -> None:
         verifier = Ed25519ArtifactVerifier(
             Ed25519VerifierConfiguration(signer.key_id, signer.public_key_bytes)
         )
-        signature = await signer.sign(b"canonical manifest")
+        signature = await signer.sign(ArtifactSigningRequest(b"canonical manifest"))
+        with pytest.raises(TypeError, match="ArtifactSigningRequest"):
+            await signer.sign(b"canonical manifest")  # pyrefly: ignore[bad-argument-type]
         artifact_signature = ArtifactSignature("Ed25519", signer.key_id, signature)
         assert artifact_signature.value == signature
         assert await verifier.verify(SignatureVerification(b"canonical manifest", signature))

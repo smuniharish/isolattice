@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
     ExecutionRequest,
@@ -36,6 +37,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
     TerminationPolicy,
     WindowsAppContainerBackend,
     WindowsAppContainerBackendConfiguration,
@@ -358,7 +360,7 @@ def test_workspace_persists_and_snapshots_restore(interpreter: str, tmp_path: Pa
                 assert first.workspace_path == "/workspace"
                 assert (await first.run(python(write, cwd="/workspace"))).exit_code == 0
                 again = await first.run(python(read, cwd="/workspace"))
-                manifest = await first.snapshot(key)
+                manifest = await first.snapshot(SnapshotRequest(key))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=workspace, workspace_snapshot=key)
             ) as second:
@@ -554,7 +556,7 @@ def test_descendants_breakaway_timeout_and_cancel(interpreter: str) -> None:
             while not first_data:
                 first = await anext(output)
                 first_data = workload_output(first.data)
-            cancelled = await handle.cancel(force=True)
+            cancelled = await handle.cancel(CancellationRequest(force=True))
             await output.aclose()
             assert cancelled is not None
             assert cancelled.resources_released
@@ -635,7 +637,7 @@ def test_usage_reads_the_job_accounting_of_the_contained_tree(interpreter: str) 
             first = await handle.usage()
             await asyncio.sleep(0.2)
             second = await handle.usage()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
         # The Job counts the root, its child and any console host Windows adds.
         assert first.processes is not None
         assert first.processes >= 2

@@ -11,7 +11,7 @@ Ctrl+C.
 
 | Script | What it shows | Engine |
 | --- | --- | --- |
-| [`podman_stream_cancel.py`](https://github.com/smuniharish/isolattice/blob/main/examples/06-async-and-cancellation/podman_stream_cancel.py) | `instance.start()`, `handle.output()` streaming, readiness split across chunks, `handle.cancel(force=True)` | Rootless Podman |
+| [`podman_stream_cancel.py`](https://github.com/smuniharish/isolattice/blob/main/examples/06-async-and-cancellation/podman_stream_cancel.py) | `instance.start()`, `handle.output()` streaming, readiness split across chunks, `handle.cancel(CancellationRequest(force=True))` | Rootless Podman |
 | [`windows_shutdown_signal.py`](https://github.com/smuniharish/isolattice/blob/main/examples/06-async-and-cancellation/windows_shutdown_signal.py) | `shutdown_on_signals()`: Ctrl+C or Ctrl+Break cancels the block, the sandbox owners verify the process tree is gone, then the script exits | Windows Job Object |
 
 The workload runs `/bin/sh -c "echo READY; sleep 60"`. The script prints each
@@ -58,7 +58,7 @@ The signal name is `SIGBREAK` when you press Ctrl+Break.
 
 - The script raises `RuntimeError("execution ended before its readiness marker")` if
   the stream ends without `READY\n` on stdout.
-- `handle.cancel(force=True)` must return a `TerminationReport` with state
+- `handle.cancel(CancellationRequest(force=True))` must return a `TerminationReport` with state
   `"terminated"` and `resources_released=True`. (`cancel()` returns `None` only when
   the boundary was not created yet.)
 - [`tests/unit/test_examples.py`](https://github.com/smuniharish/isolattice/blob/main/tests/unit/test_examples.py)

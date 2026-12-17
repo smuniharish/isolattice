@@ -33,6 +33,10 @@ from ..backend import (
     RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
+    RestoreEnvironmentRequest,
+    RootImportRequest,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
     _cleanup_failed_preparation,
     _recovery_backend,
 )
@@ -63,6 +67,7 @@ from ..termination import (
     DriverTerminationRequest,
     Observation,
     TerminationDriver,
+    TerminationSignalRequest,
     _require_terminated,
     terminate_boundary,
 )
@@ -2277,7 +2282,10 @@ class _PodmanSession(BackendSession):
         return self._volume
 
     @override
-    async def export_workspace(self, destination: Path) -> None:
+    async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
+        if not isinstance(request, WorkspaceExportRequest):
+            raise TypeError("request must be a WorkspaceExportRequest")
+        destination = request.destination
         volume = await self._workspace_volume()
         await _invoke(
             self._engine,
@@ -2291,7 +2299,10 @@ class _PodmanSession(BackendSession):
         )
 
     @override
-    async def import_workspace(self, source: Path) -> None:
+    async def import_workspace(self, request: WorkspaceImportRequest, /) -> None:
+        if not isinstance(request, WorkspaceImportRequest):
+            raise TypeError("request must be a WorkspaceImportRequest")
+        source = request.source
         volume = await self._workspace_volume()
         await _invoke(
             self._engine,
@@ -2391,7 +2402,10 @@ class _PodmanSession(BackendSession):
         return dict(self._environment)
 
     @override
-    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+    async def check_restore_environment(self, request: RestoreEnvironmentRequest, /) -> None:
+        if not isinstance(request, RestoreEnvironmentRequest):
+            raise TypeError("request must be a RestoreEnvironmentRequest")
+        recorded = request.recorded
         if not recorded:
             # Manifests published before environment recording carry nothing to compare.
             return
@@ -2444,7 +2458,10 @@ class _PodmanSession(BackendSession):
                 raise
 
     @override
-    async def import_root(self, source: Path) -> None:
+    async def import_root(self, request: RootImportRequest, /) -> None:
+        if not isinstance(request, RootImportRequest):
+            raise TypeError("request must be a RootImportRequest")
+        source = request.source
         if self._sandbox_id is None or self._import_attempted:
             raise SandboxBackendError("this Podman session cannot import another root snapshot")
         if self._recovery is not None:
@@ -2637,7 +2654,10 @@ class _PodmanDriver(TerminationDriver):
         )
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        force = request.force
         await self._session._inspect(self._boundary)
         await _invoke(
             self._engine,

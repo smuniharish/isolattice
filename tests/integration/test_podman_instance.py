@@ -13,7 +13,9 @@ from pathlib import Path
 import pytest
 
 from isolattice import (
+    ArtifactExistenceRequest,
     ArtifactPublication,
+    CancellationRequest,
     Capability,
     CapabilityState,
     CheckpointRequest,
@@ -31,6 +33,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
     TerminationPolicy,
 )
 
@@ -141,9 +144,9 @@ def test_workspace_persists_and_snapshot_restores(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/link"), cwd="/workspace")
                 )
                 assert read.stdout == b"persisted"
-                manifest = await first.snapshot(key)
+                manifest = await first.snapshot(SnapshotRequest(key))
                 assert manifest.backend == "podman"
-                assert await store.exists(key)
+                assert await store.exists(ArtifactExistenceRequest(key))
             assert _owned_leftovers(connection, first_id) == []
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot=key)
@@ -424,7 +427,7 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
                             break
                     with pytest.raises(SandboxBackendError):
                         await handle.checkpoint(CheckpointRequest("refused.ckpt"))
-                    report = await handle.cancel()
+                    report = await handle.cancel(CancellationRequest())
                     assert report is not None
                     assert report.resources_released
                 assert _owned_leftovers(connection, holder_id) == []
@@ -444,7 +447,7 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
                 # A moved execution ends as cancelled; its stop is still verified.
                 with pytest.raises(asyncio.CancelledError):
                     await handle.wait()
-                report = await handle.cancel()
+                report = await handle.cancel(CancellationRequest())
                 assert report is not None
                 assert report.resources_released
             assert _owned_leftovers(connection, source_id) == []
@@ -593,7 +596,7 @@ def test_capped_workspace_is_enforced_persisted_and_snapshotted(
                 # The holder pod keeps the tmpfs mounted between executions.
                 kept = await first.run(ExecutionRequest(argv=("/bin/cat", "/workspace/kept.txt")))
                 assert kept.stdout == b"kept"
-                await first.snapshot("capped.tar")
+                await first.snapshot(SnapshotRequest("capped.tar"))
             assert _owned_leftovers(connection, first_id) == []
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot="capped.tar")
@@ -660,7 +663,7 @@ def test_restore_can_keep_established_connections(
                     pass
                 with pytest.raises(asyncio.CancelledError):
                     await handle.wait()
-                report = await handle.cancel()
+                report = await handle.cancel(CancellationRequest())
                 assert report is not None
                 assert report.resources_released
             assert _owned_leftovers(connection, source_id) == []
@@ -742,7 +745,7 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
                     pass
                 with pytest.raises(asyncio.CancelledError):
                     await handle.wait()
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
                 resumed = await instance.restore(CheckpointRestoreRequest("workspace.ckpt"))
                 async for _ in resumed.output():
                     pass

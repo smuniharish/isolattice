@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
     ExecutionRequest,
@@ -34,6 +35,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
     TerminationPolicy,
 )
 from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
@@ -253,7 +255,7 @@ def test_timeout_graceful_and_forced_termination(backend: MacOSSeatbeltBackend) 
             graceful = await instance.start(python(graceful_code))
             output = graceful.output()
             assert (await anext(output)).data == b"ready\n"
-            cancelled = await graceful.cancel()
+            cancelled = await graceful.cancel(CancellationRequest())
             assert cancelled is not None
             assert cancelled.resources_released
             assert not any("SIGKILL" in note for note in cancelled.notes), cancelled.notes
@@ -262,7 +264,7 @@ def test_timeout_graceful_and_forced_termination(backend: MacOSSeatbeltBackend) 
             stubborn = await instance.start(python(stubborn_code))
             output = stubborn.output()
             await anext(output)
-            escalated = await stubborn.cancel()
+            escalated = await stubborn.cancel(CancellationRequest())
             assert escalated is not None
             assert escalated.resources_released
             assert any("SIGKILL" in note for note in escalated.notes), escalated.notes
@@ -271,7 +273,7 @@ def test_timeout_graceful_and_forced_termination(backend: MacOSSeatbeltBackend) 
             forced = await instance.start(python(stubborn_code))
             output = forced.output()
             await anext(output)
-            killed = await forced.cancel(force=True)
+            killed = await forced.cancel(CancellationRequest(force=True))
             assert killed is not None
             assert killed.resources_released
             await output.aclose()
@@ -299,7 +301,7 @@ def test_orphaned_workload_is_killed_by_verified_identity(
             workload, launcher = (int(item) for item in (await anext(output)).data.split())
             os.kill(launcher, SIGKILL)
             assert alive(workload)
-            report = await handle.cancel(force=True)
+            report = await handle.cancel(CancellationRequest(force=True))
             assert report is not None
             assert report.resources_released
             assert wait_until_gone(workload)
@@ -428,7 +430,7 @@ def test_workspace_persists_and_snapshots_restore(
                 again = await first.run(
                     ExecutionRequest(argv=("/bin/cat", "link"), cwd="/workspace")
                 )
-                manifest = await first.snapshot(key)
+                manifest = await first.snapshot(SnapshotRequest(key))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=workspace, workspace_snapshot=key)
             ) as second:

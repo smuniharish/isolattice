@@ -9,9 +9,9 @@ Cold filesystem snapshots stored as sealed artifacts and restored into a new ins
 
 | Script | What it shows | Engine |
 | --- | --- | --- |
-| [`podman_workspace_snapshot.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_workspace_snapshot.py) | Persistent `/workspace` across executions, `instance.snapshot(key)`, `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | Rootless Podman |
+| [`podman_workspace_snapshot.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_workspace_snapshot.py) | Persistent `/workspace` across executions, `instance.snapshot(SnapshotRequest(key))`, `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | Rootless Podman |
 | [`podman_signed_snapshot.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_signed_snapshot.py) | Ed25519 signature and restore with an explicitly trusted public key | Rootless Podman |
-| [`podman_container_snapshot.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_container_snapshot.py) | `handle.snapshot_container(key)` of a running workload's root filesystem, `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Rootless Podman |
+| [`podman_container_snapshot.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/podman_container_snapshot.py) | `handle.snapshot_container(ContainerSnapshotRequest(key))` of a running workload's root filesystem, `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Rootless Podman |
 | [`docker_snapshots.py`](https://github.com/smuniharish/isolattice/blob/main/examples/12-snapshots/docker_snapshots.py) | Persistent `/workspace`, a workspace snapshot and a running root snapshot, both restored into one new instance | Docker Engine |
 
 Every script stores artifacts in a `LocalArtifactStore` under a temporary directory.

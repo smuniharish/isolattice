@@ -18,14 +18,18 @@ from hypothesis import strategies as st
 
 from isolattice import (
     DISABLEABLE_CAPABILITIES,
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactKind,
+    ArtifactListRequest,
     ArtifactManifest,
     ArtifactPublication,
     ArtifactSignature,
     BackendPreparationError,
     BackendReport,
     BackendSelectionRequest,
+    CancellationRequest,
     Candidate,
     Capability,
     CapabilityEvidence,
@@ -36,6 +40,7 @@ from isolattice import (
     CheckpointRestoreRequest,
     CommandRequest,
     CompatibilityRequest,
+    ContainerSnapshotRequest,
     EventKind,
     EventSink,
     EvidenceFreshness,
@@ -45,12 +50,14 @@ from isolattice import (
     PolicyRequirement,
     QuotaConfiguration,
     QuotaResourceController,
+    QuotaUsageRequest,
     ResolutionRequest,
     ResourceBudget,
     ResourceClaim,
     ResourceClaimRequest,
     ResourceController,
     ResourceUsage,
+    RestoreEnvironmentRequest,
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
@@ -59,6 +66,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxQuotaError,
     SandboxStateError,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
@@ -328,14 +336,14 @@ def test_quota_controller_counts_per_tenant_and_refuses_unbounded_claims() -> No
         with pytest.raises(SandboxQuotaError, match="unbounded"):
             await controller.acquire(ResourceClaim("a", "3", None, None, None))
         await controller.acquire(ResourceClaim("b", "4", 900, None, None))
-        assert controller.usage("a") == (1, 600, 0.0, 0)
+        assert controller.usage(QuotaUsageRequest("a")) == (1, 600, 0.0, 0)
         second = ResourceClaim("a", "5", 400, None, None)
         await controller.acquire(second)
         with pytest.raises(SandboxQuotaError, match="instances 2"):
             await controller.acquire(ResourceClaim("a", "6", 1, None, None))
         await controller.release(first)
         await controller.release(second)
-        assert controller.usage("a") == (0, 0, 0.0, 0)
+        assert controller.usage(QuotaUsageRequest("a")) == (0, 0, 0.0, 0)
         with pytest.raises(ValueError, match="not acquired"):
             await controller.release(first)
 
@@ -373,12 +381,16 @@ def test_quota_usage_never_exceeds_limits_and_returns_to_zero(
                 continue
             held.append(claim)
             for name in ("a", "b"):
-                instances, used, _, _ = controller.usage(name)
+                instances, used, _, _ = controller.usage(QuotaUsageRequest(name))
                 assert instances <= 3
                 assert used <= 1000
         for claim in held:
             await controller.release(claim)
-        assert controller.usage("a") == controller.usage("b") == (0, 0, 0.0, 0)
+        assert (
+            controller.usage(QuotaUsageRequest("a"))
+            == controller.usage(QuotaUsageRequest("b"))
+            == (0, 0, 0.0, 0)
+        )
 
     asyncio.run(check())
 
@@ -514,13 +526,13 @@ def test_slow_claim_release_is_bounded_and_not_started_twice() -> None:
             with pytest.raises(BaseExceptionGroup) as failure:
                 await asyncio.wait_for(asyncio.shield(closing), timeout=2)
             assert failure.group_contains(TerminationVerificationError, match="still running")
-            assert controller.usage("default")[0] == 1
+            assert controller.usage(QuotaUsageRequest("default"))[0] == 1
             assert controller.calls == 1
         finally:
             controller.release_gate.set()
             await asyncio.gather(closing, return_exceptions=True)
         await instance.close()
-        assert controller.usage("default")[0] == 0
+        assert controller.usage(QuotaUsageRequest("default"))[0] == 0
         assert controller.calls == 1
         await sandbox.close()
 
@@ -820,7 +832,7 @@ def test_execution_state_started_and_usage() -> None:
             assert handle.state == "running"
             usage = await handle.usage()
             assert (usage.memory_bytes, usage.processes) == (4096, 1)
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             assert handle.state == "finished"
             with pytest.raises(SandboxStateError, match="running"):
                 await handle.usage()
@@ -859,7 +871,7 @@ def test_usage_needs_backend_support() -> None:
             await handle.started()
             with pytest.raises(SandboxCapabilityError, match="resource usage"):
                 await handle.usage()
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
 
     asyncio.run(check())
 
@@ -887,7 +899,7 @@ def test_disabled_capabilities_refuse_artifacts_and_pause(tmp_path: Path) -> Non
             await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
-                await instance.snapshot("blocked")
+                await instance.snapshot(SnapshotRequest("blocked"))
             with pytest.raises(SandboxCapabilityError, match="disables checkpoints"):
                 await instance.restore(CheckpointRestoreRequest("blocked"))
             handle = await instance.start(make_request("import time; time.sleep(30)"))
@@ -897,13 +909,13 @@ def test_disabled_capabilities_refuse_artifacts_and_pause(tmp_path: Path) -> Non
             with pytest.raises(SandboxCapabilityError, match="disables pause"):
                 await handle.pause()
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
-                await handle.snapshot_container("blocked")
-            await handle.cancel(force=True)
+                await handle.snapshot_container(ContainerSnapshotRequest("blocked"))
+            await handle.cancel(CancellationRequest(force=True))
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
                 await sandbox.create(
                     SandboxCreateRequest(policy=policy, workspace_snapshot="blocked")
                 )
-        assert await artifacts.list() == ()
+        assert await artifacts.list(ArtifactListRequest()) == ()
 
     asyncio.run(check())
 
@@ -929,13 +941,13 @@ def test_moving_checkpoint_stops_the_source_and_ends_it_cancelled(tmp_path: Path
             assert session.leave_running == [False]
             with pytest.raises(asyncio.CancelledError):
                 await handle.wait()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
             assert report is not None
             assert report.resources_released
             assert handle.state == "finished"
             restored = await instance.restore(CheckpointRestoreRequest("moved"))
             await session.restored_event.wait()
-            await restored.cancel(force=True)
+            await restored.cancel(CancellationRequest(force=True))
 
     asyncio.run(check())
 
@@ -967,11 +979,11 @@ def test_artifacts_containing_configured_secrets_are_not_published(tmp_path: Pat
                 SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
             ) as instance,
         ):
-            await instance.snapshot("clean")
+            await instance.snapshot(SnapshotRequest("clean"))
             (root / "leak.txt").write_text(f"token={secret}")
             with pytest.raises(SandboxArtifactError, match="configured secret"):
-                await instance.snapshot("leaky")
-        assert await artifacts.list() == ("clean",)
+                await instance.snapshot(SnapshotRequest("leaky"))
+        assert await artifacts.list(ArtifactListRequest()) == ("clean",)
         assert list(staging.iterdir()) == []
 
     asyncio.run(check())
@@ -1079,7 +1091,8 @@ def test_checkpoint_environment_is_recorded_signed_and_checked(tmp_path: Path) -
             return self.environment
 
         @override
-        async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+        async def check_restore_environment(self, request: RestoreEnvironmentRequest, /) -> None:
+            recorded = request.recorded
             if recorded != self.environment:
                 raise SandboxArtifactError("incompatible test environment")
 
@@ -1101,14 +1114,14 @@ def test_checkpoint_environment_is_recorded_signed_and_checked(tmp_path: Path) -
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await handle.started()
             manifest = await handle.checkpoint(CheckpointRequest("env"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             assert dict(manifest.metadata) == {"engine": "1"}
             session.environment = {"engine": "2"}
             with pytest.raises(SandboxArtifactError, match="incompatible"):
                 await instance.restore(CheckpointRestoreRequest("env"))
             session.environment = {"engine": "1"}
             restored = await instance.restore(CheckpointRestoreRequest("env"))
-            await restored.cancel(force=True)
+            await restored.cancel(CancellationRequest(force=True))
 
     asyncio.run(check())
 
@@ -1157,22 +1170,36 @@ def test_local_store_lists_only_published_artifacts(tmp_path: Path) -> None:
                 SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
             ) as instance,
         ):
+            with pytest.raises(TypeError, match="SnapshotRequest"):
+                await instance.snapshot("runs/a")  # pyrefly: ignore[bad-argument-type]
             for key in ("runs/a", "runs/b", "other"):
-                await instance.snapshot(key)
+                await instance.snapshot(SnapshotRequest(key))
             (root / "runs" / "orphan").write_bytes(b"archive without manifest")
             (root / "runs" / ".hidden.manifest.json").write_bytes(b"{}")
-            assert await sandbox.list_artifacts() == ("other", "runs/a", "runs/b")
-            assert await sandbox.list_artifacts("runs/") == ("runs/a", "runs/b")
-            assert await sandbox.delete_artifact("runs/a")
-            assert not await sandbox.delete_artifact("runs/a")
-            assert await sandbox.list_artifacts("runs/") == ("runs/b",)
+            assert await sandbox.list_artifacts(ArtifactListRequest()) == (
+                "other",
+                "runs/a",
+                "runs/b",
+            )
+            assert await sandbox.list_artifacts(ArtifactListRequest("runs/")) == (
+                "runs/a",
+                "runs/b",
+            )
+            assert await sandbox.delete_artifact(ArtifactDeletionRequest("runs/a"))
+            assert not await sandbox.delete_artifact(ArtifactDeletionRequest("runs/a"))
+            assert await sandbox.list_artifacts(ArtifactListRequest("runs/")) == ("runs/b",)
             with pytest.raises(TypeError, match="prefix"):
-                await sandbox.list_artifacts(1)  # pyrefly: ignore[bad-argument-type]
+                await sandbox.list_artifacts(ArtifactListRequest(1))  # pyrefly: ignore[bad-argument-type]
+            with pytest.raises(TypeError, match="ArtifactListRequest"):
+                await sandbox.list_artifacts("runs/")  # pyrefly: ignore[bad-argument-type]
+            with pytest.raises(TypeError, match="ArtifactDeletionRequest"):
+                await sandbox.delete_artifact("runs/b")  # pyrefly: ignore[bad-argument-type]
+            assert await sandbox.list_artifacts(ArtifactListRequest("runs/")) == ("runs/b",)
         async with Sandbox(
             SandboxConfiguration(backend=FakeBackend(FakeSession()))
         ) as unconfigured:
             with pytest.raises(SandboxCapabilityError):
-                await unconfigured.list_artifacts()
+                await unconfigured.list_artifacts(ArtifactListRequest())
 
     asyncio.run(check())
     deleted = [event for event in sink.events if event.kind is EventKind.ARTIFACT_DELETED]
@@ -1189,14 +1216,14 @@ def test_artifact_store_listing_defaults_to_unsupported() -> None:
         async def fetch(self, retrieval: ArtifactFetch, /) -> ArtifactManifest:
             raise NotImplementedError
 
-        async def exists(self, key: str) -> bool:
+        async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
             return False
 
-        async def delete(self, key: str) -> bool:
+        async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
             return False
 
     with pytest.raises(SandboxCapabilityError, match="cannot list"):
-        asyncio.run(Minimal().list())
+        asyncio.run(Minimal().list(ArtifactListRequest()))
 
 
 @pytest.mark.parametrize(

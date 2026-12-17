@@ -17,12 +17,15 @@ from isolattice import (
     CapabilityState,
     DockerBackend,
     DockerBackendConfiguration,
+    RootImportRequest,
     SandboxArtifactError,
     SandboxBackendError,
     SandboxCapabilityError,
     SandboxExecutionError,
     SandboxPolicy,
     TerminationVerificationError,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
 )
 from isolattice.backend import (
     Boundary,
@@ -577,14 +580,14 @@ def test_workspace_export_and_import_stream_through_a_helper(
 
     monkeypatch.setattr(docker, "transfer_command", transfer)
     archive = tmp_path / "archive"
-    asyncio.run(session.export_workspace(archive))
+    asyncio.run(session.export_workspace(WorkspaceExportRequest(archive)))
     with tarfile.open(archive) as bundle:
         assert bundle.getnames() == ["a.txt"]
     assert transfers[0][0][-2:] == (f"{_HELPER}:/workspace", "-")
     assert not (tmp_path / "archive.docker").exists()
     restore = tmp_path / "restore"
     restore.write_bytes(_tar(_file("b.txt", b"B")))
-    asyncio.run(session.import_workspace(restore))
+    asyncio.run(session.import_workspace(WorkspaceImportRequest(restore)))
     argv, payload = transfers[1]
     assert argv[-4:] == ("cp", "--archive", "-", f"{_HELPER}:/")
     assert payload is not None
@@ -609,7 +612,7 @@ def test_a_failed_transfer_still_removes_the_helper_and_staging(
 
     monkeypatch.setattr(docker, "transfer_command", transfer)
     with pytest.raises(SandboxBackendError, match="engine cp failed"):
-        asyncio.run(session.export_workspace(tmp_path / "archive"))
+        asyncio.run(session.export_workspace(WorkspaceExportRequest(tmp_path / "archive")))
     assert not fake.helpers
     assert not (tmp_path / "archive.docker").exists()
 
@@ -620,11 +623,11 @@ def test_workspace_transfers_need_the_owned_volume(
     fake = FakeDocker()
     session = _session(monkeypatch, fake)
     with pytest.raises(SandboxCapabilityError, match="no workspace volume"):
-        asyncio.run(session.export_workspace(tmp_path / "archive"))
+        asyncio.run(session.export_workspace(WorkspaceExportRequest(tmp_path / "archive")))
     asyncio.run(session._allocate_workspace())
     fake.volumes.clear()
     with pytest.raises(SandboxBackendError, match="no longer exists"):
-        asyncio.run(session.import_workspace(tmp_path / "archive"))
+        asyncio.run(session.import_workspace(WorkspaceImportRequest(tmp_path / "archive")))
 
 
 def test_root_snapshot_pauses_exports_and_resumes(
@@ -690,13 +693,13 @@ def test_root_import_runs_executions_from_an_owned_image_and_close_removes_it(
 ) -> None:
     fake = FakeDocker()
     session = _session(monkeypatch, fake)
-    asyncio.run(session.import_root(tmp_path / "root"))
+    asyncio.run(session.import_root(RootImportRequest(tmp_path / "root")))
     imported = next(call for call in fake.calls if call[0] == "import")
     assert imported[1:3] == ("--change", f"LABEL {_OWNER}={_SANDBOX}")
     assert session._image_id == _IMPORTED
     assert session._image_environment == ()
     with pytest.raises(SandboxBackendError, match="cannot import another"):
-        asyncio.run(session.import_root(tmp_path / "root"))
+        asyncio.run(session.import_root(RootImportRequest(tmp_path / "root")))
     asyncio.run(session.close())
     assert ("image", "rm", f"sha256:{_IMPORTED}") in fake.calls
     assert not fake.images
@@ -712,7 +715,7 @@ def test_an_unowned_imported_image_is_refused(
     fake.image_labels = {_OWNER: "0" * 32}
     session = _session(monkeypatch, fake)
     with pytest.raises(SandboxBackendError, match="owned image"):
-        asyncio.run(session.import_root(tmp_path / "root"))
+        asyncio.run(session.import_root(RootImportRequest(tmp_path / "root")))
     assert session._image_id == "a" * 64
     with pytest.raises(TerminationVerificationError, match="identity is ambiguous"):
         asyncio.run(session.close())
@@ -725,7 +728,7 @@ def test_unverified_image_removal_is_reported(
 ) -> None:
     fake = FakeDocker()
     session = _session(monkeypatch, fake)
-    asyncio.run(session.import_root(tmp_path / "root"))
+    asyncio.run(session.import_root(RootImportRequest(tmp_path / "root")))
     fake.keep.add("image")
     with pytest.raises(TerminationVerificationError, match="snapshot image still exists"):
         asyncio.run(session.close())
@@ -736,7 +739,7 @@ def test_same_label_replacement_image_is_not_removed(
 ) -> None:
     fake = FakeDocker()
     session = _session(monkeypatch, fake)
-    asyncio.run(session.import_root(tmp_path / "root"))
+    asyncio.run(session.import_root(RootImportRequest(tmp_path / "root")))
     fake.images.pop(_IMPORTED)
     replacement = "1" * 64
     fake.images[replacement] = {_OWNER: _SANDBOX}

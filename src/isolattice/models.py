@@ -9,7 +9,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
@@ -21,6 +21,7 @@ _MAX_ENVIRONMENT_BYTES = 64 * 1024
 # Windows strips trailing dots from path components and reserves device names.
 _ARTIFACT_KEY_SEGMENT = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?\Z")
 _RESERVED_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?\Z", re.IGNORECASE)
+_ARTIFACT_PREFIX = re.compile(r"[A-Za-z0-9._/-]*")
 MAX_ARTIFACT_KEY_LENGTH = 512
 MAX_MANIFEST_BYTES = 64 * 1024
 MANIFEST_SUFFIX = ".manifest.json"
@@ -589,6 +590,100 @@ class CheckpointRestoreRequest:
             raise TypeError("keep_connections must be a bool")
 
 
+@dataclass(frozen=True, slots=True)
+class SnapshotRequest:
+    """A cold workspace snapshot to publish from an idle sandbox instance.
+
+    Attributes:
+        key: A new artifact key; see :func:`validate_artifact_key`.
+    """
+
+    key: str
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerSnapshotRequest:
+    """A pause-consistent root-filesystem snapshot of one running execution.
+
+    Attributes:
+        key: A new artifact key; see :func:`validate_artifact_key`.
+    """
+
+    key: str
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+
+
+@dataclass(frozen=True, slots=True)
+class CancellationRequest:
+    """How to cancel one execution.
+
+    Attributes:
+        force: Skip the graceful stop signal and force-terminate the boundary at
+            once. Either way, cancellation returns only after termination is verified.
+    """
+
+    force: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.force, bool):
+            raise TypeError("force must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactListRequest:
+    """Which complete artifacts to list.
+
+    Attributes:
+        prefix: Only keys that start with this text are listed; empty lists every
+            key. It uses the artifact-key alphabet (ASCII letters, digits, ``.``,
+            ``_``, ``-`` and ``/``) and is at most the maximum key length, so it
+            never matches anything a valid key could not.
+    """
+
+    prefix: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prefix, str):
+            raise TypeError("prefix must be a string")
+        if len(self.prefix) > MAX_ARTIFACT_KEY_LENGTH:
+            raise ValueError(f"prefix must have at most {MAX_ARTIFACT_KEY_LENGTH} characters")
+        if _ARTIFACT_PREFIX.fullmatch(self.prefix) is None:
+            raise ValueError("prefix may contain only ASCII letters, digits, '.', '_', '-' and '/'")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactExistenceRequest:
+    """An artifact key whose complete publication to check for.
+
+    Attributes:
+        key: The artifact key; see :func:`validate_artifact_key`.
+    """
+
+    key: str
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactDeletionRequest:
+    """An artifact, and its manifest, to delete from the configured store.
+
+    Attributes:
+        key: The artifact key; see :func:`validate_artifact_key`.
+    """
+
+    key: str
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+
+
 def _arguments(value: object, name: str) -> tuple[str, ...]:
     if not isinstance(value, (tuple, list)):
         raise TypeError(f"{name} must be a tuple or list of strings")
@@ -1037,6 +1132,28 @@ class ArtifactManifest:
             )
         except (KeyError, TypeError) as error:
             raise ValueError(f"artifact manifest is malformed: {error}") from error
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionBatchRequest:
+    """Executions for :meth:`SandboxPool.map`, in result order.
+
+    Attributes:
+        requests: The executions to run; normalized to a tuple. May be empty.
+
+    Raises:
+        TypeError: If ``requests`` is not an iterable of ``ExecutionRequest`` values.
+    """
+
+    requests: Iterable[ExecutionRequest]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.requests, (str, bytes)) or not isinstance(self.requests, Iterable):
+            raise TypeError("requests must be an iterable of ExecutionRequest objects")
+        batch = tuple(self.requests)
+        if not all(isinstance(request, ExecutionRequest) for request in batch):
+            raise TypeError("requests must contain only ExecutionRequest objects")
+        object.__setattr__(self, "requests", batch)
 
 
 @dataclass(frozen=True, slots=True)

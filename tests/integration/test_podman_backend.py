@@ -14,6 +14,7 @@ import pytest
 
 from isolattice import (
     BindMount,
+    CancellationRequest,
     Capability,
     CapabilityState,
     ExecutionRequest,
@@ -218,7 +219,7 @@ def test_real_forced_termination_of_parent_and_child(podman_config: tuple[str, s
             assert len(lines) >= 3
             host_pids = [line.split()[0] for line in lines[1:]]
             assert all(pid.isdecimal() for pid in host_pids)
-            report = await handle.cancel(force=True)
+            report = await handle.cancel(CancellationRequest(force=True))
             assert report is not None
             assert report.state == "terminated"
             assert report.resources_released
@@ -310,7 +311,7 @@ def test_real_detached_and_respawning_descendants_are_removed(
             )
             assert code == 0
             assert "setsid" in top.decode() or top.decode().count("sleep 300") >= 2, top
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
             assert report is not None
             assert report.state == "terminated"
             assert report.resources_released
@@ -896,7 +897,7 @@ def test_cancel_after_real_allocation_leaves_an_unproven_container_untouched(
                 handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", "exit 97")))
                 async with asyncio.timeout(45):
                     await allocated.wait()
-                cancelling = asyncio.create_task(handle.cancel(force=True))
+                cancelling = asyncio.create_task(handle.cancel(CancellationRequest(force=True)))
                 try:
                     done, _ = await asyncio.wait((cancelling,), timeout=30)
                     assert done, "cancellation waited for an unnecessary allocation shield"
@@ -1094,7 +1095,7 @@ def test_real_usage_reads_the_container_cgroup(podman_config: tuple[str, str]) -
             first = await handle.usage()
             await asyncio.sleep(0.5)
             second = await handle.usage()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
         assert first.memory_bytes is not None
         assert first.memory_bytes >= 32 * 1048576
         assert first.processes is not None

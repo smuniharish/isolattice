@@ -22,6 +22,9 @@ from .errors import SandboxArtifactError, SandboxCapabilityError
 from .models import (
     MANIFEST_SUFFIX,
     MAX_MANIFEST_BYTES,
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
+    ArtifactListRequest,
     ArtifactManifest,
     _positive_number,
     validate_artifact_key,
@@ -35,6 +38,7 @@ __all__ = [
     "ArtifactFetch",
     "ArtifactPublication",
     "ArtifactSigner",
+    "ArtifactSigningRequest",
     "ArtifactStore",
     "ArtifactVerifier",
     "LocalArtifactStore",
@@ -120,6 +124,24 @@ class SignatureVerification:
 
 
 @dataclass(frozen=True, slots=True)
+class ArtifactSigningRequest:
+    """A canonical manifest payload to sign.
+
+    Attributes:
+        payload: The exact bytes to sign; signers must not alter them.
+
+    Raises:
+        TypeError: If ``payload`` is not ``bytes``.
+    """
+
+    payload: bytes
+
+    def __post_init__(self) -> None:
+        if type(self.payload) is not bytes:
+            raise TypeError("payload must be bytes")
+
+
+@dataclass(frozen=True, slots=True)
 class LocalArtifactStoreConfiguration:
     """Configuration for :class:`LocalArtifactStore`.
 
@@ -151,10 +173,11 @@ class ArtifactStore(ExtensionPoint):
     validated with :func:`isolattice.validate_artifact_key` before they arrive.
     The runtime treats every fetched byte as untrusted. Use
     :func:`isolattice.testing.check_artifact_store` to verify an implementation.
-    Contract version 3 passes one request object to ``publish`` and ``fetch``.
+    Contract version 4 passes one request object to every operation; each method
+    must raise ``TypeError`` for any other argument.
     """
 
-    contract_version: ClassVar[int] = 3
+    contract_version: ClassVar[int] = 4
 
     @abstractmethod
     async def publish(self, request: ArtifactPublication, /) -> None:
@@ -176,19 +199,19 @@ class ArtifactStore(ExtensionPoint):
         """
 
     @abstractmethod
-    async def exists(self, key: str) -> bool:
-        """Report whether a complete artifact is stored under ``key``."""
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
+        """Report whether a complete artifact is stored under ``request.key``."""
 
     @abstractmethod
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
         """Delete an artifact and its manifest.
 
         Returns:
             ``True`` when an artifact was deleted and ``False`` when none existed.
         """
 
-    async def list(self, prefix: str = "") -> tuple[str, ...]:  # noqa: ARG002 - subclasses use it
-        """Return the keys of complete artifacts that start with ``prefix``.
+    async def list(self, request: ArtifactListRequest, /) -> tuple[str, ...]:
+        """Return the keys of complete artifacts that start with ``request.prefix``.
 
         Only keys whose manifest is published are listed. Implementations must
         refuse listings longer than :data:`MAX_LISTED_ARTIFACTS`.
@@ -197,11 +220,18 @@ class ArtifactStore(ExtensionPoint):
             SandboxCapabilityError: The store cannot list its artifacts.
             SandboxArtifactError: The listing failed or is too long.
         """
+        if not isinstance(request, ArtifactListRequest):
+            raise TypeError("request must be an ArtifactListRequest")
         raise SandboxCapabilityError(f"{type(self).__name__} cannot list artifacts")
 
 
 class ArtifactSigner(ExtensionPoint):
-    """Asynchronously sign canonical artifact manifest payloads."""
+    """Asynchronously sign canonical artifact manifest payloads.
+
+    Contract version 3 passes one :class:`ArtifactSigningRequest` to ``sign``.
+    """
+
+    contract_version: ClassVar[int] = 3
 
     @property
     @abstractmethod
@@ -214,8 +244,12 @@ class ArtifactSigner(ExtensionPoint):
         """The caller-assigned identifier of the signing key."""
 
     @abstractmethod
-    async def sign(self, payload: bytes) -> bytes:
-        """Sign the canonical manifest payload without mutating it."""
+    async def sign(self, request: ArtifactSigningRequest, /) -> bytes:
+        """Sign ``request.payload`` without mutating it.
+
+        Implementations must raise ``TypeError`` when ``request`` is not an
+        :class:`ArtifactSigningRequest`.
+        """
 
 
 class ArtifactVerifier(ExtensionPoint):
@@ -547,18 +581,22 @@ class LocalArtifactStore(ArtifactStore):
         )
 
     @override
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
         """Report whether the manifest, and therefore the archive, is published."""
-        return await self._run("exists check", lambda: self._exists(key))
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
+        return await self._run("exists check", lambda: self._exists(request.key))
 
     @override
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
         """Remove the manifest first so a concurrent fetch never sees a lone archive."""
-        return await self._run("deletion", lambda: self._delete(key))
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
+        return await self._run("deletion", lambda: self._delete(request.key))
 
     @override
-    async def list(self, prefix: str = "") -> tuple[str, ...]:
+    async def list(self, request: ArtifactListRequest, /) -> tuple[str, ...]:
         """List published manifests below the root; links are not followed."""
-        if not isinstance(prefix, str):
-            raise TypeError("prefix must be a string")
-        return await self._run("listing", lambda: self._list(prefix))
+        if not isinstance(request, ArtifactListRequest):
+            raise TypeError("request must be an ArtifactListRequest")
+        return await self._run("listing", lambda: self._list(request.prefix))

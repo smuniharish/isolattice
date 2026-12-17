@@ -40,6 +40,7 @@ from isolattice.remote import (
     RemoteServer,
     RemoteServerConfiguration,
     TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
 )
 
 MIB = 1024 * 1024
@@ -85,7 +86,9 @@ async def main(connection: str, image: str) -> None:
         server = RemoteServer(
             RemoteServerConfiguration(
                 PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                TokenAuthenticator({alice: "alice", mallory: "mallory"}),
+                TokenAuthenticator(
+                    TokenAuthenticatorConfiguration({alice: "alice", mallory: "mallory"})
+                ),
                 journal=Path(directory) / "journal.sqlite3",
                 admission=UntrustedCodeAdmission(frozenset({"alice"})),
                 max_sessions=4,

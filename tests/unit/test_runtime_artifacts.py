@@ -22,11 +22,14 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactKind,
     ArtifactManifest,
     ArtifactSigner,
+    ArtifactSigningRequest,
     ArtifactVerifier,
+    CancellationRequest,
     Capability,
     CheckpointRequest,
     CheckpointRestoreRequest,
@@ -46,8 +49,11 @@ from isolattice import (
     SandboxPolicy,
     SandboxStateError,
     SignatureVerification,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationVerificationError,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
     _artifacts,
 )
 from isolattice.backend import (
@@ -83,7 +89,9 @@ class WorkspaceSession(FakeSession):
         if self.fail_close:
             raise RuntimeError("injected session close failure")
 
-    async def export_workspace(self, destination: Path) -> None:
+    async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
+        destination = request.destination
+
         def write() -> None:
             with tarfile.open(destination, "w") as bundle:
                 for path in sorted(self.root.rglob("*")):
@@ -91,7 +99,8 @@ class WorkspaceSession(FakeSession):
 
         await asyncio.to_thread(write)
 
-    async def import_workspace(self, source: Path) -> None:
+    async def import_workspace(self, request: WorkspaceImportRequest, /) -> None:
+        source = request.source
         if self.fail_import:
             raise RuntimeError("injected import failure")
 
@@ -159,7 +168,8 @@ class HmacArtifactSigner(ArtifactSigner):
         return "test-key"
 
     @override
-    async def sign(self, payload: bytes) -> bytes:
+    async def sign(self, request: ArtifactSigningRequest, /) -> bytes:
+        payload = request.payload
         return hmac.digest(b"test-only-key", payload, hashlib.sha256)
 
 
@@ -266,9 +276,9 @@ def test_snapshot_round_trip_verifies_and_restores(tmp_path: Path) -> None:
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
             assert instance.workspace_path == "/workspace"
-            manifest = await instance.snapshot("runs/base")
+            manifest = await instance.snapshot(SnapshotRequest("runs/base"))
             with pytest.raises(SandboxArtifactError, match="already exists"):
-                await instance.snapshot("runs/base")
+                await instance.snapshot(SnapshotRequest("runs/base"))
         assert source.closed == 1
         assert manifest.kind is ArtifactKind.WORKSPACE_SNAPSHOT
         assert manifest.backend == "fake"
@@ -306,10 +316,10 @@ def test_stalled_snapshot_keeps_session_owned_after_close_deadline(tmp_path: Pat
             self.finish_export = asyncio.Event()
 
         @override
-        async def export_workspace(self, destination: Path) -> None:
+        async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
             self.export_started.set()
             await self.finish_export.wait()
-            await super().export_workspace(destination)
+            await super().export_workspace(request)
 
     async def check() -> None:
         root = tmp_path / "workspace"
@@ -324,7 +334,7 @@ def test_stalled_snapshot_keeps_session_owned_after_close_deadline(tmp_path: Pat
                     )
                 )
             )
-            snapshot = asyncio.create_task(instance.snapshot("workspace"))
+            snapshot = asyncio.create_task(instance.snapshot(SnapshotRequest("workspace")))
             await asyncio.wait_for(session.export_started.wait(), 2)
             with pytest.raises(SandboxStateError, match="taking a cold snapshot"):
                 await instance.start(make_request("pass"))
@@ -368,7 +378,7 @@ def test_failed_snapshot_staging_cleanup_is_retained_for_retry(
             instance = await sandbox.create(SandboxCreateRequest(policy=workspace_policy()))
             try:
                 with pytest.raises(OSError, match="injected staging cleanup failure"):
-                    await instance.snapshot("workspace")
+                    await instance.snapshot(SnapshotRequest("workspace"))
                 with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
                     await instance.close()
                 assert session.closed == 0
@@ -409,7 +419,7 @@ def test_signed_snapshot_restores_with_explicit_trusted_key(tmp_path: Path) -> N
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
-            manifest = await instance.snapshot("runs/signed")
+            manifest = await instance.snapshot(SnapshotRequest("runs/signed"))
         assert manifest.signature is not None
         assert manifest.signature.algorithm == "HMAC-SHA256-TEST"
         assert manifest.signature.key_id == "test-key"
@@ -462,7 +472,7 @@ def test_signed_snapshot_rejects_tampering_before_import(tmp_path: Path, tamper:
             ) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
-            await instance.snapshot("runs/tampered")
+            await instance.snapshot(SnapshotRequest("runs/tampered"))
 
         manifest_path = artifacts.root / "runs" / "tampered.manifest.json"
         record = json.loads(manifest_path.read_bytes())
@@ -508,7 +518,7 @@ def test_required_signature_rejects_unsigned_snapshot(tmp_path: Path) -> None:
             owner(FakeBackend(source), artifacts, tmp_path) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
-            await instance.snapshot("runs/unsigned")
+            await instance.snapshot(SnapshotRequest("runs/unsigned"))
 
         target = WorkspaceSession(target_root)
         async with Sandbox(
@@ -552,8 +562,8 @@ def test_required_signature_publication_without_signer_fails_closed(tmp_path: Pa
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
             with pytest.raises(SandboxArtifactError, match="no artifact signer"):
-                await instance.snapshot("runs/required")
-        assert not await artifacts.exists("runs/required")
+                await instance.snapshot(SnapshotRequest("runs/required"))
+        assert not await artifacts.exists(ArtifactExistenceRequest("runs/required"))
 
     (tmp_path / "staging").mkdir()
     asyncio.run(check())
@@ -571,11 +581,11 @@ def test_snapshot_refuses_active_executions_and_missing_workspace_policy(tmp_pat
                 handle = await instance.start(make_request("import time; time.sleep(30)"))
                 await session.started.wait()
                 with pytest.raises(SandboxStateError, match="no active"):
-                    await instance.snapshot("busy")
-                await handle.cancel(force=True)
+                    await instance.snapshot(SnapshotRequest("busy"))
+                await handle.cancel(CancellationRequest(force=True))
             with pytest.raises(SandboxCapabilityError, match="workspace=True"):
                 await sandbox.create(SandboxCreateRequest(workspace_snapshot="missing"))
-        assert not await artifacts.exists("busy")
+        assert not await artifacts.exists(ArtifactExistenceRequest("busy"))
         assert list((tmp_path / "staging").iterdir()) == []
 
     asyncio.run(check())
@@ -593,7 +603,7 @@ def test_artifact_operations_fail_closed_without_a_store(tmp_path: Path) -> None
                 SandboxCreateRequest(policy=workspace_policy())
             ) as instance:
                 with pytest.raises(SandboxCapabilityError, match="artifact_store"):
-                    await instance.snapshot("base")
+                    await instance.snapshot(SnapshotRequest("base"))
         assert session.closed == 1
 
     asyncio.run(check())
@@ -626,7 +636,7 @@ def test_restore_rejects_tampered_or_mismatched_artifacts(tmp_path: Path) -> Non
             owner(FakeBackend(WorkspaceSession(root)), artifacts, tmp_path) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
-            await instance.snapshot("snapshot")
+            await instance.snapshot(SnapshotRequest("snapshot"))
 
         async def restore(session: WorkspaceSession) -> None:
             async with owner(FakeBackend(session), artifacts, tmp_path) as sandbox:
@@ -791,7 +801,7 @@ def test_failed_workspace_import_closes_the_prepared_session(tmp_path: Path) -> 
             owner(FakeBackend(WorkspaceSession(root)), artifacts, tmp_path) as sandbox,
             await sandbox.create(SandboxCreateRequest(policy=workspace_policy())) as instance,
         ):
-            await instance.snapshot("snapshot")
+            await instance.snapshot(SnapshotRequest("snapshot"))
         session = WorkspaceSession(tmp_path / "unused")
         session.fail_import = True
         async with owner(FakeBackend(session), artifacts, tmp_path) as sandbox:
@@ -821,7 +831,7 @@ def test_checkpoint_and_restore_wiring(tmp_path: Path) -> None:
             manifest = await handle.checkpoint(CheckpointRequest("run"))
             assert manifest.kind is ArtifactKind.EXECUTION_CHECKPOINT
             assert manifest.format == "backend-checkpoint"
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             with pytest.raises(SandboxStateError, match="running"):
                 await handle.checkpoint(CheckpointRequest("late"))
             with pytest.raises(SandboxArtifactError, match="does not exist"):
@@ -829,14 +839,14 @@ def test_checkpoint_and_restore_wiring(tmp_path: Path) -> None:
             restored = await instance.restore(CheckpointRestoreRequest("run"))
             await session.restored_event.wait()
             assert session.restored == [b"checkpoint:" + handle.execution_id.encode()]
-            await restored.cancel(force=True)
+            await restored.cancel(CancellationRequest(force=True))
             with pytest.raises(TypeError, match="keep_connections"):
                 await instance.restore(CheckpointRestoreRequest("run", keep_connections=1))  # pyrefly: ignore[bad-argument-type]
             session.restored_event.clear()
             kept = await instance.restore(CheckpointRestoreRequest("run", keep_connections=True))
             await session.restored_event.wait()
             assert session.kept_connections == [False, True]
-            await kept.cancel(force=True)
+            await kept.cancel(CancellationRequest(force=True))
         assert list((tmp_path / "staging").iterdir()) == []
 
     asyncio.run(check())
@@ -861,7 +871,7 @@ def test_restore_and_staging_cleanup_failures_are_both_preserved(
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await session.started.wait()
             await handle.checkpoint(CheckpointRequest("checkpoint"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
 
             original_unstage = _artifacts.unstage
             fail_once = True
@@ -912,13 +922,13 @@ def test_cancelled_restore_keeps_staging_worker_owned(
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await session.started.wait()
             await handle.checkpoint(CheckpointRequest("checkpoint"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             monkeypatch.setattr(_artifacts, "unstage", gated_unstage)
             restored = await instance.restore(CheckpointRestoreRequest("checkpoint"))
             try:
                 assert await asyncio.to_thread(started.wait, 2)
                 with pytest.raises(TerminationVerificationError):
-                    await restored.cancel(force=True)
+                    await restored.cancel(CancellationRequest(force=True))
                 assert calls == 1
                 assert instance.pending_late_cleanups == 1
                 assert list((tmp_path / "staging").iterdir())
@@ -1002,7 +1012,7 @@ def test_instance_close_waits_for_inflight_restore(tmp_path: Path, cancel: bool)
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await session.started.wait()
             await handle.checkpoint(CheckpointRequest("checkpoint"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             restoring = asyncio.create_task(
                 instance.restore(CheckpointRestoreRequest("checkpoint"))
             )
@@ -1048,7 +1058,7 @@ def test_corrupted_checkpoint_is_never_restored(tmp_path: Path, corruption: str)
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await session.started.wait()
             await handle.checkpoint(CheckpointRequest("run"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
             data = archive.read_bytes()
             if corruption == "flipped":
                 archive.write_bytes(bytes([data[0] ^ 0xFF]) + data[1:])
@@ -1083,7 +1093,7 @@ def test_unsupported_checkpoint_leaves_no_partial_files(tmp_path: Path) -> None:
             await session.started.wait()
             with pytest.raises(SandboxCapabilityError, match="checkpoints"):
                 await handle.checkpoint(CheckpointRequest("run"))
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
         assert list(artifacts.root.iterdir()) == []
         assert list((tmp_path / "staging").iterdir()) == []
 

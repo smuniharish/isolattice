@@ -17,6 +17,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
 )
 from isolattice.signing import (
     Ed25519ArtifactSigner,
@@ -57,7 +58,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                         argv=("/bin/sh", "-c", "printf signed-state > /workspace/state.txt")
                     )
                 )
-                manifest = await source.snapshot("signed/workspace")
+                manifest = await source.snapshot(SnapshotRequest("signed/workspace"))
                 if manifest.signature is None:
                     raise RuntimeError("workspace snapshot was not signed")
                 print("Signature algorithm:", manifest.signature.algorithm)

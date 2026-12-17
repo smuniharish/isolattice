@@ -15,9 +15,11 @@ import pytest
 
 from isolattice import (
     BackendReport,
+    CancellationRequest,
     Capability,
     CapabilityState,
     CheckpointRequest,
+    ContainerSnapshotRequest,
     EventKind,
     RecordingEventSink,
     Sandbox,
@@ -85,12 +87,12 @@ def test_pause_and_resume_track_state_and_emit_events() -> None:
             with pytest.raises(SandboxStateError, match="resume the paused execution"):
                 await handle.checkpoint(CheckpointRequest("unused"))
             with pytest.raises(SandboxStateError, match="resume the paused execution"):
-                await handle.snapshot_container("unused")
+                await handle.snapshot_container(ContainerSnapshotRequest("unused"))
             await handle.resume()
             assert not handle.paused
             with pytest.raises(SandboxStateError, match="only a paused execution"):
                 await handle.resume()
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
             with pytest.raises(SandboxStateError, match="only a running execution"):
                 await handle.pause()
         boundary_id = handle.execution_id
@@ -119,7 +121,7 @@ def test_failed_resume_keeps_the_execution_paused_and_can_be_retried() -> None:
             session.fail_resume = False
             await handle.resume()
             assert not handle.paused
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
 
     asyncio.run(check())
 
@@ -136,7 +138,7 @@ def test_unsupported_pause_fails_closed_without_changing_state() -> None:
             with pytest.raises(SandboxCapabilityError, match="pause"):
                 await handle.pause()
             assert not handle.paused
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
 
     asyncio.run(check())
 

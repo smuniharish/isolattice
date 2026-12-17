@@ -49,6 +49,7 @@ nav = [
     { "Custom backends" = "guides/custom-backend.md" },
     { "Custom integrations" = "guides/custom-integrations.md" },
     { "Remote execution" = "guides/remote-execution.md" },
+    { "Migrating to 0.4" = "guides/migrating-to-0.4.md" },
   ] },
   { "Security" = [
     { "Threat model" = "security/threat-model.md" },
@@ -135,6 +136,7 @@ nav = [
     { "Examples" = "development/examples.md" },
     { "Feature coverage" = "development/feature-coverage.md" },
     { "Architecture review" = "development/architecture-review.md" },
+    { "Dead-code audit" = "development/dead-code-audit.md" },
     { "Contributor skills" = "development/agent-skills.md" },
   ] },
 ]

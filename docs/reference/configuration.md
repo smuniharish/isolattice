@@ -116,7 +116,9 @@ See the [storage API](../api/storage.md) and [events API](../api/events.md).
 | `LocalArtifactStoreConfiguration(root, cleanup_timeout=30.0)` | `root`: trusted existing directory; timeout bounds cancellation cleanup |
 | `S3ArtifactStoreConfiguration(bucket, prefix="", endpoint_url=None, region_name=None, credentials=None, part_size=8 MiB, client_options={}, cleanup_timeout=30.0)` | Requires `isolattice[s3]`; see [S3 client options](../guides/custom-integrations.md#s3-client-options) |
 | `S3Credentials(access_key_id, secret_access_key, session_token=None)` | Secret and token are hidden from `repr` |
-| `LoggingEventSink(logger=None)` | `None` uses the `isolattice` logger |
+| `LoggingEventSinkConfiguration(logger=None)` | For `LoggingEventSink`; `None` uses the `isolattice` logger |
+| `RecordingEventSinkConfiguration(capacity=1000)` | For `RecordingEventSink`; the oldest events are evicted beyond `capacity` |
+| `FanOutEventSinkConfiguration(sinks)` | For `FanOutEventSink`; a nonempty sequence of sinks |
 
 ## Fixed limits
 

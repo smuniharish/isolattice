@@ -127,7 +127,7 @@ except SandboxTimeoutError as error:
     print("timed out:", error)
 
 sleeper = await instance.start(ExecutionRequest(argv=("/bin/sleep", "300")))
-report = await sleeper.cancel()
+report = await sleeper.cancel(CancellationRequest())
 print("cancelled:", report.state if report else "before start")
 ```
 

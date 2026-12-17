@@ -41,6 +41,8 @@ from ..backend import (
     BoundaryTerminationRequest,
     ExitCodeRequest,
     PreparationRequest,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
     _cleanup_failed_preparation,
 )
 from ..errors import (
@@ -66,6 +68,7 @@ from ..termination import (
     DriverTerminationRequest,
     Observation,
     TerminationDriver,
+    TerminationSignalRequest,
     terminate_boundary,
 )
 from ._native import (
@@ -908,11 +911,17 @@ class _LinuxSession(BackendSession):
         return self._workspace
 
     @override
-    async def export_workspace(self, destination: Path) -> None:
+    async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
+        if not isinstance(request, WorkspaceExportRequest):
+            raise TypeError("request must be a WorkspaceExportRequest")
+        destination = request.destination
         await export_tree(self._require_workspace(), destination)
 
     @override
-    async def import_workspace(self, source: Path) -> None:
+    async def import_workspace(self, request: WorkspaceImportRequest, /) -> None:
+        if not isinstance(request, WorkspaceImportRequest):
+            raise TypeError("request must be a WorkspaceImportRequest")
+        source = request.source
         await import_tree(self._require_workspace(), source)
 
 
@@ -937,7 +946,10 @@ class _CgroupDriver(TerminationDriver):
         return Observation(BoundaryState.EXITED if self.start_requested else BoundaryState.CREATED)
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        force = request.force
         if force:
             await asyncio.to_thread(_write, self._leaf / "cgroup.kill", "1")
             self.killed = True

@@ -29,7 +29,12 @@ import os
 import ssl
 
 from isolattice import PodmanBackend, PodmanBackendConfiguration
-from isolattice.remote import RemoteServer, RemoteServerConfiguration, TokenAuthenticator
+from isolattice.remote import (
+    RemoteServer,
+    RemoteServerConfiguration,
+    TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
+)
 
 
 async def serve() -> None:
@@ -45,7 +50,9 @@ async def serve() -> None:
                     connection="podman-rootless", image="docker.io/library/alpine:3.22"
                 )
             ),
-            TokenAuthenticator({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"}),
+            TokenAuthenticator(
+                TokenAuthenticatorConfiguration({os.environ["RUNNER_TOKEN_TEAM_A"]: "team-a"})
+            ),
             journal="/var/lib/isolattice/remote.sqlite3",
             host="0.0.0.0",
             port=8443,
@@ -195,9 +202,10 @@ flowchart TD
 
     ```python
     import asyncio
-    from isolattice.remote import unreconciled_sessions
+    from isolattice.remote import UnreconciledSessionsRequest, unreconciled_sessions
 
-    for session in asyncio.run(unreconciled_sessions("/srv/isolattice/journal.sqlite3")):
+    request = UnreconciledSessionsRequest("/srv/isolattice/journal.sqlite3")
+    for session in asyncio.run(unreconciled_sessions(request)):
         print(session.sandbox_id, session.owner, session.detail)
     ```
 
@@ -264,23 +272,31 @@ only when one definitively rejects the session for capacity or capability.
 | Strategy | Order |
 | --- | --- |
 | `LeastLoadedPlacement()` (default) | Most free capacity first |
-| `PriorityPlacement({url: priority})` | Highest priority first, then most free capacity; unlisted URLs have priority 0 |
+| `PriorityPlacement(PriorityPlacementConfiguration({url: priority}))` | Highest priority first, then most free capacity; unlisted URLs have priority 0 |
 | `RoundRobinPlacement()` | Rotates the first choice through the configured endpoints, skipping unhealthy ones |
 | `LowestLatencyPlacement()` | Fastest measured health probe first |
 
 ```python
-from isolattice.remote import PriorityPlacement, RemoteBackend, RemoteBackendConfiguration
+from isolattice.remote import (
+    PriorityPlacement,
+    PriorityPlacementConfiguration,
+    RemoteBackend,
+    RemoteBackendConfiguration,
+)
 
 backend = RemoteBackend(
     RemoteBackendConfiguration(
         [primary, standby],
-        placement=PriorityPlacement({"https://primary.example:8443": 10}),
+        placement=PriorityPlacement(
+            PriorityPlacementConfiguration({"https://primary.example:8443": 10})
+        ),
     )
 )
 ```
 
-Implement `PlacementStrategy.order` to supply your own. It must return a
-permutation of its candidates and must not perform I/O; `RemoteBackend` rejects any
+Implement `PlacementStrategy.order(request: PlacementRequest, /)` (contract
+version 3) to supply your own. It must return a permutation of
+`request.candidates` and must not perform I/O; `RemoteBackend` rejects any
 other result with `SandboxBackendError`. `isolattice.testing.check_placement_strategy`
 verifies an implementation. Placement never weakens a policy: every endpoint
 must still admit and enforce it. `request_timeout` (1 to 600 seconds, default 30)
@@ -294,8 +310,9 @@ starts a loopback server over rootless Podman and runs a command through it.
 ## Authentication and admission
 
 Owners partition every session; a token for one owner cannot see, attach to or
-terminate another owner's sessions. Implement the `Authenticator` ABC to map tokens
-from your own identity system, and `RemoteAdmission` to restrict policies:
+terminate another owner's sessions. Implement the `Authenticator` ABC (contract
+version 3, `authenticate(request: AuthenticationRequest, /)`) to map
+`request.token` from your own identity system, and `RemoteAdmission` to restrict policies:
 
 ```python
 from isolattice import NetworkAccess, SandboxCapabilityError

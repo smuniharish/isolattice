@@ -98,14 +98,14 @@ volume, read-write, from the `local` driver. The volume root is made owned by UI
 65534 through a never-started helper container, and its ownership is read back before
 the instance is returned.
 
-`instance.snapshot(key)` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` stream the
+`instance.snapshot(SnapshotRequest(key))` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` stream the
 volume through `docker cp` and a never-started helper container. The helper has no
 network, no capabilities, `no-new-privileges` and UID 65534, and it is removed
 after every transfer. Imported archives must pass Isolattice's workspace validation.
 Every member is then re-owned by UID 65534 with set-ID and sticky bits cleared, and
 special files, absolute names and traversing names are rejected.
 
-`handle.snapshot_container(key)` pauses the running container, verifies that it is
+`handle.snapshot_container(ContainerSnapshotRequest(key))` pauses the running container, verifies that it is
 paused, writes `docker export` and resumes it. `Sandbox.create(SandboxCreateRequest(container_snapshot=key))`
 imports the validated archive with `docker import` as an image labelled with the new
 sandbox, and runs every execution from it. Closing the instance removes the helper,

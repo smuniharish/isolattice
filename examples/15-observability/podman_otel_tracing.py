@@ -15,6 +15,7 @@ from opentelemetry.trace import StatusCode
 from isolattice import (
     ExecutionRequest,
     FanOutEventSink,
+    FanOutEventSinkConfiguration,
     PodmanBackend,
     PodmanBackendConfiguration,
     Sandbox,
@@ -59,13 +60,19 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     reader = InMemoryMetricReader()
     meter_provider = MeterProvider(metric_readers=[reader])
     sink = FanOutEventSink(
-        (
-            OpenTelemetryTracingEventSink(
-                OpenTelemetryTracingConfiguration(tracer_provider.get_tracer("isolattice.example"))
-            ),
-            OpenTelemetryMetricsEventSink(
-                OpenTelemetryMetricsConfiguration(meter_provider.get_meter("isolattice.example"))
-            ),
+        FanOutEventSinkConfiguration(
+            (
+                OpenTelemetryTracingEventSink(
+                    OpenTelemetryTracingConfiguration(
+                        tracer_provider.get_tracer("isolattice.example")
+                    )
+                ),
+                OpenTelemetryMetricsEventSink(
+                    OpenTelemetryMetricsConfiguration(
+                        meter_provider.get_meter("isolattice.example")
+                    )
+                ),
+            )
         )
     )
     backend = PodmanBackend(

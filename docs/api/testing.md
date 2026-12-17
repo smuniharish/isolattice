@@ -79,4 +79,6 @@ async def test_my_authenticator():
 
 ::: isolattice.testing.check_configuration_provider
 
+::: isolattice.testing.ConfigurationProviderCheck
+
 ::: isolattice.testing.ConformanceError

@@ -14,7 +14,15 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from isolattice import ArtifactKind, SandboxArtifactError, SandboxCapabilityError, _artifacts
+from isolattice import (
+    ArtifactKind,
+    RootImportRequest,
+    SandboxArtifactError,
+    SandboxCapabilityError,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
+    _artifacts,
+)
 from isolattice.backend import (
     Boundary,
     BoundaryCheckpointRequest,
@@ -39,8 +47,8 @@ def test_optional_session_features_fail_closed(tmp_path: Path) -> None:
         assert session.workspace_path is None
         await session.close()
         refusals = (
-            ("workspace to snapshot", session.export_workspace(target)),
-            ("workspace to restore", session.import_workspace(target)),
+            ("workspace to snapshot", session.export_workspace(WorkspaceExportRequest(target))),
+            ("workspace to restore", session.import_workspace(WorkspaceImportRequest(target))),
             ("checkpoints", session.checkpoint(BoundaryCheckpointRequest(boundary(), target))),
             (
                 "checkpoints",
@@ -52,7 +60,7 @@ def test_optional_session_features_fail_closed(tmp_path: Path) -> None:
                 "container snapshots",
                 session.snapshot_boundary(BoundarySnapshotRequest(boundary(), target)),
             ),
-            ("container snapshots", session.import_root(target)),
+            ("container snapshots", session.import_root(RootImportRequest(target))),
             ("pause and resume", session.pause_boundary(boundary())),
             ("pause and resume", session.resume_boundary(boundary())),
         )

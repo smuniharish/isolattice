@@ -23,6 +23,7 @@ from .models import SandboxPolicy
 __all__ = [
     "QuotaConfiguration",
     "QuotaResourceController",
+    "QuotaUsageRequest",
     "ResourceClaim",
     "ResourceClaimRequest",
     "ResourceController",
@@ -124,6 +125,26 @@ def validate_tenant(tenant: object) -> str:
     return tenant
 
 
+@dataclass(frozen=True, slots=True)
+class QuotaUsageRequest:
+    """The tenant whose usage :meth:`QuotaResourceController.usage` reports.
+
+    Attributes:
+        tenant: The tenant name; see :func:`validate_tenant`.
+
+    Raises:
+        TypeError: If ``tenant`` is not a string.
+        ValueError: If ``tenant`` is not a valid tenant name.
+    """
+
+    tenant: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tenant, str):
+            raise TypeError("tenant must be a string")
+        validate_tenant(self.tenant)
+
+
 class ResourceController(ExtensionPoint):
     """Admit or refuse sandbox instances before their backend is prepared.
 
@@ -211,9 +232,11 @@ class QuotaResourceController(ResourceController):
         self._claims: dict[str, ResourceClaim] = {}
         self._lock = asyncio.Lock()
 
-    def usage(self, tenant: str) -> tuple[int, int, float, int]:
-        """Return ``(instances, memory_bytes, cpu_cores, processes)`` held by ``tenant``."""
-        current = self._usage.get(validate_tenant(tenant), _Usage())
+    def usage(self, request: QuotaUsageRequest, /) -> tuple[int, int, float, int]:
+        """Return ``(instances, memory_bytes, cpu_cores, processes)`` held by the tenant."""
+        if not isinstance(request, QuotaUsageRequest):
+            raise TypeError("request must be a QuotaUsageRequest")
+        current = self._usage.get(request.tenant, _Usage())
         return (current.instances, current.memory_bytes, current.cpu_cores, current.processes)
 
     async def acquire(self, claim: ResourceClaim) -> None:

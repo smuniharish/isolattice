@@ -66,14 +66,20 @@ for their worker to finish. If it is still running, the outcome is unknown and
 the store retains and logs the worker while the event loop runs. A completed
 operation can have side effects even though cancellation is propagated.
 
-Contract version 3 passes one request object to each operation:
-`publish(ArtifactPublication)`, `fetch(ArtifactFetch)` and
-`ArtifactVerifier.verify(SignatureVerification)`. Each request validates the
-artifact key, path types and the non-negative `max_bytes` bound when it is built.
+`ArtifactStore` contract version 4 passes one request object to each operation:
+`publish(ArtifactPublication)`, `fetch(ArtifactFetch)`,
+`exists(ArtifactExistenceRequest)`, `delete(ArtifactDeletionRequest)` and the
+optional `list(ArtifactListRequest)`. `ArtifactSigner.sign(ArtifactSigningRequest)`
+and `ArtifactVerifier.verify(SignatureVerification)` follow contract version 3.
+Each request validates the artifact key, path types and the non-negative
+`max_bytes` bound when it is built, and each operation raises `TypeError` for any
+other argument type.
 
 ::: isolattice.ArtifactStore
 
 ::: isolattice.ArtifactSigner
+
+::: isolattice.ArtifactSigningRequest
 
 ::: isolattice.ArtifactVerifier
 

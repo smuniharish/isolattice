@@ -29,6 +29,7 @@ from ..backend import (
     ExitCodeRequest,
     PreparationRequest,
     ReconciliationRequest,
+    RestoreEnvironmentRequest,
 )
 from ..backends._cli import reap_client
 from ..errors import (
@@ -50,7 +51,7 @@ from ..models import (
     TerminationReport,
 )
 from . import _wire
-from ._placement import EndpointStatus, LeastLoadedPlacement, PlacementStrategy
+from ._placement import EndpointStatus, LeastLoadedPlacement, PlacementRequest, PlacementStrategy
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -548,7 +549,7 @@ class RemoteBackend(Backend):
                 problems.append(f"{endpoint.base}: at capacity")
                 continue
             candidates.append(EndpointStatus(endpoint, index, sessions, maximum, latency))
-        ordered = list(self._strategy.order(tuple(candidates)))
+        ordered = list(self._strategy.order(PlacementRequest(tuple(candidates))))
         if sorted(id(status) for status in ordered) != sorted(id(status) for status in candidates):
             raise SandboxBackendError(
                 "the placement strategy did not return a permutation of the candidates"
@@ -769,7 +770,10 @@ class _RemoteSession(BackendSession):
             raise SandboxBackendError(f"the remote environment is invalid: {error}") from error
 
     @override
-    async def check_restore_environment(self, recorded: Mapping[str, str]) -> None:
+    async def check_restore_environment(self, request: RestoreEnvironmentRequest, /) -> None:
+        if not isinstance(request, RestoreEnvironmentRequest):
+            raise TypeError("request must be a RestoreEnvironmentRequest")
+        recorded = request.recorded
         await self._api.retry(
             "POST",
             self._path + "/environment/check",

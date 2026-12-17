@@ -35,6 +35,8 @@ construction. Building them performs no I/O.
 
 ::: isolattice.ExecutionResult
 
+::: isolattice.ExecutionBatchRequest
+
 ::: isolattice.OutputChunk
 
 ::: isolattice.TerminationReport
@@ -68,5 +70,11 @@ construction. Building them performs no I/O.
 ::: isolattice.ArtifactManifest
 
 ::: isolattice.ArtifactSignature
+
+::: isolattice.ArtifactListRequest
+
+::: isolattice.ArtifactExistenceRequest
+
+::: isolattice.ArtifactDeletionRequest
 
 ::: isolattice.validate_artifact_key

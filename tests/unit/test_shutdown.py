@@ -15,6 +15,7 @@ from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
+    CancellationRequest,
     Sandbox,
     SandboxConfiguration,
     SandboxCreateRequest,
@@ -22,6 +23,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxStateError,
     ShutdownSignals,
+    ShutdownSignalsConfiguration,
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
@@ -46,14 +48,14 @@ def test_default_signals_match_the_platform() -> None:
 
 def test_invalid_signal_sets_are_rejected() -> None:
     with pytest.raises(ValueError, match="at least one"):
-        ShutdownSignals(())
+        ShutdownSignals(ShutdownSignalsConfiguration(()))
     with pytest.raises(ValueError, match="unique"):
-        ShutdownSignals((signal.SIGINT, signal.SIGINT))
+        ShutdownSignals(ShutdownSignalsConfiguration((signal.SIGINT, signal.SIGINT)))
     with pytest.raises(TypeError, match="Signals"):
         ShutdownSignals((2,))  # pyrefly: ignore[bad-argument-type]
     if sys.platform != "win32":
         with pytest.raises(ValueError, match="cannot be caught"):
-            ShutdownSignals((signal.SIGKILL,))
+            ShutdownSignals(ShutdownSignalsConfiguration((signal.SIGKILL,)))
 
 
 def test_signal_cancels_the_block_and_owned_sandboxes_clean_up() -> None:
@@ -61,7 +63,7 @@ def test_signal_cancels_the_block_and_owned_sandboxes_clean_up() -> None:
 
     async def check() -> None:
         session = FakeSession()
-        async with shutdown_on_signals((INTERRUPT,)) as shutdown:
+        async with shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,))) as shutdown:
             assert signal.getsignal(INTERRUPT) != previous
             async with (
                 Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
@@ -95,7 +97,7 @@ def test_repeated_signals_do_not_interrupt_cleanup() -> None:
 
         helper = asyncio.create_task(release_after_second_signal())
         async with (
-            shutdown_on_signals((INTERRUPT,)) as shutdown,
+            shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,))) as shutdown,
             Sandbox(SandboxConfiguration(backend=FakeBackend(session))) as sandbox,
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
@@ -115,7 +117,7 @@ def test_cleanup_failure_is_not_hidden_by_shutdown() -> None:
     async def check() -> None:
         session = FakeSession()
         session.fail_termination = True
-        shutdown = shutdown_on_signals((INTERRUPT,))
+        shutdown = shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,)))
 
         async def run() -> None:
             async with (
@@ -140,7 +142,7 @@ def test_cleanup_failure_is_not_hidden_by_shutdown() -> None:
 
 def test_unrelated_cancellation_and_errors_propagate() -> None:
     async def body() -> None:
-        async with shutdown_on_signals((INTERRUPT,)):
+        async with shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,))):
             await asyncio.sleep(30)
 
     async def check() -> None:
@@ -150,7 +152,7 @@ def test_unrelated_cancellation_and_errors_propagate() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
         with pytest.raises(KeyError):
-            async with shutdown_on_signals((INTERRUPT,)) as shutdown:
+            async with shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,))) as shutdown:
                 raise KeyError("body")
         assert shutdown.received is None
 
@@ -159,7 +161,7 @@ def test_unrelated_cancellation_and_errors_propagate() -> None:
 
 def test_signal_after_exit_is_ignored_and_reentry_is_refused() -> None:
     async def check() -> None:
-        guard = shutdown_on_signals((INTERRUPT,))
+        guard = shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,)))
         async with guard:
             pass
         guard._deliver(INTERRUPT)
@@ -176,7 +178,7 @@ def test_handlers_require_the_main_thread() -> None:
 
     def worker() -> None:
         async def enter() -> None:
-            async with shutdown_on_signals((INTERRUPT,)):
+            async with shutdown_on_signals(ShutdownSignalsConfiguration((INTERRUPT,))):
                 pass
 
         try:
@@ -259,9 +261,9 @@ def test_concurrent_lifecycle_interleavings_never_leak(
             if operation == "start":
                 handles.append(await instance.start(request(SLEEP)))
             elif operation == "cancel":
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
             elif operation == "kill":
-                await handle.cancel(force=True)
+                await handle.cancel(CancellationRequest(force=True))
             elif operation == "wait":
                 with contextlib.suppress(SandboxError, asyncio.CancelledError, TimeoutError):
                     await asyncio.wait_for(handle.wait(), 0.05)

@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
+    ContainerSnapshotRequest,
     DockerBackend,
     DockerBackendConfiguration,
     ExecutionRequest,
@@ -24,6 +26,7 @@ from isolattice import (
     SandboxInstance,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationReport,
 )
@@ -130,7 +133,7 @@ async def pause_resume_and_cancel_paused(instance: SandboxInstance) -> Terminati
         async with asyncio.timeout(30), progress:
             await progress.wait_for(lambda: len(lines) >= frozen + 5)
         await handle.pause()
-        return await handle.cancel()
+        return await handle.cancel(CancellationRequest())
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
@@ -386,7 +389,7 @@ def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
                 assert setup.stdout.split() == [b"65534", b"65534"]
                 read = await first.run(ExecutionRequest(argv=("/bin/cat", "/workspace/data/soft")))
                 assert read.stdout == b"persisted"
-                await first.snapshot("workspace")
+                await first.snapshot(SnapshotRequest("workspace"))
                 handle = await first.start(
                     # Each execution has its own container layer; snapshot this one.
                     ExecutionRequest(
@@ -401,9 +404,9 @@ def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
                 async for chunk in stream:
                     if b"ready" in chunk.data:
                         break
-                await handle.snapshot_container("root")
+                await handle.snapshot_container(ContainerSnapshotRequest("root"))
                 assert not handle.paused
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
                 async for _ in stream:
                     pass
             async with await sandbox.create(

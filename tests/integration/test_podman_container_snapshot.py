@@ -12,10 +12,13 @@ from pathlib import Path
 import pytest
 
 from isolattice import (
+    ArtifactExistenceRequest,
     ArtifactKind,
     ArtifactPublication,
+    CancellationRequest,
     Capability,
     CapabilityState,
+    ContainerSnapshotRequest,
     ExecutionRequest,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
@@ -104,11 +107,11 @@ async def _snapshot_running(sandbox: Sandbox, key: str, connection: str) -> str:
                 break
         else:
             pytest.fail(f"the writer exited before it was ready: {errors!r}")
-        manifest = await handle.snapshot_container(key)
+        manifest = await handle.snapshot_container(ContainerSnapshotRequest(key))
         assert manifest.backend == "podman"
         assert manifest.format == "rootfs-tar"
         assert _states(connection, source.sandbox_id) == ["running"]
-        await handle.cancel()
+        await handle.cancel(CancellationRequest())
         async for _ in stream:
             pass
         source_id = source.sandbox_id
@@ -226,10 +229,10 @@ def test_container_snapshot_requires_running_execution(
                     pass
                 await handle.wait()
                 with pytest.raises(SandboxStateError, match="running"):
-                    await handle.snapshot_container("late.tar")
+                    await handle.snapshot_container(ContainerSnapshotRequest("late.tar"))
                 sandbox_id = instance.sandbox_id
             assert _owned(connection, sandbox_id) == []
-            assert not await store.exists("late.tar")
+            assert not await store.exists(ArtifactExistenceRequest("late.tar"))
             with pytest.raises(SandboxCapabilityError, match="quota"):
                 await sandbox.create(
                     SandboxCreateRequest(

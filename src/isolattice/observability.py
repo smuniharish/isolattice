@@ -11,7 +11,7 @@ import json
 import os
 import re
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import AsyncIterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Self, cast, override
@@ -23,7 +23,7 @@ from .events import EventSink, SandboxEvent
 from .models import BackendReport, ExecutionResult, OutputChunk
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterable, Iterable
+    from collections.abc import AsyncGenerator, Iterable
     from types import TracebackType
 
 __all__ = [
@@ -33,12 +33,16 @@ __all__ = [
     "AuditLogSummary",
     "AuditLogVerification",
     "FanOutEventSink",
+    "FanOutEventSinkConfiguration",
     "InstanceDiagnostics",
+    "OutputRedactionRequest",
     "RecordingEventSink",
+    "RecordingEventSinkConfiguration",
     "RedactingEventSink",
     "RedactingEventSinkConfiguration",
     "RedactionRequest",
     "Redactor",
+    "RedactorConfiguration",
     "RegexRedactor",
     "RegexRedactorConfiguration",
     "SandboxDiagnostics",
@@ -160,6 +164,42 @@ class RegexRedactorConfiguration:
         object.__setattr__(self, "patterns", tuple(compiled))
 
 
+@dataclass(frozen=True, slots=True)
+class RedactorConfiguration:
+    """Settings shared by every :class:`Redactor`.
+
+    Attributes:
+        replacement: Bytes written in place of each span.
+
+    Raises:
+        TypeError: If ``replacement`` is not ``bytes``.
+    """
+
+    replacement: bytes = b"[REDACTED]"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.replacement, bytes):
+            raise TypeError("replacement must be bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class OutputRedactionRequest:
+    """An output stream for :meth:`Redactor.redact_output`.
+
+    Attributes:
+        chunks: The stream to redact, for example ``ExecutionHandle.output()``.
+
+    Raises:
+        TypeError: If ``chunks`` is not an asynchronous iterable.
+    """
+
+    chunks: AsyncIterable[OutputChunk]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chunks, AsyncIterable):
+            raise TypeError("chunks must be an asynchronous iterable of OutputChunk values")
+
+
 class Redactor(ExtensionPoint):
     """Replaces sensitive byte sequences in workload output.
 
@@ -168,18 +208,22 @@ class Redactor(ExtensionPoint):
     ``max_match - 1`` bytes of each stream so a value split across chunks is still
     replaced. Redaction is a defense in depth for logs and responses, not a
     confidentiality boundary: an encoded, transformed or partially printed secret is
-    not recognized unless a subclass reports it.
+    not recognized unless a subclass reports it. Contract version 4 configures the
+    base class with a :class:`RedactorConfiguration` and passes one
+    :class:`OutputRedactionRequest` to ``redact_output``.
 
     Args:
-        replacement: Bytes written in place of each span.
+        configuration: Shared settings; the default replacement when omitted.
     """
 
-    contract_version: ClassVar[int] = 3
+    contract_version: ClassVar[int] = 4
 
-    def __init__(self, *, replacement: bytes = b"[REDACTED]") -> None:
-        if not isinstance(replacement, bytes):
-            raise TypeError("replacement must be bytes")
-        self._replacement = replacement
+    def __init__(self, configuration: RedactorConfiguration | None = None, /) -> None:
+        if configuration is None:
+            configuration = RedactorConfiguration()
+        if not isinstance(configuration, RedactorConfiguration):
+            raise TypeError("configuration must be a RedactorConfiguration")
+        self._replacement = configuration.replacement
 
     @property
     @abstractmethod
@@ -229,13 +273,20 @@ class Redactor(ExtensionPoint):
         )
 
     async def redact_output(
-        self, chunks: AsyncIterable[OutputChunk]
+        self, request: OutputRedactionRequest, /
     ) -> AsyncGenerator[OutputChunk, None]:
-        """Yield ``chunks`` with spans replaced, including spans split across chunks.
+        """Yield ``request.chunks`` with spans replaced, including spans split across chunks.
 
         Each stream withholds at most ``max_match - 1`` bytes until more output
         arrives or the stream ends.
+
+        Raises:
+            TypeError: If ``request`` is not an :class:`OutputRedactionRequest`, or the
+                stream yields something other than ``OutputChunk`` values.
         """
+        if not isinstance(request, OutputRedactionRequest):
+            raise TypeError("request must be an OutputRedactionRequest")
+        chunks = request.chunks
         hold = max(0, self.max_match - 1)
         pending = {"stdout": b"", "stderr": b""}
         async for chunk in chunks:
@@ -265,7 +316,7 @@ class SecretRedactor(Redactor):
     def __init__(self, configuration: SecretRedactorConfiguration, /) -> None:
         if not isinstance(configuration, SecretRedactorConfiguration):
             raise TypeError("configuration must be a SecretRedactorConfiguration")
-        super().__init__(replacement=configuration.replacement)
+        super().__init__(RedactorConfiguration(configuration.replacement))
         secrets = cast("tuple[bytes, ...]", configuration.secrets)
         self._secrets = tuple(sorted(secrets, key=len, reverse=True))
         self._pattern = re.compile(b"|".join(map(re.escape, self._secrets)))
@@ -294,7 +345,7 @@ class RegexRedactor(Redactor):
     def __init__(self, configuration: RegexRedactorConfiguration, /) -> None:
         if not isinstance(configuration, RegexRedactorConfiguration):
             raise TypeError("configuration must be a RegexRedactorConfiguration")
-        super().__init__(replacement=configuration.replacement)
+        super().__init__(RedactorConfiguration(configuration.replacement))
         self._patterns = cast("tuple[re.Pattern[bytes], ...]", configuration.patterns)
         self._max_match = configuration.max_match
 
@@ -359,6 +410,27 @@ class RedactingEventSink(EventSink):
         self._sink.emit(dataclasses.replace(event, detail=detail))
 
 
+@dataclass(frozen=True, slots=True)
+class FanOutEventSinkConfiguration:
+    """The sinks a :class:`FanOutEventSink` forwards to.
+
+    Attributes:
+        sinks: One or more sinks, in delivery order; normalized to a tuple.
+
+    Raises:
+        TypeError: If ``sinks`` is not a non-empty sequence of ``EventSink`` values.
+    """
+
+    sinks: Sequence[EventSink]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.sinks, (str, bytes)) or not isinstance(self.sinks, Sequence):
+            raise TypeError("sinks must be a sequence of EventSink values")
+        if not self.sinks or not all(isinstance(sink, EventSink) for sink in self.sinks):
+            raise TypeError("FanOutEventSink requires one or more EventSink values")
+        object.__setattr__(self, "sinks", tuple(self.sinks))
+
+
 class FanOutEventSink(EventSink):
     """Forwards every event to several sinks in order.
 
@@ -366,15 +438,13 @@ class FanOutEventSink(EventSink):
     are then raised together.
 
     Args:
-        sinks: One or more sinks, in delivery order.
+        configuration: The sinks, in delivery order.
     """
 
-    def __init__(self, sinks: Sequence[EventSink], /) -> None:
-        if isinstance(sinks, (str, bytes)) or not isinstance(sinks, Sequence):
-            raise TypeError("sinks must be a sequence of EventSink values")
-        if not sinks or not all(isinstance(sink, EventSink) for sink in sinks):
-            raise TypeError("FanOutEventSink requires one or more EventSink values")
-        self._sinks = tuple(sinks)
+    def __init__(self, configuration: FanOutEventSinkConfiguration, /) -> None:
+        if not isinstance(configuration, FanOutEventSinkConfiguration):
+            raise TypeError("configuration must be a FanOutEventSinkConfiguration")
+        self._sinks = tuple(configuration.sinks)
 
     @override
     def emit(self, event: SandboxEvent) -> None:
@@ -387,17 +457,39 @@ class FanOutEventSink(EventSink):
         raise_combined("event sinks failed", *failures)
 
 
+@dataclass(frozen=True, slots=True)
+class RecordingEventSinkConfiguration:
+    """Retention of a :class:`RecordingEventSink`.
+
+    Attributes:
+        capacity: The maximum number of retained events.
+
+    Raises:
+        ValueError: If ``capacity`` is not a positive integer.
+    """
+
+    capacity: int = 1000
+
+    def __post_init__(self) -> None:
+        if type(self.capacity) is not int or self.capacity < 1:
+            raise ValueError("capacity must be a positive integer")
+
+
 class RecordingEventSink(EventSink):
     """Keeps the most recent events in memory, evicting the oldest beyond ``capacity``.
 
     Args:
-        capacity: The maximum number of retained events.
+        configuration: The retention; 1000 events when omitted.
     """
 
-    def __init__(self, capacity: int = 1000) -> None:
-        if type(capacity) is not int or capacity < 1:
-            raise ValueError("capacity must be a positive integer")
-        self._events: collections.deque[SandboxEvent] = collections.deque(maxlen=capacity)
+    def __init__(self, configuration: RecordingEventSinkConfiguration | None = None, /) -> None:
+        if configuration is None:
+            configuration = RecordingEventSinkConfiguration()
+        if not isinstance(configuration, RecordingEventSinkConfiguration):
+            raise TypeError("configuration must be a RecordingEventSinkConfiguration")
+        self._events: collections.deque[SandboxEvent] = collections.deque(
+            maxlen=configuration.capacity
+        )
         self._evicted = 0
 
     @override

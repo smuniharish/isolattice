@@ -30,6 +30,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
 )
 
 _PROBE = """
@@ -119,7 +120,7 @@ async def main(cgroup_root: str, home: str) -> None:
                 await instance.run(
                     ExecutionRequest(argv=("/bin/sh", "-c", "echo kept > /workspace/result"))
                 )
-                await instance.snapshot(key)
+                await instance.snapshot(SnapshotRequest(key))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot=key)
             ) as restored:

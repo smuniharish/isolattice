@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
     EgressRule,
@@ -477,7 +478,7 @@ def test_real_service_account_and_node_pinning(
                 assert pod["spec"]["automountServiceAccountToken"] is False
                 assert pod["spec"]["nodeSelector"] == {"kubernetes.io/hostname": target}
                 assert pod["spec"]["nodeName"] == target
-                assert await handle.cancel() is not None
+                assert await handle.cancel(CancellationRequest()) is not None
         finally:
             await kubectl(kubernetes_config, "delete", "serviceaccount", account, "--wait=true")
         assert await owned_pods(kubernetes_config) == pods

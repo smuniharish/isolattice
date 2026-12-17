@@ -20,6 +20,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactKind,
     ArtifactManifest,
@@ -280,7 +282,7 @@ def test_delete_missing_key_does_not_remove_an_in_progress_publication(
         )
         try:
             await asyncio.wait_for(published_archive.wait(), timeout=2)
-            assert not await store.delete("race")
+            assert not await store.delete(ArtifactDeletionRequest("race"))
         finally:
             resume.set()
             await publishing
@@ -316,10 +318,10 @@ def test_stale_delete_cannot_remove_a_republished_artifact(server: FakeS3, tmp_p
             return await original_delete(**arguments)
 
         server.delete_object = pause_first_delete
-        stale = asyncio.create_task(first.delete("race"))
+        stale = asyncio.create_task(first.delete(ArtifactDeletionRequest("race")))
         try:
             await asyncio.wait_for(deletion_started.wait(), timeout=2)
-            assert await second.delete("race")
+            assert await second.delete(ArtifactDeletionRequest("race"))
             await second.publish(ArtifactPublication("race", archive, manifest))
         finally:
             resume_deletion.set()
@@ -454,7 +456,7 @@ def test_late_rollback_cannot_remove_a_republished_generation(
             with pytest.raises(ExceptionGroup) as caught:
                 await asyncio.wait_for(loser, timeout=2)
             assert "timed out" in str(caught.value.exceptions[1])
-            assert await first.delete("race")
+            assert await first.delete(ArtifactDeletionRequest("race"))
             await first.publish(ArtifactPublication("race", archive, manifest))
             assert _published_archive(server, "race") != initial_archive
         finally:
@@ -490,7 +492,7 @@ def test_delete_rejects_missing_etag_without_touching_objects(
 
         server.get_object = omit_etag
         with pytest.raises(SandboxArtifactError, match="without a manifest ETag"):
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
         assert server.objects == before
 
     asyncio.run(check())
@@ -517,7 +519,7 @@ def test_ambiguous_delete_retains_archive_and_does_not_affect_republication(
 
         server.delete_object = delete_then_disconnect
         with pytest.raises(SandboxArtifactError, match="deletion outcome is unknown") as caught:
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
         assert isinstance(caught.value.__cause__, OSError)
         assert old_archive in server.objects
         assert "k.manifest.json" not in server.objects
@@ -554,7 +556,7 @@ def test_archive_cleanup_failure_identifies_the_unconfirmed_generation(
 
         server.delete_object = fail_archive_cleanup
         with pytest.raises(SandboxArtifactError, match=r"cleanup.*unconfirmed") as caught:
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
         assert archive_name in str(caught.value)
         assert caught.value.__cause__ is failure
         assert "k.manifest.json" not in server.objects
@@ -580,7 +582,7 @@ def test_invalid_storage_generation_is_rejected_without_deletion(
         with pytest.raises(SandboxArtifactError, match="manifest is malformed"):
             await store.fetch(ArtifactFetch("k", tmp_path / "out", max_bytes=len(payload)))
         with pytest.raises(SandboxArtifactError, match="manifest is malformed"):
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
         assert server.objects == before
 
     asyncio.run(check())
@@ -1023,19 +1025,19 @@ def test_exists_and_delete_map_errors(server: FakeS3) -> None:
     async def check() -> None:
         server.fail["head_object"] = _error("AccessDenied")
         with pytest.raises(SandboxArtifactError, match="could not check"):
-            await store.exists("k")
+            await store.exists(ArtifactExistenceRequest("k"))
         odd = RuntimeError("odd")
         odd.response = {"Error": "not a mapping"}  # pyrefly: ignore[missing-attribute]
         server.fail["head_object"] = odd
         with pytest.raises(SandboxArtifactError, match="could not check"):
-            await store.exists("k")
-        assert not await store.delete("k")
+            await store.exists(ArtifactExistenceRequest("k"))
+        assert not await store.delete(ArtifactDeletionRequest("k"))
         server.objects["k.manifest.json"] = _manifest("k", b"data").to_json()
         server.fail["delete_object"] = _error("AccessDenied")
         with pytest.raises(SandboxArtifactError, match="deletion outcome is unknown"):
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
         with pytest.raises(ValueError, match="key"):
-            await store.exists("../k")
+            await store.exists(ArtifactExistenceRequest("../k"))
 
     asyncio.run(check())
 
@@ -1044,4 +1046,4 @@ def test_missing_extra_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setitem(sys.modules, "aiobotocore.session", None)
     store = S3ArtifactStore(S3ArtifactStoreConfiguration(bucket="b"))
     with pytest.raises(SandboxArtifactError, match=r"isolattice\[s3\]"):
-        asyncio.run(store.exists("k"))
+        asyncio.run(store.exists(ArtifactExistenceRequest("k")))

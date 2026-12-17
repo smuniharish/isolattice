@@ -35,9 +35,11 @@ from isolattice import (
     EventSink,
     ExtensionPoint,
     MappingConfigurationProvider,
+    MappingConfigurationProviderConfiguration,
     NetworkAccess,
     PluginLoadRequest,
     PodmanBackend,
+    PolicyLookupRequest,
     PolicyValidator,
     Redactor,
     ResolutionRequest,
@@ -62,6 +64,7 @@ from isolattice.testing import (
     ArtifactStoreCheck,
     AuthenticatorCheck,
     BackendResolverCheck,
+    ConfigurationProviderCheck,
     ConformanceError,
     PlacementStrategyCheck,
     PolicyValidatorCheck,
@@ -122,14 +125,19 @@ def test_every_public_extension_point_is_versioned() -> None:
 
     # Only extension points whose method contracts changed incompatibly are bumped.
     bumped: dict[type[ExtensionPoint], int] = {
-        ArtifactStore: 3,
+        ArtifactSigner: 3,
+        ArtifactStore: 4,
         ArtifactVerifier: 3,
+        Authenticator: 3,
         Backend: 4,
         BackendResolver: 3,
-        BackendSession: 4,
+        BackendSession: 5,
         CommandRunner: 3,
-        Redactor: 3,
+        ConfigurationProvider: 3,
+        PlacementStrategy: 3,
+        Redactor: 4,
         RemoteAdmission: 3,
+        TerminationDriver: 3,
     }
     for point in (
         ArtifactSigner,
@@ -376,16 +384,18 @@ def test_toml_provider_reads_named_policies(tmp_path: Path) -> None:
     provider = TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))
 
     async def check() -> None:
-        await check_configuration_provider(provider)
+        await check_configuration_provider(ConfigurationProviderCheck(provider))
         assert await provider.names() == ("batch", "untrusted")
-        batch = await provider.policy("batch")
+        batch = await provider.policy(PolicyLookupRequest("batch"))
         assert batch.memory_bytes == 256 * 1024**2
         assert batch.required_capabilities == (Capability.MEMORY_LIMIT,)
-        assert (await provider.policy("untrusted")).termination.graceful_timeout == 0.5
+        assert (
+            await provider.policy(PolicyLookupRequest("untrusted"))
+        ).termination.graceful_timeout == 0.5
         with pytest.raises(KeyError):
-            await provider.policy("missing")
+            await provider.policy(PolicyLookupRequest("missing"))
         path.write_text("[policies.batch]\nexecution_timeout = 5\n", encoding="utf-8")
-        assert (await provider.policy("batch")).execution_timeout == 5
+        assert (await provider.policy(PolicyLookupRequest("batch"))).execution_timeout == 5
 
     asyncio.run(check())
 
@@ -425,22 +435,37 @@ def test_toml_provider_bounds_the_file_size(tmp_path: Path) -> None:
 
 
 def test_mapping_provider_and_its_conformance() -> None:
-    provider = MappingConfigurationProvider({"default": SandboxPolicy()})
-    asyncio.run(check_configuration_provider(provider))
+    provider = MappingConfigurationProvider(
+        MappingConfigurationProviderConfiguration({"default": SandboxPolicy()})
+    )
+    asyncio.run(check_configuration_provider(ConfigurationProviderCheck(provider)))
     with pytest.raises(TypeError):
-        MappingConfigurationProvider({"x": object()})  # pyrefly: ignore[bad-assignment]
+        MappingConfigurationProvider(MappingConfigurationProviderConfiguration({"x": object()}))  # pyrefly: ignore[bad-assignment]
     with pytest.raises(ValueError, match="names"):
-        MappingConfigurationProvider({"": SandboxPolicy()})
+        MappingConfigurationProvider(
+            MappingConfigurationProviderConfiguration({"": SandboxPolicy()})
+        )
 
     class Leaky(ConfigurationProvider):
-        async def policy(self, name: str) -> SandboxPolicy:
+        async def policy(self, request: PolicyLookupRequest, /) -> SandboxPolicy:
+            if not isinstance(request, PolicyLookupRequest):
+                raise TypeError("request must be a PolicyLookupRequest")
             return SandboxPolicy()
 
         async def names(self) -> tuple[str, ...]:
             return ("a",)
 
     with pytest.raises(ConformanceError, match="KeyError"):
-        asyncio.run(check_configuration_provider(Leaky()))
+        asyncio.run(check_configuration_provider(ConfigurationProviderCheck(Leaky())))
+
+    class Lenient(Leaky):
+        async def policy(self, request: PolicyLookupRequest, /) -> SandboxPolicy:
+            return SandboxPolicy()
+
+    with pytest.raises(ConformanceError, match="PolicyLookupRequest"):
+        asyncio.run(check_configuration_provider(ConfigurationProviderCheck(Lenient())))
+    with pytest.raises(TypeError, match="ConfigurationProvider"):
+        ConfigurationProviderCheck(object())  # pyrefly: ignore[bad-argument-type]
 
 
 # Policy validators

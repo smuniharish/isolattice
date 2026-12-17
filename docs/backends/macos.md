@@ -121,7 +121,7 @@ reports itself unavailable.
 lie under the read-only paths. Workspace files cannot be executed directly, but an
 interpreter can run them as scripts.
 
-`SandboxInstance.snapshot(key)` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and
+`SandboxInstance.snapshot(SnapshotRequest(key))` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and
 restore the workspace; see [snapshots](../guides/snapshots.md).
 
 ### Capabilities

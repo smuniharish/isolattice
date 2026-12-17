@@ -13,7 +13,11 @@ forwarding.
 
 ::: isolattice.FanOutEventSink
 
+::: isolattice.FanOutEventSinkConfiguration
+
 ::: isolattice.RecordingEventSink
+
+::: isolattice.RecordingEventSinkConfiguration
 
 ::: isolattice.RedactingEventSinkConfiguration
 
@@ -57,6 +61,10 @@ transformed secrets pass through.
 ::: isolattice.RedactionRequest
 
 ::: isolattice.Redactor
+
+::: isolattice.RedactorConfiguration
+
+::: isolattice.OutputRedactionRequest
 
 ::: isolattice.SecretRedactorConfiguration
 

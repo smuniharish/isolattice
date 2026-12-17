@@ -43,7 +43,8 @@ output or exception messages.
 ```text
 class EventSink(ABC):
     emit(event: SandboxEvent) -> None      # synchronous, on the event loop
-LoggingEventSink(logger: logging.Logger | None = None)
+LoggingEventSinkConfiguration(logger: logging.Logger | None = None)
+LoggingEventSink(configuration: LoggingEventSinkConfiguration | None = None, /)
 OpenTelemetryMetricsEventSink(configuration: OpenTelemetryMetricsConfiguration, /)
 OpenTelemetryMetricsConfiguration(meter: opentelemetry.metrics.Meter,
                                   counter_name="isolattice.lifecycle.events",
@@ -80,8 +81,10 @@ OpenTelemetryTracingConfiguration(tracer: opentelemetry.trace.Tracer,
   lifecycle outcome.
 
 ```text
-FanOutEventSink(sinks: Sequence[EventSink], /)
-RecordingEventSink(capacity: int = 1000)       # events, evicted, clear()
+FanOutEventSinkConfiguration(sinks: Sequence[EventSink])   # nonempty
+FanOutEventSink(configuration: FanOutEventSinkConfiguration, /)
+RecordingEventSinkConfiguration(capacity: int = 1000)
+RecordingEventSink(configuration: RecordingEventSinkConfiguration | None = None, /)  # events, evicted, clear()
 RedactingEventSinkConfiguration(sink: EventSink, redactor: Redactor)
 RedactingEventSink(configuration: RedactingEventSinkConfiguration, /)
 AuditLogConfiguration(path, key: bytes | None = None,
@@ -102,8 +105,10 @@ verify_audit_log(request: AuditLogVerification, /) -> AuditLogSummary  # async
 ## Redaction
 
 `Redactor` is an extension point (`abc.ABC`) declaring `max_match` and
-`spans(request: RedactionRequest, /)` (contract version 3); `redact()` takes the
-same `RedactionRequest(data, truncated=False)`. `SecretRedactor` replaces literal
+`spans(request: RedactionRequest, /)` (contract version 4); `redact()` takes the
+same `RedactionRequest(data, truncated=False)`, and
+`redact_output(OutputRedactionRequest(chunks))` redacts an output stream. The
+replacement bytes come from an optional `RedactorConfiguration(replacement)`. `SecretRedactor` replaces literal
 values (and a trailing partial value at a capture truncation point) and
 `RegexRedactor` replaces bounded-length pattern matches; they take
 `SecretRedactorConfiguration` and `RegexRedactorConfiguration`. Configurations

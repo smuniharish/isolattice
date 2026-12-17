@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
     EnvironmentInheritanceRequest,
@@ -359,7 +360,7 @@ def test_respawning_supervisor_and_its_children_are_terminated(tmp_path: Path) -
                 buffer += chunk.data
                 if buffer.count(b"\n") >= 3:
                     break
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
             await output.aclose()
         assert report is not None
         assert report.state == "terminated"
@@ -389,7 +390,7 @@ def test_multiprocessing_pool_workers_are_terminated(tmp_path: Path) -> None:
             handle = await instance.start(ExecutionRequest(argv=(PYTHON, str(script))))
             output = handle.output()
             line = (await anext(output)).data
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
             await output.aclose()
         assert report is not None
         assert report.state == "terminated"
@@ -448,7 +449,7 @@ def test_timeout_and_forced_cancel_verify_tree_termination(tmp_path: Path) -> No
             handle = await instance.start(python(SPAWN_TREE + "import time; time.sleep(60)"))
             output = handle.output()
             first = await anext(output)
-            cancelled = await handle.cancel(force=True)
+            cancelled = await handle.cancel(CancellationRequest(force=True))
             await output.aclose()
             assert cancelled is not None
             assert cancelled.resources_released
@@ -574,7 +575,7 @@ def test_usage_reads_the_job_accounting_of_the_whole_tree(tmp_path: Path) -> Non
             first = await handle.usage()
             await asyncio.sleep(0.2)
             second = await handle.usage()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
         # Job accounting covers the root, its child and any console host Windows adds.
         assert first.processes is not None
         assert first.processes >= 2
@@ -677,7 +678,7 @@ def test_restricted_token_fails_closed_or_runs_at_low_integrity(tmp_path: Path) 
                 handle = await instance.start(python(SPAWN_TREE + "import time; time.sleep(60)"))
                 output = handle.output()
                 first = await anext(output)
-                cancelled = await handle.cancel(force=True)
+                cancelled = await handle.cancel(CancellationRequest(force=True))
                 await output.aclose()
                 assert cancelled is not None
                 assert cancelled.resources_released

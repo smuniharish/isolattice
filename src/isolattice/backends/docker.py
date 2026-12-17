@@ -31,6 +31,9 @@ from ..backend import (
     RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
+    RootImportRequest,
+    WorkspaceExportRequest,
+    WorkspaceImportRequest,
     _cleanup_failed_preparation,
     _recovery_backend,
 )
@@ -59,6 +62,7 @@ from ..termination import (
     DriverTerminationRequest,
     Observation,
     TerminationDriver,
+    TerminationSignalRequest,
     _require_terminated,
     terminate_boundary,
 )
@@ -1512,7 +1516,10 @@ class _DockerSession(BackendSession):
         )
 
     @override
-    async def export_workspace(self, destination: Path) -> None:
+    async def export_workspace(self, request: WorkspaceExportRequest, /) -> None:
+        if not isinstance(request, WorkspaceExportRequest):
+            raise TypeError("request must be a WorkspaceExportRequest")
+        destination = request.destination
         await self._workspace_volume()
         exported = destination.with_name(f"{destination.name}.docker")
 
@@ -1536,7 +1543,10 @@ class _DockerSession(BackendSession):
         await self._discard(exported, failure)
 
     @override
-    async def import_workspace(self, source: Path) -> None:
+    async def import_workspace(self, request: WorkspaceImportRequest, /) -> None:
+        if not isinstance(request, WorkspaceImportRequest):
+            raise TypeError("request must be a WorkspaceImportRequest")
+        source = request.source
         await self._workspace_volume()
         staged = source.with_name(f"{source.name}.docker")
 
@@ -1599,7 +1609,10 @@ class _DockerSession(BackendSession):
         )
 
     @override
-    async def import_root(self, source: Path) -> None:
+    async def import_root(self, request: RootImportRequest, /) -> None:
+        if not isinstance(request, RootImportRequest):
+            raise TypeError("request must be a RootImportRequest")
+        source = request.source
         if self._sandbox_id is None or self._import_attempted or self._engine.podman:
             raise SandboxBackendError("this Docker session cannot import another root snapshot")
         if self._recovery is not None:
@@ -1799,7 +1812,10 @@ class _DockerDriver(TerminationDriver):
         )
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        force = request.force
         await self._session._inspect(self._boundary)
         await _invoke(
             self._engine,

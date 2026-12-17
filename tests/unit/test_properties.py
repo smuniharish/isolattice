@@ -10,6 +10,7 @@ from isolattice import (
     SandboxPolicy,
     TerminationPolicy,
     TerminationReport,
+    TerminationSignalRequest,
     TerminationVerificationError,
 )
 from isolattice.backends.podman import _Limits
@@ -82,7 +83,7 @@ class ObservationDriver(TerminationDriver):
         return Observation(state)
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
         pass
 
     @override

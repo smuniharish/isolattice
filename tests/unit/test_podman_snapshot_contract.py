@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from isolattice import (
+    RootImportRequest,
     SandboxBackendError,
     SandboxError,
     SandboxExecutionError,
@@ -188,11 +189,11 @@ def test_import_uses_only_an_owned_verified_image(
         return _result()
 
     fake, _, session = _session(monkeypatch, script)
-    asyncio.run(session.import_root(tmp_path / "root.tar"))
+    asyncio.run(session.import_root(RootImportRequest(tmp_path / "root.tar")))
     assert f"LABEL=io.isolattice.sandbox={_SANDBOX}" in fake.calls[0]
     assert session._image_id == _IMPORTED
     with pytest.raises(SandboxBackendError, match="another root"):
-        asyncio.run(session.import_root(tmp_path / "root.tar"))
+        asyncio.run(session.import_root(RootImportRequest(tmp_path / "root.tar")))
 
 
 @pytest.mark.parametrize(
@@ -233,7 +234,7 @@ def test_import_rejects_unverifiable_images(
 
     _, _, session = _session(monkeypatch, script)
     with pytest.raises(error, match=message):
-        asyncio.run(session.import_root(tmp_path / "root.tar"))
+        asyncio.run(session.import_root(RootImportRequest(tmp_path / "root.tar")))
     assert session._image_id == _IMAGE
 
 
@@ -247,7 +248,7 @@ def test_close_refuses_an_image_whose_import_identity_was_not_returned(
 
     fake, _, session = _session(monkeypatch, script)
     with pytest.raises(TerminationVerificationError):
-        asyncio.run(session.import_root(tmp_path / "root.tar"))
+        asyncio.run(session.import_root(RootImportRequest(tmp_path / "root.tar")))
     with pytest.raises(TerminationVerificationError, match="remains uncertain"):
         asyncio.run(session.close())
     assert not [call for call in fake.calls if call[:2] == ("image", "rm")]

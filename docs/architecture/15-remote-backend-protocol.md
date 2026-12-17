@@ -185,7 +185,7 @@ initialized with the current schema. The server never migrates a journal: a file
 with any other version, or with tables but no version, is refused without changes,
 so configure a new journal file after an upgrade that changes the schema.
 
-With the server stopped, `unreconciled_sessions(journal)` lists unreconciled
+With the server stopped, `unreconciled_sessions(UnreconciledSessionsRequest(journal))` lists unreconciled
 sessions, and `resolve_unreconciled_session(UnreconciledSessionResolution(journal, sandbox_id, evidence=...))`
 closes one after an operator has independently verified that its resources are
 gone. Resolution never contacts or deletes backend resources. It requires 1 to 1024

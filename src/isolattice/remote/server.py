@@ -20,8 +20,10 @@ import struct
 import time
 import uuid
 from abc import abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Self, override
 
 from aiohttp import WSMsgType, web
@@ -52,6 +54,7 @@ from ..backend import (
     RecoverableReconciliationRequest,
     RecoveryContext,
     RecoveryResource,
+    RestoreEnvironmentRequest,
     _preparation_session,
     _recovery_backend,
 )
@@ -95,7 +98,7 @@ from ._wire import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable
     from types import TracebackType
 
     from aiohttp.typedefs import Handler, Middleware
@@ -103,14 +106,17 @@ if TYPE_CHECKING:
     from ._journal import SessionRecord
 
 __all__ = [
+    "AuthenticationRequest",
     "Authenticator",
     "RemoteAdmission",
     "RemoteAdmissionRequest",
     "RemoteServer",
     "RemoteServerConfiguration",
     "TokenAuthenticator",
+    "TokenAuthenticatorConfiguration",
     "UnreconciledSession",
     "UnreconciledSessionResolution",
+    "UnreconciledSessionsRequest",
     "resolve_unreconciled_session",
     "unreconciled_sessions",
 ]
@@ -131,17 +137,75 @@ _logger = logging.getLogger("isolattice.remote")
 _OWNER = web.RequestKey("owner", str)
 
 
+@dataclass(frozen=True, slots=True)
+class AuthenticationRequest:
+    """A presented bearer token for :meth:`Authenticator.authenticate`.
+
+    Attributes:
+        token: The bearer credential; excluded from ``repr``.
+
+    Raises:
+        TypeError: If ``token`` is not a string.
+        ValueError: If ``token`` is empty.
+    """
+
+    token: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.token, str):
+            raise TypeError("token must be a string")
+        if not self.token:
+            raise ValueError("token must not be empty")
+
+
 class Authenticator(ExtensionPoint):
-    """Maps a presented bearer token to the owner it authenticates."""
+    """Maps a presented bearer token to the owner it authenticates.
+
+    Contract version 3 passes one :class:`AuthenticationRequest` to ``authenticate``.
+    """
+
+    contract_version: ClassVar[int] = 3
 
     @abstractmethod
-    async def authenticate(self, token: str) -> str | None:
-        """Return the owner of ``token``, or ``None`` if it is not valid.
+    async def authenticate(self, request: AuthenticationRequest, /) -> str | None:
+        """Return the owner of ``request.token``, or ``None`` if it is not valid.
 
         Owners partition every session; one owner can never see another's. The
         server rejects the request if the owner is not a string of 1 to 128
         characters, and fails closed if this method raises.
         """
+
+
+@dataclass(frozen=True, slots=True)
+class TokenAuthenticatorConfiguration:
+    """The static bearer tokens accepted by :class:`TokenAuthenticator`.
+
+    Attributes:
+        tokens: Mapping of bearer token to owner name; excluded from ``repr``.
+            Tokens must have at least 32 characters; owners must be 1 to 128
+            characters. Copied into a read-only mapping.
+
+    Raises:
+        TypeError: If ``tokens`` is not a string mapping.
+        ValueError: If it is empty or a token or owner is malformed.
+    """
+
+    tokens: Mapping[str, str] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tokens, Mapping):
+            raise TypeError("tokens must be a mapping of token to owner")
+        copied = dict(self.tokens)
+        for token, owner in copied.items():
+            if not isinstance(token, str) or not isinstance(owner, str):
+                raise TypeError("tokens must map string tokens to string owners")
+            if len(token) < 32:
+                raise ValueError("remote tokens must have at least 32 characters")
+            if not 1 <= len(owner) <= 128:
+                raise ValueError("token owners must have 1 to 128 characters")
+        if not copied:
+            raise ValueError("at least one remote token is required")
+        object.__setattr__(self, "tokens", MappingProxyType(copied))
 
 
 class TokenAuthenticator(Authenticator):
@@ -150,33 +214,22 @@ class TokenAuthenticator(Authenticator):
     Only SHA-256 digests of the tokens are retained.
 
     Args:
-        tokens: Mapping of bearer token to owner name. Tokens must have at least 32
-            characters; owners must be 1 to 128 characters.
-
-    Raises:
-        TypeError: If ``tokens`` is not a string mapping.
-        ValueError: If it is empty or a token or owner is malformed.
+        configuration: The accepted tokens and their owners.
     """
 
-    def __init__(self, tokens: Mapping[str, str]) -> None:
-        if not hasattr(tokens, "items"):
-            raise TypeError("tokens must be a mapping of token to owner")
-        digests: list[tuple[bytes, str]] = []
-        for token, owner in tokens.items():
-            if not isinstance(token, str) or not isinstance(owner, str):
-                raise TypeError("tokens must map string tokens to string owners")
-            if len(token) < 32:
-                raise ValueError("remote tokens must have at least 32 characters")
-            if not 1 <= len(owner) <= 128:
-                raise ValueError("token owners must have 1 to 128 characters")
-            digests.append((hashlib.sha256(token.encode()).digest(), owner))
-        if not digests:
-            raise ValueError("at least one remote token is required")
-        self._digests = tuple(digests)
+    def __init__(self, configuration: TokenAuthenticatorConfiguration, /) -> None:
+        if not isinstance(configuration, TokenAuthenticatorConfiguration):
+            raise TypeError("configuration must be a TokenAuthenticatorConfiguration")
+        self._digests = tuple(
+            (hashlib.sha256(token.encode()).digest(), owner)
+            for token, owner in configuration.tokens.items()
+        )
 
     @override
-    async def authenticate(self, token: str) -> str | None:
-        presented = hashlib.sha256(token.encode()).digest()
+    async def authenticate(self, request: AuthenticationRequest, /) -> str | None:
+        if not isinstance(request, AuthenticationRequest):
+            raise TypeError("request must be an AuthenticationRequest")
+        presented = hashlib.sha256(request.token.encode()).digest()
         owner: str | None = None
         for digest, candidate in self._digests:
             if hmac.compare_digest(digest, presented):
@@ -765,7 +818,7 @@ class RemoteServer:
         scheme, _, token = header.partition(" ")
         if scheme != "Bearer" or not token or len(token) > 4096:
             raise _ApiError("unauthorized", 401, "a bearer token is required")
-        owner = await self._authenticator.authenticate(token)
+        owner = await self._authenticator.authenticate(AuthenticationRequest(token))
         if owner is None:
             raise _ApiError("unauthorized", 401, "the bearer token is not valid")
         # Owners partition sessions, so a malformed owner from a custom
@@ -1165,7 +1218,7 @@ class RemoteServer:
         session = self._active(request)
         body = _wire.fields(await _body(request), "environment check", "environment")
         await session.backend.check_restore_environment(
-            _wire.decode_environment(body["environment"])
+            RestoreEnvironmentRequest(_wire.decode_environment(body["environment"]))
         )
         return web.json_response({})
 
@@ -2031,15 +2084,36 @@ async def _with_journal[T](
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class UnreconciledSessionsRequest:
+    """The journal :func:`unreconciled_sessions` inspects.
+
+    Attributes:
+        journal: The journal file the server was configured with.
+
+    Raises:
+        TypeError: If ``journal`` is not a path.
+        ValueError: If ``journal`` is empty.
+    """
+
+    journal: str | os.PathLike[str]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.journal, (str, os.PathLike)):
+            raise TypeError("journal must be a path")
+        if not os.fspath(self.journal):
+            raise ValueError("journal must not be empty")
+
+
 async def unreconciled_sessions(
-    journal: str | os.PathLike[str],
+    request: UnreconciledSessionsRequest, /
 ) -> tuple[UnreconciledSession, ...]:
     """List the sessions a stopped server could not prove released.
 
     Opening the journal takes its exclusive ownership lock, so stop the server first.
 
     Args:
-        journal: The journal file the server was configured with.
+        request: The journal file the server was configured with.
 
     Returns:
         The unreconciled sessions, oldest first.
@@ -2056,7 +2130,9 @@ async def unreconciled_sessions(
             if record.state == "unreconciled"
         )
 
-    return await _with_journal(journal, find)
+    if not isinstance(request, UnreconciledSessionsRequest):
+        raise TypeError("request must be an UnreconciledSessionsRequest")
+    return await _with_journal(request.journal, find)
 
 
 @dataclass(frozen=True, slots=True)

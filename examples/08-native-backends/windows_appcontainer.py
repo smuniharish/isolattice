@@ -28,6 +28,7 @@ from isolattice import (
     SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
     WindowsAppContainerBackend,
 )
 
@@ -129,7 +130,7 @@ async def main() -> None:
                 print(f"Timeout cleanup: {stopped.state}")
 
                 await instance.run(python("open('result', 'w').write('kept')", cwd="/workspace"))
-                await instance.snapshot(key)
+                await instance.snapshot(SnapshotRequest(key))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot=key)
             ) as restored:

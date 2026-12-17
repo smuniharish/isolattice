@@ -24,6 +24,7 @@ from isolattice import (
     SandboxExecutionError,
     SandboxPolicy,
     TerminationReport,
+    TerminationSignalRequest,
     TerminationVerificationError,
 )
 from isolattice.backend import (
@@ -629,7 +630,11 @@ def test_foreign_container_is_never_signalled_or_removed(
 
         monkeypatch.setattr(session, "_inspect", inspect)
         monkeypatch.setattr(podman, "_invoke", invoke)
-        action = driver.signal(force=True) if operation == "signal" else driver.remove()
+        action = (
+            driver.signal(TerminationSignalRequest(force=True))
+            if operation == "signal"
+            else driver.remove()
+        )
         with pytest.raises(SandboxBackendError, match="ownership"):
             await action
         assert not invoked

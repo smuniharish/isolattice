@@ -18,8 +18,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from isolattice import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
     ArtifactFetch,
     ArtifactKind,
+    ArtifactListRequest,
     ArtifactManifest,
     ArtifactPublication,
     ArtifactStore,
@@ -29,6 +32,7 @@ from isolattice import (
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
     LoggingEventSink,
+    LoggingEventSinkConfiguration,
     SandboxArtifactError,
     SandboxEvent,
     SubprocessRunner,
@@ -89,14 +93,14 @@ def test_local_store_round_trips_a_long_filename(tmp_path: Path) -> None:
 
     async def check() -> None:
         await store.publish(ArtifactPublication(key, archive, manifest))
-        assert await store.list() == (key,)
+        assert await store.list(ArtifactListRequest()) == (key,)
         destination = tmp_path / "fetched"
         assert (
             await store.fetch(ArtifactFetch(key, destination, max_bytes=len(payload))) == manifest
         )
         assert destination.read_bytes() == payload
-        assert await store.delete(key)
-        assert not await store.exists(key)
+        assert await store.delete(ArtifactDeletionRequest(key))
+        assert not await store.exists(ArtifactExistenceRequest(key))
         assert list(store.root.iterdir()) == []
 
     asyncio.run(check())
@@ -116,7 +120,7 @@ def test_local_store_round_trips_in_a_deep_directory(tmp_path: Path) -> None:
 
     async def check() -> None:
         await store.publish(ArtifactPublication("k", archive, _manifest("k", payload)))
-        assert await store.delete("k")
+        assert await store.delete(ArtifactDeletionRequest("k"))
         assert list(root.iterdir()) == []
 
     asyncio.run(check())
@@ -139,7 +143,7 @@ def test_local_store_validates_root_and_keys(tmp_path: Path) -> None:
         )
     store = _store(tmp_path)
     with pytest.raises(ValueError, match="key"):
-        asyncio.run(store.exists("../escape"))
+        asyncio.run(store.exists(ArtifactExistenceRequest("../escape")))
     with pytest.raises(TypeError, match="LocalArtifactStoreConfiguration"):
         LocalArtifactStore(tmp_path)  # pyrefly: ignore[bad-argument-type]
 
@@ -191,13 +195,13 @@ def test_local_store_round_trips_any_valid_key(parts: list[str], payload: bytes)
         await store.publish(
             ArtifactPublication(key, _archive(root, payload), _manifest(key, payload))
         )
-        assert await store.exists(key)
+        assert await store.exists(ArtifactExistenceRequest(key))
         assert await store.fetch(
             ArtifactFetch(key, root / "out", max_bytes=len(payload))
         ) == _manifest(key, payload)
         assert (root / "out").read_bytes() == payload
-        assert await store.delete(key)
-        assert not await store.exists(key)
+        assert await store.delete(ArtifactDeletionRequest(key))
+        assert not await store.exists(ArtifactExistenceRequest(key))
 
     with tempfile.TemporaryDirectory() as directory:
         asyncio.run(check(Path(directory)))
@@ -287,7 +291,7 @@ def test_staging_creation_failure_preserves_unowned_files(
     assert caught.value.__cause__ is failure
     assert collision.read_bytes() == b"belongs to another publisher"
     assert not list(store.root.glob(".m-*"))
-    assert not asyncio.run(store.exists("k"))
+    assert not asyncio.run(store.exists(ArtifactExistenceRequest("k")))
 
 
 def test_published_artifact_reports_staging_file_cleanup_failure(
@@ -312,7 +316,7 @@ def test_published_artifact_reports_staging_file_cleanup_failure(
             asyncio.run(store.publish(ArtifactPublication("k", archive, _manifest("k", payload))))
 
     assert caught.value.__cause__ is cleanup_failure
-    assert asyncio.run(store.exists("k"))
+    assert asyncio.run(store.exists(ArtifactExistenceRequest("k")))
 
 
 @pytest.mark.parametrize("failed_cleanup", ["rollback", "staging"])
@@ -383,9 +387,9 @@ def test_symbolic_links_cannot_redirect_artifacts(tmp_path: Path) -> None:
         with pytest.raises(SandboxArtifactError, match="leaves the store root"):
             await store.fetch(ArtifactFetch("link/k", tmp_path / "out", max_bytes=100))
         with pytest.raises(SandboxArtifactError, match="leaves the store root"):
-            await store.exists("link/k")
+            await store.exists(ArtifactExistenceRequest("link/k"))
         with pytest.raises(SandboxArtifactError, match="leaves the store root"):
-            await store.delete("link/k")
+            await store.delete(ArtifactDeletionRequest("link/k"))
 
     asyncio.run(check())
     assert not (outside / "new").exists()
@@ -419,7 +423,7 @@ def test_delete_missing_key_does_not_remove_an_in_progress_publication(
         )
         try:
             assert await asyncio.to_thread(published_archive.wait, 10)
-            assert not await store.delete("race")
+            assert not await store.delete(ArtifactDeletionRequest("race"))
         finally:
             resume.set()
             await publishing
@@ -483,7 +487,7 @@ def test_delete_reports_presence_and_failures(
     payload = b"payload"
 
     async def check() -> None:
-        assert not await store.delete("absent")
+        assert not await store.delete(ArtifactDeletionRequest("absent"))
         await store.publish(
             ArtifactPublication("k", _archive(tmp_path, payload), _manifest("k", payload))
         )
@@ -496,7 +500,7 @@ def test_delete_reports_presence_and_failures(
 
         monkeypatch.setattr(Path, "unlink", denied)
         with pytest.raises(SandboxArtifactError, match="could not delete"):
-            await store.delete("k")
+            await store.delete(ArtifactDeletionRequest("k"))
 
     asyncio.run(check())
 
@@ -529,10 +533,10 @@ def test_delete_claims_the_manifest_before_removing_the_archive(
     async def check() -> None:
         manifest = _manifest("race", payload)
         await store.publish(ArtifactPublication("race", archive, manifest))
-        deleting = asyncio.create_task(store.delete("race"))
+        deleting = asyncio.create_task(store.delete(ArtifactDeletionRequest("race")))
         try:
             assert await asyncio.to_thread(claimed.wait, 2)
-            assert not await store.delete("race")
+            assert not await store.delete(ArtifactDeletionRequest("race"))
             with pytest.raises(SandboxArtifactError, match="already exists"):
                 await store.publish(ArtifactPublication("race", archive, manifest))
         finally:
@@ -570,7 +574,7 @@ def test_failed_archive_deletion_restores_the_claimed_manifest(
         with monkeypatch.context() as patch:
             patch.setattr(Path, "unlink", fail_archive_delete)
             with pytest.raises(SandboxArtifactError, match="could not delete") as caught:
-                await store.delete("k")
+                await store.delete(ArtifactDeletionRequest("k"))
         assert caught.value.__cause__ is failure
         destination = tmp_path / "fetched"
         assert (
@@ -603,7 +607,7 @@ def test_completed_local_deletion_does_not_remove_a_new_publication(
         await store.publish(ArtifactPublication("race", archive, manifest))
         with monkeypatch.context() as patch:
             patch.setattr(Path, "unlink", pause_claim_cleanup)
-            deleting = asyncio.create_task(store.delete("race"))
+            deleting = asyncio.create_task(store.delete(ArtifactDeletionRequest("race")))
             try:
                 assert await asyncio.to_thread(cleanup_started.wait, 2)
                 await store.publish(ArtifactPublication("race", archive, manifest))
@@ -651,7 +655,7 @@ def test_failed_delete_and_restore_retain_the_manifest_claim(
             patch.setattr(Path, "unlink", fail_archive_delete)
             patch.setattr(os, "link", fail_manifest_restore)
             with pytest.raises(ExceptionGroup) as caught:
-                await store.delete("k")
+                await store.delete(ArtifactDeletionRequest("k"))
         deletion, restoration = caught.value.exceptions
         assert isinstance(deletion, SandboxArtifactError)
         assert deletion.__cause__ is deletion_failure
@@ -756,7 +760,7 @@ def test_cancelled_local_publication_reports_a_bounded_unknown_outcome(
         await asyncio.wait_for(asyncio.shield(pending), 2)
         await asyncio.sleep(0)
         assert not store._operations
-        assert await store.exists("k")
+        assert await store.exists(ArtifactExistenceRequest("k"))
 
     asyncio.run(check())
 
@@ -795,7 +799,7 @@ def test_cancelled_local_publication_preserves_a_worker_failure(
         assert isinstance(cancelled, asyncio.CancelledError)
         assert isinstance(operation, SandboxArtifactError)
         assert operation.__cause__ is failure
-        assert not await store.exists("k")
+        assert not await store.exists(ArtifactExistenceRequest("k"))
 
     asyncio.run(check())
 
@@ -817,7 +821,7 @@ class _BrokenStore(ArtifactStore):
         key = publication.key
         archive = publication.archive
         manifest = publication.manifest
-        if self.flaw == "overwrite" and await self.inner.exists(key):
+        if self.flaw == "overwrite" and await self.inner.exists(ArtifactExistenceRequest(key)):
             return
         await self.inner.publish(ArtifactPublication(key, archive, manifest))
 
@@ -835,7 +839,7 @@ class _BrokenStore(ArtifactStore):
             raise SandboxArtifactError("injected fetch failure")
         if self.flaw == "unbounded":
             max_bytes = 1 << 30
-        if self.flaw == "missing-ok" and not await self.inner.exists(key):
+        if self.flaw == "missing-ok" and not await self.inner.exists(ArtifactExistenceRequest(key)):
             await asyncio.to_thread(destination.write_bytes, b"")
             return _manifest(key, b"")
         manifest = await self.inner.fetch(ArtifactFetch(key, destination, max_bytes=max_bytes))
@@ -848,21 +852,25 @@ class _BrokenStore(ArtifactStore):
         return manifest
 
     @override
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
+        key = request.key
         if self.flaw == "always":
             return True
         if self.flaw in ("never", "cleanup-failure", "cleanup-missing"):
             return False
         if self.flaw == "sticky" and getattr(self, "deleted", False):
             return True
-        return await self.inner.exists(key)
+        return await self.inner.exists(ArtifactExistenceRequest(key))
 
     @override
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
+        key = request.key
         if self.flaw in ("cleanup-failure", "cleanup-cancelled"):
             raise SandboxArtifactError("injected cleanup failure")
         self.deleted = True
-        existed = await self.inner.delete(key)
+        existed = await self.inner.delete(ArtifactDeletionRequest(key))
         if self.flaw in ("silent-delete", "cleanup-missing"):
             return False
         if self.flaw == "phantom-delete":
@@ -944,6 +952,8 @@ def test_events_are_immutable_and_validated() -> None:
 
 def test_logging_sink_levels_and_structured_extra(caplog: pytest.LogCaptureFixture) -> None:
     with pytest.raises(TypeError, match=r"logging\.Logger"):
+        LoggingEventSinkConfiguration("isolattice")  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="LoggingEventSinkConfiguration"):
         LoggingEventSink("isolattice")  # pyrefly: ignore[bad-argument-type]
     sink = LoggingEventSink()
     with caplog.at_level(logging.INFO, logger="isolattice"):
@@ -961,7 +971,9 @@ def test_logging_sink_levels_and_structured_extra(caplog: pytest.LogCaptureFixtu
     assert second.isolattice_event.execution_id == "e1"  # pyrefly: ignore[missing-attribute]
     custom = logging.getLogger("custom-isolattice-test")
     with caplog.at_level(logging.INFO, logger="custom-isolattice-test"):
-        LoggingEventSink(custom).emit(SandboxEvent(EventKind.SANDBOX_CLOSED, "s", "fake"))
+        LoggingEventSink(LoggingEventSinkConfiguration(custom)).emit(
+            SandboxEvent(EventKind.SANDBOX_CLOSED, "s", "fake")
+        )
     assert caplog.records[-1].name == "custom-isolattice-test"
 
 

@@ -29,8 +29,10 @@ from isolattice import (
     NetworkAccess,
     PodmanBackend,
     PodmanBackendConfiguration,
+    PolicyLookupRequest,
     QuotaConfiguration,
     QuotaResourceController,
+    QuotaUsageRequest,
     Sandbox,
     SandboxCapabilityError,
     SandboxConfiguration,
@@ -143,19 +145,23 @@ async def main(connection: str, image: str, root: Path) -> None:
         ) as sandbox,
     ):
         try:
-            await sandbox.create(SandboxCreateRequest(policy=await provider.policy("debug")))
+            await sandbox.create(
+                SandboxCreateRequest(policy=await provider.policy(PolicyLookupRequest("debug")))
+            )
         except SandboxCapabilityError:
             print("Debug policy refused by baseline: True")
         else:
             raise RuntimeError("the baseline admitted a weak policy")
         async with SandboxPool(
-            SandboxPoolConfiguration(sandbox, size=2, policy=await provider.policy("jobs"))
+            SandboxPoolConfiguration(
+                sandbox, size=2, policy=await provider.policy(PolicyLookupRequest("jobs"))
+            )
         ) as pool:
-            print("Tenant instances in use:", quotas.usage("service")[0])
+            print("Tenant instances in use:", quotas.usage(QuotaUsageRequest("service"))[0])
             async with shutdown_on_signals() as shutdown:
                 await serve(pool, queue, token, results)
         print("Shutdown signal:", shutdown.received.name if shutdown.received else None)
-        print("Tenant instances after shutdown:", quotas.usage("service")[0])
+        print("Tenant instances after shutdown:", quotas.usage(QuotaUsageRequest("service"))[0])
     print("Job outputs:", sorted(results))
     summary = await verify_audit_log(AuditLogVerification(audit_path, key=key))
     print("Audit log verified:", summary.records > 0)

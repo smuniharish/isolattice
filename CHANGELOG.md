@@ -1,6 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Breaking: every exported operation now takes at most one validated request or
+configuration model. The *Migrating to 0.4* guide (`docs/guides/migrating-to-0.4.md`) gives
+the complete old-to-new mapping; no compatibility wrappers remain.
+
+- `SandboxInstance.snapshot()` takes a `SnapshotRequest`,
+  `ExecutionHandle.snapshot_container()` a `ContainerSnapshotRequest` and
+  `ExecutionHandle.cancel()` a `CancellationRequest`. `Sandbox.list_artifacts()`
+  takes an `ArtifactListRequest` and `Sandbox.delete_artifact()` an
+  `ArtifactDeletionRequest`. `SandboxPool.map()` takes an `ExecutionBatchRequest`.
+- Advance `ConfigurationProvider` to contract version 3: `policy()` takes a
+  `PolicyLookupRequest`. `MappingConfigurationProvider` takes a
+  `MappingConfigurationProviderConfiguration`, and
+  `check_configuration_provider()` a `ConfigurationProviderCheck`.
+- Advance `ArtifactStore` to contract version 4 (`exists(ArtifactExistenceRequest)`,
+  `delete(ArtifactDeletionRequest)` and `list(ArtifactListRequest)`) and
+  `ArtifactSigner` to version 3 (`sign(ArtifactSigningRequest)`).
+- Advance `BackendSession` to contract version 5: `export_workspace()`,
+  `import_workspace()`, `import_root()` and `check_restore_environment()` take
+  `WorkspaceExportRequest`, `WorkspaceImportRequest`, `RootImportRequest` and
+  `RestoreEnvironmentRequest`. Advance `TerminationDriver` to version 3:
+  `signal()` takes a `TerminationSignalRequest`.
+- Advance `Redactor` to contract version 4: the constructor takes an optional
+  `RedactorConfiguration` and `redact_output()` an `OutputRedactionRequest`.
+- `LoggingEventSink`, `FanOutEventSink` and `RecordingEventSink` take
+  `LoggingEventSinkConfiguration`, `FanOutEventSinkConfiguration` and
+  `RecordingEventSinkConfiguration`; `ShutdownSignals` and `shutdown_on_signals()`
+  take a `ShutdownSignalsConfiguration`; `QuotaResourceController.usage()` takes
+  a `QuotaUsageRequest`.
+- Remote: advance `Authenticator` to contract version 3
+  (`authenticate(AuthenticationRequest)`) and `PlacementStrategy` to version 3
+  (`order(PlacementRequest)`). `TokenAuthenticator` takes a
+  `TokenAuthenticatorConfiguration`, which excludes tokens from `repr()`;
+  `PriorityPlacement` takes a `PriorityPlacementConfiguration`, and
+  `unreconciled_sessions()` an `UnreconciledSessionsRequest`.
+- Every migrated operation and built-in driver raises `TypeError` for an
+  argument of the wrong type, and the `isolattice.testing` conformance checks
+  require custom stores and configuration providers to do the same.
+- `tests/unit/test_public_api_contract.py` now checks parameter types as well as
+  counts: an operational input must be a documented frozen request or
+  configuration model or an allowlisted runtime handle. Negative tests prove
+  that scalar, mapping and collection inputs fail the check.
+- Record the repository dead-code audit in `docs/development/dead-code-audit.md`.
+
+The single-object migrations below were developed for 0.4.0 after the 0.3.1
+release.
 
 - `Sandbox.create()` now requires a `SandboxCreateRequest`, including when using
   the default policy and no snapshots.

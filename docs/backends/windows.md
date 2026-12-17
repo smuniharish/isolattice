@@ -89,7 +89,7 @@ asyncio.run(main())
 The environment contains only `SYSTEMROOT`, `LOCALAPPDATA` and explicit values;
 Windows points `TEMP` and `TMP` at the profile (and, on Windows on ARM, adds
 `PROCESSOR_ARCHITECTURE`). `cwd` `/workspace` addresses the
-workspace directory. `SandboxInstance.snapshot(key)` and
+workspace directory. `SandboxInstance.snapshot(SnapshotRequest(key))` and
 `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and restore the workspace.
 
 `prepare` rejects `network` other than `NONE`, `read_only_root=False` and

@@ -13,13 +13,21 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from ._async import raise_with_cleanup
-from .configuration import ConfigurationProvider, PolicyValidator
+from .configuration import ConfigurationProvider, PolicyLookupRequest, PolicyValidator
 from .errors import SandboxArtifactError, SandboxCapabilityError
-from .models import ArtifactKind, ArtifactManifest, ArtifactSignature, OutputChunk, SandboxPolicy
-from .observability import RedactionRequest, Redactor
+from .models import (
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
+    ArtifactKind,
+    ArtifactManifest,
+    ArtifactSignature,
+    OutputChunk,
+    SandboxPolicy,
+)
+from .observability import OutputRedactionRequest, RedactionRequest, Redactor
 from .resolution import BackendResolver, Candidate, ResolutionRequest
 from .storage import ArtifactFetch, ArtifactPublication, ArtifactStore
 
@@ -30,6 +38,7 @@ __all__ = [
     "ArtifactStoreCheck",
     "AuthenticatorCheck",
     "BackendResolverCheck",
+    "ConfigurationProviderCheck",
     "ConformanceError",
     "PlacementStrategyCheck",
     "PolicyValidatorCheck",
@@ -95,11 +104,15 @@ class AuthenticatorCheck:
         for token, owner in valid.items():
             if not isinstance(token, str) or not isinstance(owner, str):
                 raise TypeError("valid must map string tokens to string owners")
+            if not token:
+                raise ValueError("valid tokens must not be empty")
             if not 1 <= len(owner) <= 128:
                 raise ValueError("expected owners must be strings of 1 to 128 characters")
         invalid = _tuple(self.invalid, "invalid")
         if not all(isinstance(token, str) for token in invalid):
             raise TypeError("invalid tokens must be strings")
+        if not all(invalid):
+            raise ValueError("invalid tokens must not be empty")
         object.__setattr__(self, "valid", MappingProxyType(valid))
         object.__setattr__(self, "invalid", invalid)
 
@@ -195,6 +208,24 @@ class ArtifactStoreCheck:
         object.__setattr__(self, "workdir", Path(self.workdir))
 
 
+@dataclass(frozen=True, slots=True)
+class ConfigurationProviderCheck:
+    """Input of :func:`check_configuration_provider`.
+
+    Attributes:
+        provider: The implementation under test.
+
+    Raises:
+        TypeError: If ``provider`` is not a ``ConfigurationProvider``.
+    """
+
+    provider: ConfigurationProvider
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.provider, ConfigurationProvider):
+            raise TypeError("provider must be a ConfigurationProvider")
+
+
 def check_placement_strategy(check: PlacementStrategyCheck, /) -> None:
     """Verify that a remote ``PlacementStrategy`` returns permutations of its input.
 
@@ -211,7 +242,7 @@ def check_placement_strategy(check: PlacementStrategyCheck, /) -> None:
             strategy is not a ``PlacementStrategy``.
         ConformanceError: If an order is not a permutation of its candidates.
     """
-    from .remote import EndpointStatus, PlacementStrategy, RemoteEndpoint
+    from .remote import EndpointStatus, PlacementRequest, PlacementStrategy, RemoteEndpoint
 
     if not isinstance(check, PlacementStrategyCheck):
         raise TypeError("check must be a PlacementStrategyCheck")
@@ -230,7 +261,7 @@ def check_placement_strategy(check: PlacementStrategyCheck, /) -> None:
     )
     for candidates in ((), statuses[:1], statuses, statuses[1:], tuple(reversed(statuses))):
         for _ in range(rounds):
-            ordered = list(strategy.order(candidates))
+            ordered = list(strategy.order(PlacementRequest(candidates)))
             if sorted(map(id, ordered)) != sorted(map(id, candidates)):
                 raise ConformanceError("order did not return a permutation of its candidates")
 
@@ -251,7 +282,7 @@ async def check_authenticator(check: AuthenticatorCheck, /) -> None:
             authenticator is not an ``Authenticator``.
         ConformanceError: If a token maps to the wrong owner or is not rejected.
     """
-    from .remote import Authenticator
+    from .remote import AuthenticationRequest, Authenticator
 
     if not isinstance(check, AuthenticatorCheck):
         raise TypeError("check must be an AuthenticatorCheck")
@@ -261,13 +292,13 @@ async def check_authenticator(check: AuthenticatorCheck, /) -> None:
     rejected = [*check.invalid, uuid.uuid4().hex * 2]
     for token, owner in valid.items():
         for _ in range(2):
-            if await authenticator.authenticate(token) != owner:
+            if await authenticator.authenticate(AuthenticationRequest(token)) != owner:
                 raise ConformanceError("a valid token did not authenticate as its owner")
         changed = token[:-1] + ("A" if token[-1:] != "A" else "B")
         if changed not in valid:
             rejected.append(changed)
     for token in rejected:
-        if await authenticator.authenticate(token) is not None:
+        if await authenticator.authenticate(AuthenticationRequest(token)) is not None:
             raise ConformanceError("an invalid token was authenticated")
 
 
@@ -306,27 +337,38 @@ def check_policy_validator(check: PolicyValidatorCheck, /) -> None:
             raise ConformanceError("a refused policy did not raise SandboxCapabilityError")
 
 
-async def check_configuration_provider(provider: object) -> None:
+async def check_configuration_provider(check: ConfigurationProviderCheck, /) -> None:
     """Verify that a ``ConfigurationProvider`` serves exactly the policies it names.
 
     ``names()`` must return unique strings in a stable order, each name must
-    resolve to a ``SandboxPolicy``, and an undefined name must raise ``KeyError``.
+    resolve to a ``SandboxPolicy``, an undefined name must raise ``KeyError``, and
+    a lookup that is not a ``PolicyLookupRequest`` must raise ``TypeError``.
+
+    Args:
+        check: The provider under test.
 
     Raises:
-        TypeError: If ``provider`` is not a ``ConfigurationProvider``.
+        TypeError: If ``check`` is not a :class:`ConfigurationProviderCheck`.
         ConformanceError: If the provider violates its contract.
     """
-    if not isinstance(provider, ConfigurationProvider):
-        raise TypeError("provider must be a ConfigurationProvider")
+    if not isinstance(check, ConfigurationProviderCheck):
+        raise TypeError("check must be a ConfigurationProviderCheck")
+    provider = check.provider
     names = await provider.names()
     if not isinstance(names, tuple) or not all(isinstance(name, str) for name in names):
         raise ConformanceError("names() must return a tuple of strings")
     if len(set(names)) != len(names) or await provider.names() != names:
         raise ConformanceError("names() must be unique and stable")
     for name in names:
-        if not isinstance(await provider.policy(name), SandboxPolicy):
+        if not isinstance(await provider.policy(PolicyLookupRequest(name)), SandboxPolicy):
             raise ConformanceError(f"policy {name!r} is not a SandboxPolicy")
-    missing = f"undefined-{uuid.uuid4().hex}"
+    try:
+        await provider.policy(cast("Any", names[0] if names else "undefined"))
+    except TypeError:
+        pass
+    else:
+        raise ConformanceError("a lookup that is not a PolicyLookupRequest did not raise TypeError")
+    missing = PolicyLookupRequest(f"undefined-{uuid.uuid4().hex}")
     try:
         await provider.policy(missing)
     except KeyError:
@@ -410,7 +452,12 @@ async def check_redactor(check: RedactorCheck, /) -> None:
         for split in range(len(sample) + 1):
             parts = (sample[:split], sample[split:])
             streamed = b"".join(
-                [chunk.data async for chunk in redactor.redact_output(_chunks(parts))]
+                [
+                    chunk.data
+                    async for chunk in redactor.redact_output(
+                        OutputRedactionRequest(_chunks(parts))
+                    )
+                ]
             )
             if streamed != expected:
                 raise ConformanceError("streamed redaction differs from whole-buffer redaction")
@@ -459,11 +506,21 @@ async def check_artifact_store(check: ArtifactStoreCheck, /) -> None:
         created_at="2000-01-01T00:00:00+00:00",
         signature=ArtifactSignature("conformance-test", "test-key", b"test-signature"),
     )
-    if await store.exists(key):
+    exists = ArtifactExistenceRequest(key)
+    deletion = ArtifactDeletionRequest(key)
+    try:
+        await store.exists(cast("Any", key))
+    except TypeError:
+        pass
+    else:
+        raise ConformanceError(
+            "a lookup that is not an ArtifactExistenceRequest did not raise TypeError"
+        )
+    if await store.exists(exists):
         raise ConformanceError("a fresh key was reported as existing")
     await store.publish(ArtifactPublication(key, archive, manifest))
     try:
-        if not await store.exists(key):
+        if not await store.exists(exists):
             raise ConformanceError("a published key was reported as missing")
         await _expect_refusal(
             store.publish(ArtifactPublication(key, archive, manifest)),
@@ -500,15 +557,15 @@ async def check_artifact_store(check: ArtifactStoreCheck, /) -> None:
         )
     except BaseException as error:
         try:
-            if not await store.delete(key):
+            if not await store.delete(deletion):
                 raise ConformanceError("deleting a published key reported no artifact")
         except BaseException as cleanup_error:
             raise_with_cleanup("artifact store check and cleanup failed", error, cleanup_error)
         raise
-    deleted = await store.delete(key)
+    deleted = await store.delete(deletion)
     if not deleted:
         raise ConformanceError("deleting a published key reported no artifact")
-    if await store.exists(key):
+    if await store.exists(exists):
         raise ConformanceError("a deleted key was reported as existing")
-    if await store.delete(key):
+    if await store.delete(deletion):
         raise ConformanceError("deleting a missing key reported an artifact")

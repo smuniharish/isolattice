@@ -18,7 +18,7 @@ class TerminationDriver(ABC):
     start_requested: bool        # a start was requested, so a delayed start must be prevented
     signal_releases: bool        # a successful signal also releases the boundary
     async observe() -> Observation
-    async signal(*, force: bool) -> None
+    async signal(TerminationSignalRequest(force=False)) -> None   # contract_version = 3
     async remove() -> None
     async exists() -> bool
 
@@ -65,7 +65,7 @@ never count as release.
 ## Runtime integration
 
 The runtime calls `terminate()` for every execution after completion, timeout,
-cancellation, `stop()` and `kill()`. `kill()` and `cancel(force=True)` set
+cancellation, `stop()` and `kill()`. `kill()` and `cancel(CancellationRequest(force=True))` set
 `force_requested`. When `cleanup_deadline` expires, the runtime raises
 `TerminationVerificationError` with state `unknown`, emits `TERMINATION_UNKNOWN` and
 keeps the cleanup running as an owned late cleanup; see the

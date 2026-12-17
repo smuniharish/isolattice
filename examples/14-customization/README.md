@@ -18,13 +18,13 @@ or imported automatically.
 | Extension point | Module | Built-in implementations | Passed to |
 | --- | --- | --- | --- |
 | `ArtifactStore` | `isolattice.storage` | `LocalArtifactStore(LocalArtifactStoreConfiguration(root))`, `S3ArtifactStore(S3ArtifactStoreConfiguration(...))` (`isolattice[s3]` extra) | `SandboxConfiguration(artifact_store=...)` |
-| `EventSink` | `isolattice.events` | `LoggingEventSink(logger=None)` | `SandboxConfiguration(event_sink=...)`; see [15](../15-observability/README.md) |
+| `EventSink` | `isolattice.events` | `LoggingEventSink()` | `SandboxConfiguration(event_sink=...)`; see [15](../15-observability/README.md) |
 | `CommandRunner` | `isolattice.commands` | `SubprocessRunner` | `PodmanBackend`, `DockerBackend`, `KubernetesBackend` (`runner=...`) |
 | `Backend`, `BackendSession`, `Boundary` | `isolattice.backend` | The built-in backends | `SandboxConfiguration(backend=...)` |
 | `TerminationDriver` | `isolattice.termination` | Used with `terminate_boundary()` | Custom backends |
-| `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(tokens)` | `RemoteServerConfiguration(backend, authenticator, journal=...)` |
+| `Authenticator` | `isolattice.remote` (`isolattice[remote]` extra) | `TokenAuthenticator(TokenAuthenticatorConfiguration(tokens))` | `RemoteServerConfiguration(backend, authenticator, journal=...)` |
 | `PolicyValidator` | `isolattice.configuration` | `BaselinePolicyValidator(BaselinePolicyConfiguration(...))` | `SandboxConfiguration(policy_validators=[...])` |
-| `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider`, `TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))` | Your application |
+| `ConfigurationProvider` | `isolattice.configuration` | `MappingConfigurationProvider(MappingConfigurationProviderConfiguration(policies))`, `TomlConfigurationProvider(TomlConfigurationProviderConfiguration(path))` | Your application |
 | `BackendResolver` | `isolattice.resolution` | `CapabilityResolver(CapabilityResolverConfiguration(prefer=...))` | `select_backend(BackendSelectionRequest(policy, backends, resolver=...))` |
 
 Every extension point derives from `ExtensionPoint` and carries a `contract_version`;

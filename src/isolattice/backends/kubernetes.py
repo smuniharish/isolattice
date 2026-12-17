@@ -60,6 +60,7 @@ from ..termination import (
     DriverTerminationRequest,
     Observation,
     TerminationDriver,
+    TerminationSignalRequest,
     _require_terminated,
     terminate_boundary,
 )
@@ -2075,7 +2076,10 @@ class _KubernetesDriver(TerminationDriver):
             raise SandboxBackendError(f"Kubernetes rejected the UID-preconditioned {kind} deletion")
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        force = request.force
         # The kubelet sends SIGTERM, then SIGKILL after the grace period; a forced stop
         # shortens it to one second without bypassing kubelet confirmation.
         await self._delete(1 if force else None)

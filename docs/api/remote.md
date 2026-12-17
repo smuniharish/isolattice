@@ -13,7 +13,11 @@ This optional module is available with the `remote`
 
 ::: isolattice.remote.Authenticator
 
+::: isolattice.remote.AuthenticationRequest
+
 ::: isolattice.remote.TokenAuthenticator
+
+::: isolattice.remote.TokenAuthenticatorConfiguration
 
 ::: isolattice.remote.RemoteAdmission
 
@@ -22,6 +26,8 @@ This optional module is available with the `remote`
 ## Journal recovery
 
 ::: isolattice.remote.UnreconciledSession
+
+::: isolattice.remote.UnreconciledSessionsRequest
 
 ::: isolattice.remote.unreconciled_sessions
 
@@ -41,11 +47,15 @@ This optional module is available with the `remote`
 
 ::: isolattice.remote.PlacementStrategy
 
+::: isolattice.remote.PlacementRequest
+
 ::: isolattice.remote.EndpointStatus
 
 ::: isolattice.remote.LeastLoadedPlacement
 
 ::: isolattice.remote.PriorityPlacement
+
+::: isolattice.remote.PriorityPlacementConfiguration
 
 ::: isolattice.remote.RoundRobinPlacement
 

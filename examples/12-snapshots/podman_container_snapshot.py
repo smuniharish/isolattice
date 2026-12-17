@@ -5,7 +5,9 @@ import asyncio
 import tempfile
 
 from isolattice import (
+    CancellationRequest,
     Capability,
+    ContainerSnapshotRequest,
     ExecutionRequest,
     LocalArtifactStore,
     LocalArtifactStoreConfiguration,
@@ -44,10 +46,10 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                         break
                 else:
                     raise RuntimeError("the workload exited before it was ready")
-                manifest = await handle.snapshot_container(key)
+                manifest = await handle.snapshot_container(ContainerSnapshotRequest(key))
                 print(f"Snapshot of the running workload: {manifest.size} bytes")
                 print(f"Snapshot sha256: {manifest.sha256[:16]}...")
-                await handle.cancel()
+                await handle.cancel(CancellationRequest())
                 async for _ in stream:
                     pass
             # The restored instance keeps the default read-only root.

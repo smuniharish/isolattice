@@ -32,6 +32,7 @@ from isolattice import (
     SandboxPolicy,
 )
 from isolattice.remote import (
+    AuthenticationRequest,
     Authenticator,
     RemoteBackend,
     RemoteBackendConfiguration,
@@ -60,7 +61,8 @@ class SignedTokenAuthenticator(Authenticator):
         return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
     @override
-    async def authenticate(self, token: str) -> str | None:
+    async def authenticate(self, request: AuthenticationRequest, /) -> str | None:
+        token = request.token
         owner, _, rest = token.partition(".")
         expiry, _, signature = rest.partition(".")
         if not owner or not expiry.isdigit():

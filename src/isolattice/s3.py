@@ -25,6 +25,9 @@ from .errors import SandboxArtifactError
 from .models import (
     MANIFEST_SUFFIX,
     MAX_MANIFEST_BYTES,
+    ArtifactDeletionRequest,
+    ArtifactExistenceRequest,
+    ArtifactListRequest,
     ArtifactManifest,
     _positive_number,
     validate_artifact_key,
@@ -502,10 +505,11 @@ class S3ArtifactStore(ArtifactStore):
         return manifest
 
     @override
-    async def list(self, prefix: str = "") -> tuple[str, ...]:
+    async def list(self, request: ArtifactListRequest, /) -> tuple[str, ...]:
         """List keys with a published manifest below the store prefix."""
-        if not isinstance(prefix, str):
-            raise TypeError("prefix must be a string")
+        if not isinstance(request, ArtifactListRequest):
+            raise TypeError("request must be an ArtifactListRequest")
+        prefix = request.prefix
         keys: list[str] = []
         async with self._client() as client:
             try:
@@ -534,8 +538,11 @@ class S3ArtifactStore(ArtifactStore):
         return tuple(sorted(keys))
 
     @override
-    async def exists(self, key: str) -> bool:
+    async def exists(self, request: ArtifactExistenceRequest, /) -> bool:
         """Report whether the manifest object exists."""
+        if not isinstance(request, ArtifactExistenceRequest):
+            raise TypeError("request must be an ArtifactExistenceRequest")
+        key = request.key
         _, record = self._names(key)
         async with self._client() as client:
             try:
@@ -547,8 +554,11 @@ class S3ArtifactStore(ArtifactStore):
         return True
 
     @override
-    async def delete(self, key: str) -> bool:
+    async def delete(self, request: ArtifactDeletionRequest, /) -> bool:
         """Delete only the observed generation, refusing a concurrent replacement."""
+        if not isinstance(request, ArtifactDeletionRequest):
+            raise TypeError("request must be an ArtifactDeletionRequest")
+        key = request.key
         name, record = self._names(key)
         async with self._client() as client:
             try:

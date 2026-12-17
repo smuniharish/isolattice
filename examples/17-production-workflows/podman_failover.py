@@ -27,12 +27,14 @@ from isolattice import (
 )
 from isolattice.remote import (
     PriorityPlacement,
+    PriorityPlacementConfiguration,
     RemoteBackend,
     RemoteBackendConfiguration,
     RemoteEndpoint,
     RemoteServer,
     RemoteServerConfiguration,
     TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
 )
 
 
@@ -54,7 +56,7 @@ async def main(connection: str, image: str) -> None:
             name: RemoteServer(
                 RemoteServerConfiguration(
                     PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                    TokenAuthenticator({token: "service"}),
+                    TokenAuthenticator(TokenAuthenticatorConfiguration({token: "service"})),
                     journal=Path(directory) / f"{name}.sqlite3",
                 )
             )
@@ -67,7 +69,9 @@ async def main(connection: str, image: str) -> None:
             backend = RemoteBackend(
                 RemoteBackendConfiguration(
                     [RemoteEndpoint(primary, token), RemoteEndpoint(standby, token)],
-                    placement=PriorityPlacement({primary: 10, standby: 1}),
+                    placement=PriorityPlacement(
+                        PriorityPlacementConfiguration({primary: 10, standby: 1})
+                    ),
                 )
             )
             async with Sandbox(SandboxConfiguration(backend=backend)) as sandbox:

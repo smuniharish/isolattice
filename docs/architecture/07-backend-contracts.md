@@ -23,7 +23,8 @@ class Backend(ABC):
 ```
 
 Every backend operation takes exactly one immutable, validated request object from
-`isolattice.backend` as a positional-only argument (contract version 4). Request
+`isolattice.backend` as a positional-only argument (`Backend` contract version 4,
+`BackendSession` contract version 5). Request
 fields keep the order of the former parameters, and implementations may name the
 parameter freely.
 
@@ -53,10 +54,10 @@ class BackendSession(ABC):
     async terminate(BoundaryTerminationRequest(boundary, policy, force_requested)) -> TerminationReport
     async close() -> None                               # default no-op
     # optional; the defaults raise SandboxCapabilityError
-    async export_workspace(destination) / import_workspace(source)
+    async export_workspace(WorkspaceExportRequest(destination)) / import_workspace(WorkspaceImportRequest(source))
     async checkpoint(BoundaryCheckpointRequest(boundary, destination, leave_running))
     async restore_boundary(BoundaryRestoreRequest(source, sandbox_id, execution_id, register, keep_connections)) -> Boundary
-    async snapshot_boundary(BoundarySnapshotRequest(boundary, destination)) / import_root(source)
+    async snapshot_boundary(BoundarySnapshotRequest(boundary, destination)) / import_root(RootImportRequest(source))
 ```
 
 Contract rules:
@@ -91,7 +92,7 @@ progress on every retry.
 | `ArtifactStore` | `publish`, `fetch(..., max_bytes)`, `exists`, `delete` | Stores snapshots and checkpoints; see [snapshots](13-snapshot-architecture.md) |
 | `EventSink` | `emit(event)` | Receives redacted lifecycle events; see [observability](18-observability.md) |
 | `PolicyValidator` | `validate(policy)` | Organisation baseline checked by `Sandbox.create()` before backend work; can only refuse |
-| `ConfigurationProvider` | `policy(name)`, `names()` | Supplies named policies; `TomlConfigurationProvider` parses strictly |
+| `ConfigurationProvider` | `policy(PolicyLookupRequest)`, `names()` | Supplies named policies; `TomlConfigurationProvider` parses strictly |
 | `BackendResolver` | `resolve(ResolutionRequest)` | Chooses among discovered backends for `select_backend()`; advisory only |
 
 Every extension point derives from `ExtensionPoint` and has a `contract_version`.

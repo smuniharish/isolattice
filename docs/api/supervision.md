@@ -104,4 +104,6 @@ async def serve(backend: PodmanBackend) -> None:
 
 ::: isolattice.ShutdownSignals
 
+::: isolattice.ShutdownSignalsConfiguration
+
 ::: isolattice.default_shutdown_signals

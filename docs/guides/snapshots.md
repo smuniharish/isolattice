@@ -6,8 +6,8 @@ manifest:
 
 | Kind | Captures | Create | Restore into | Backends |
 | --- | --- | --- | --- | --- |
-| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(key)` | `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | Linux namespaces, macOS Seatbelt, Windows AppContainer, Podman, Docker Engine |
-| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman, Docker Engine |
+| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(SnapshotRequest(key))` | `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | Linux namespaces, macOS Seatbelt, Windows AppContainer, Podman, Docker Engine |
+| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(ContainerSnapshotRequest(key))` | `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman, Docker Engine |
 
 Running processes are not saved; that is what [checkpoints](checkpoints.md) do. The
 Windows Job Object and Kubernetes backends, and Podman's Docker-compatible API,
@@ -111,7 +111,7 @@ async def save_and_restore(sandbox: Sandbox) -> bytes:
     async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         path = instance.workspace_path
         await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", f"echo ready > {path}/state")))
-        manifest = await instance.snapshot("projects/demo/workspace-1")
+        manifest = await instance.snapshot(SnapshotRequest("projects/demo/workspace-1"))
         print(manifest.sha256, manifest.size)
 
     async with await sandbox.create(
@@ -151,8 +151,8 @@ async def capture_root(sandbox: Sandbox) -> None:
             ExecutionRequest(argv=("/bin/sh", "-c", "echo tuned > /etc/tool.conf; sleep 60"))
         )
         await asyncio.sleep(1)
-        await handle.snapshot_container("images/tuned-root")
-        await handle.cancel()
+        await handle.snapshot_container(ContainerSnapshotRequest("images/tuned-root"))
+        await handle.cancel(CancellationRequest())
 
     async with await sandbox.create(
         SandboxCreateRequest(policy=policy, container_snapshot="images/tuned-root"),

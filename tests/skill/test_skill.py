@@ -217,10 +217,14 @@ def test_the_store_check_passes_a_conforming_store(tmp_path: Path) -> None:
 def test_the_store_check_names_a_broken_promise(tmp_path: Path) -> None:
     (tmp_path / "overwriting.py").write_text(
         "from pathlib import Path\n\n"
-        "from isolattice import LocalArtifactStore, LocalArtifactStoreConfiguration\n\n\n"
+        "from isolattice import (\n"
+        "    ArtifactExistenceRequest,\n"
+        "    LocalArtifactStore,\n"
+        "    LocalArtifactStoreConfiguration,\n"
+        ")\n\n\n"
         "class Overwriting(LocalArtifactStore):\n"
         "    async def publish(self, request, /):\n"
-        "        if not await self.exists(request.key):\n"
+        "        if not await self.exists(ArtifactExistenceRequest(request.key)):\n"
         "            await super().publish(request)\n\n\n"
         "def build():\n"
         f"    return Overwriting(LocalArtifactStoreConfiguration(Path({str(tmp_path)!r})))\n",

@@ -34,7 +34,7 @@ from isolattice import (
 
 async def main() -> None:
     policies = TomlConfigurationProvider(TomlConfigurationProviderConfiguration("policies.toml"))
-    policy = await policies.policy("untrusted")
+    policy = await policies.policy(PolicyLookupRequest("untrusted"))
     backend = await select_backend(
         BackendSelectionRequest(
             policy,
@@ -100,13 +100,18 @@ graceful_timeout = 1
   resolver must return one of the offered backends. It never weakens the policy.
 - **Contract versions.** Every extension point derives from `ExtensionPoint` and
   carries `contract_version` (default `CONTRACT_VERSION = 2`). Version 2 requires
-  retry-safe backend session and resource-claim cleanup. `Backend` and
-  `BackendSession` publish version 4; `ArtifactStore`, `ArtifactVerifier`,
-  `Redactor`, `CommandRunner`, `BackendResolver` and `RemoteAdmission` publish
-  version 3, whose methods take one request object. For backends, version 3 added durable recovery, and
-  version 4 makes every backend operation take one typed request object
-  (`PreparationRequest`, `BoundaryCreationRequest`,
-  `BoundaryTerminationRequest` and so on) as its only positional argument. A recoverable
+  retry-safe backend session and resource-claim cleanup. Every later version
+  makes each method take one validated request object and reject any other
+  argument type. `BackendSession` publishes version 5; `Backend`,
+  `ArtifactStore` and `Redactor` publish version 4; `ArtifactSigner`,
+  `ArtifactVerifier`, `Authenticator`, `BackendResolver`, `CommandRunner`,
+  `ConfigurationProvider`, `PlacementStrategy`, `RemoteAdmission` and
+  `TerminationDriver` publish version 3. For backends, version 3 added durable
+  recovery, and version 4 makes every backend operation take one typed request
+  object (`PreparationRequest`, `BoundaryCreationRequest`,
+  `BoundaryTerminationRequest` and so on) as its only positional argument;
+  `BackendSession` version 5 extends this to the workspace, root-import and
+  restore-environment operations. A recoverable
   backend journals original resource and boundary identities through
   `prepare_recoverable()` and reconciles restarted sessions only from that
   evidence with `reconcile_recoverable()`. Record a `<kind>-intent` resource before
@@ -141,7 +146,11 @@ graceful_timeout = 1
 
 ::: isolattice.ConfigurationProvider
 
+::: isolattice.PolicyLookupRequest
+
 ::: isolattice.MappingConfigurationProvider
+
+::: isolattice.MappingConfigurationProviderConfiguration
 
 ::: isolattice.TomlConfigurationProvider
 
@@ -199,6 +208,8 @@ sandbox = Sandbox(
 ::: isolattice.QuotaResourceController
 
 ::: isolattice.QuotaConfiguration
+
+::: isolattice.QuotaUsageRequest
 
 ::: isolattice.ResourceClaim
 

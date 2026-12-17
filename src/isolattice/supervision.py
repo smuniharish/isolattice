@@ -12,6 +12,7 @@ from ._async import raise_combined, settle
 from .errors import SandboxStateError, SandboxTimeoutError
 from .events import EventKind
 from .models import (
+    ExecutionBatchRequest,
     ExecutionRequest,
     ExecutionResult,
     SandboxCreateRequest,
@@ -21,7 +22,7 @@ from .models import (
 from .runtime import Sandbox, SandboxInstance
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterable
+    from collections.abc import AsyncGenerator
     from types import TracebackType
 
 MAX_POOL_SIZE = 1024
@@ -233,16 +234,15 @@ class SandboxPool:
         async with self._lease() as instance:
             return await instance.run(request)
 
-    async def map(self, requests: Iterable[ExecutionRequest]) -> tuple[ExecutionResult, ...]:
+    async def map(self, request: ExecutionBatchRequest, /) -> tuple[ExecutionResult, ...]:
         """Run every request with at most ``size`` in flight; results keep input order.
 
         A nonzero exit code is a result. If any request raises, the remaining ones
         are cancelled with verified cleanup and an ``ExceptionGroup`` is raised.
         """
-        batch = tuple(requests)
-        for request in batch:
-            if not isinstance(request, ExecutionRequest):
-                raise TypeError("requests must contain only ExecutionRequest objects")
+        if not isinstance(request, ExecutionBatchRequest):
+            raise TypeError("request must be an ExecutionBatchRequest")
+        batch = request.requests
         gate = asyncio.Semaphore(self.size)
 
         async def one(request: ExecutionRequest) -> ExecutionResult:

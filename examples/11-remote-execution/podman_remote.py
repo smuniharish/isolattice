@@ -32,6 +32,7 @@ from isolattice.remote import (
     RemoteServerConfiguration,
     RoundRobinPlacement,
     TokenAuthenticator,
+    TokenAuthenticatorConfiguration,
 )
 
 
@@ -43,7 +44,7 @@ async def main(connection: str, image: str) -> None:
             RemoteServer(
                 RemoteServerConfiguration(
                     PodmanBackend(PodmanBackendConfiguration(connection=connection, image=image)),
-                    TokenAuthenticator({token: "example"}),
+                    TokenAuthenticator(TokenAuthenticatorConfiguration({token: "example"})),
                     journal=Path(directory) / f"remote-journal-{index}.sqlite3",
                 )
             )

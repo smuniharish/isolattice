@@ -10,7 +10,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from isolattice import ExecutionRequest, OutputChunk, SandboxCreateRequest, TerminationReport
+from isolattice import (
+    CancellationRequest,
+    ExecutionRequest,
+    OutputChunk,
+    SandboxCreateRequest,
+    TerminationReport,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -60,8 +66,9 @@ def test_stream_example_handles_fragmented_readiness_and_eof(
             finally:
                 self.stream_closed = True
 
-        async def cancel(self, *, force: bool) -> TerminationReport:
-            assert force
+        async def cancel(self, request: CancellationRequest, /) -> TerminationReport:
+            assert isinstance(request, CancellationRequest)
+            assert request.force
             self.cancelled = True
             return TerminationReport("test", 1, 2, "terminated", True)
 

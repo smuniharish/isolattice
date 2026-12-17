@@ -9,12 +9,14 @@ import pytest
 
 from isolattice import (
     BackendReport,
+    CancellationRequest,
     Capability,
     CapabilityEvidence,
     CapabilityState,
     ExecutionRequest,
     QuotaConfiguration,
     QuotaResourceController,
+    QuotaUsageRequest,
     Sandbox,
     SandboxCapabilityError,
     SandboxConfiguration,
@@ -23,6 +25,7 @@ from isolattice import (
     SandboxPolicy,
     SandboxStateError,
     SandboxTimeoutError,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationReport,
     TerminationVerificationError,
@@ -231,7 +234,7 @@ def test_slow_stream_consumer_has_bounded_queue_and_can_cancel() -> None:
             await session.started.wait()
             await asyncio.sleep(0.1)
             assert handle._queue.qsize() <= 1
-            report = await handle.cancel(force=True)
+            report = await handle.cancel(CancellationRequest(force=True))
             assert report is not None
             assert report.resources_released
             assert session.force_event is not None
@@ -321,7 +324,7 @@ def test_repeated_cancellation_interrupts_creation_but_waits_for_cleanup() -> No
         ):
             handle = await instance.start(request("print('never started')"))
             await session.registered.wait()
-            cancel = asyncio.create_task(handle.cancel())
+            cancel = asyncio.create_task(handle.cancel(CancellationRequest()))
             try:
                 async with asyncio.timeout(1):
                     await session.terminating.wait()
@@ -350,7 +353,7 @@ def test_immediate_cancel_closes_output_even_before_runner_starts() -> None:
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request("print('not started')"))
-            await handle.cancel()
+            await handle.cancel(CancellationRequest())
             async with asyncio.timeout(1):
                 assert [chunk async for chunk in handle.output()] == []
             assert not session.registered.is_set()
@@ -453,14 +456,14 @@ def test_session_close_deadline_keeps_cleanup_and_quota_owned() -> None:
             with pytest.raises(BaseExceptionGroup) as failure:
                 await asyncio.wait_for(asyncio.shield(closing), timeout=2)
             assert failure.group_contains(TerminationVerificationError, match="still")
-            assert controller.usage("default")[0] == 1
+            assert controller.usage(QuotaUsageRequest("default"))[0] == 1
             assert session.close_calls == 1
             assert instance.state == "failed"
         finally:
             session.release_close.set()
             await asyncio.gather(closing, return_exceptions=True)
         await instance.close()
-        assert controller.usage("default")[0] == 0
+        assert controller.usage(QuotaUsageRequest("default"))[0] == 0
         assert session.close_calls == 1
         await sandbox.close()
 
@@ -537,7 +540,7 @@ def test_failed_boundary_cleanup_can_be_retried_without_releasing_early() -> Non
         handle = await instance.start(request("import time; time.sleep(30)"))
         await session.started.wait()
         with pytest.raises(TerminationVerificationError):
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
         assert session.terminations == 1
         session.fail_termination = False
         await instance.close()
@@ -585,7 +588,7 @@ def test_cancelled_unknown_creation_remains_a_failed_owner() -> None:
         instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(request("print('not started')"))
         await session.registered.wait()
-        cancelling = asyncio.create_task(handle.cancel())
+        cancelling = asyncio.create_task(handle.cancel(CancellationRequest()))
         await asyncio.sleep(0)
         session.create_gate.set()
         # The requested cancellation is expected, so only the uncertain outcome surfaces.
@@ -606,7 +609,7 @@ def test_unimplemented_lifecycle_operations_fail_explicitly() -> None:
             await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="workspace=True"):
-                await instance.snapshot("unused")
+                await instance.snapshot(SnapshotRequest("unused"))
 
     asyncio.run(check())
 
@@ -694,7 +697,7 @@ def test_cancel_returns_within_hard_cleanup_deadline_and_keeps_ownership(stage: 
         loop = asyncio.get_running_loop()
         began = loop.time()
         with pytest.raises((TerminationVerificationError, BaseExceptionGroup)) as raised:
-            await handle.cancel(force=True)
+            await handle.cancel(CancellationRequest(force=True))
         assert loop.time() - began < 2
         _assert_deadline_error(raised.value)
         assert instance.pending_late_cleanups == 1
@@ -774,7 +777,7 @@ def test_single_stop_request_does_not_interrupt_backend_reconciliation() -> None
         ):
             handle = await instance.start(request("print(1)"))
             await session.allocated.wait()
-            report = await handle.cancel(force=True)
+            report = await handle.cancel(CancellationRequest(force=True))
         assert session.reconciled
         assert report is not None
         assert report.resources_released

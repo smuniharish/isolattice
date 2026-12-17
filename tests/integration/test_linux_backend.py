@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from isolattice import (
+    CancellationRequest,
     Capability,
     CapabilityState,
     ExecutionRequest,
@@ -38,6 +39,7 @@ from isolattice import (
     SandboxInstance,
     SandboxPolicy,
     SandboxTimeoutError,
+    SnapshotRequest,
     TerminationPolicy,
     TerminationReport,
 )
@@ -108,7 +110,7 @@ async def pause_resume_and_cancel_paused(instance: SandboxInstance) -> Terminati
         async with asyncio.timeout(30), progress:
             await progress.wait_for(lambda: len(lines) >= frozen + 5)
         await handle.pause()
-        return await handle.cancel()
+        return await handle.cancel(CancellationRequest())
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
@@ -423,7 +425,7 @@ def test_daemonized_respawning_and_pooled_descendants_are_contained(
         handle = await instance.start(request)
         output = handle.output()
         line = (await anext(output)).data
-        report = await handle.cancel()
+        report = await handle.cancel(CancellationRequest())
         await output.aclose()
         return line, report
 
@@ -471,7 +473,7 @@ def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend)
                 )
                 output = graceful.output()
                 assert (await anext(output)).data == b"ready\n"
-                cancelled = await graceful.cancel()
+                cancelled = await graceful.cancel(CancellationRequest())
                 assert cancelled is not None
                 assert cancelled.resources_released
                 assert not any("cgroup.kill" in note for note in cancelled.notes)
@@ -480,7 +482,7 @@ def test_timeout_graceful_and_forced_termination(backend: LinuxNamespaceBackend)
                 forced = await instance.start(shell("trap '' TERM; echo ready; sleep 300"))
                 output = forced.output()
                 await anext(output)
-                killed = await forced.cancel(force=True)
+                killed = await forced.cancel(CancellationRequest(force=True))
                 assert killed is not None
                 assert killed.resources_released
                 assert any("cgroup.kill" in note for note in killed.notes), killed.notes
@@ -638,7 +640,7 @@ def test_workspace_persists_and_snapshots_restore(
                     shell("mkdir -p d && echo one > d/file && ln -s d/file link", cwd="/workspace")
                 )
                 again = await first.run(shell("cat /workspace/link"))
-                manifest = await first.snapshot(key)
+                manifest = await first.snapshot(SnapshotRequest(key))
             async with await sandbox.create(
                 SandboxCreateRequest(policy=workspace, workspace_snapshot=key)
             ) as second:
@@ -853,7 +855,7 @@ def test_usage_reads_the_cgroup_of_the_whole_tree(backend: LinuxNamespaceBackend
             first = await handle.usage()
             await asyncio.sleep(0.2)
             second = await handle.usage()
-            report = await handle.cancel()
+            report = await handle.cancel(CancellationRequest())
         assert first.processes is not None
         assert first.processes >= 2
         assert first.memory_bytes is not None

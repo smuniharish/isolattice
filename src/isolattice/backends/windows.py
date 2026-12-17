@@ -47,6 +47,7 @@ from ..termination import (
     DriverTerminationRequest,
     Observation,
     TerminationDriver,
+    TerminationSignalRequest,
     terminate_boundary,
 )
 
@@ -1001,7 +1002,10 @@ class _JobDriver(TerminationDriver):
         return Observation(BoundaryState.EXITED)
 
     @override
-    async def signal(self, *, force: bool) -> None:
+    async def signal(self, request: TerminationSignalRequest, /) -> None:
+        if not isinstance(request, TerminationSignalRequest):
+            raise TypeError("request must be a TerminationSignalRequest")
+        force = request.force
         if force:
             self._job.terminate()
             self.terminated = True

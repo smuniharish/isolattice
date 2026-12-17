@@ -4,6 +4,7 @@ import argparse
 import asyncio
 
 from isolattice import (
+    CancellationRequest,
     ExecutionRequest,
     PodmanBackend,
     PodmanBackendConfiguration,
@@ -40,7 +41,7 @@ async def main(connection: str, image: str) -> None:
             await stream.aclose()
         if not ready:
             raise RuntimeError("execution ended before its readiness marker")
-        report = await handle.cancel(force=True)
+        report = await handle.cancel(CancellationRequest(force=True))
         if report is None or report.state != "terminated" or not report.resources_released:
             raise RuntimeError("execution did not produce verified owned cleanup")
         print("Termination:", report.state)

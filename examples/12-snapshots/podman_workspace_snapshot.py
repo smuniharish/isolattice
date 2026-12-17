@@ -15,6 +15,7 @@ from isolattice import (
     SandboxConfiguration,
     SandboxCreateRequest,
     SandboxPolicy,
+    SnapshotRequest,
 )
 
 
@@ -41,7 +42,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                     ExecutionRequest(argv=("/bin/cat", "notes.txt"), cwd="/workspace")
                 )
                 print(f"Second execution reads: {again.stdout.decode().strip()}")
-                manifest = await first.snapshot(key)
+                manifest = await first.snapshot(SnapshotRequest(key))
                 print(f"Snapshot sha256: {manifest.sha256[:16]}...")
             async with await sandbox.create(
                 SandboxCreateRequest(policy=policy, workspace_snapshot=key)
