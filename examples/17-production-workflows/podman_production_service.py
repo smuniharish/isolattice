@@ -28,8 +28,10 @@ from isolattice import (
     QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPool,
     SecretRedactor,
+    ShellExecutionRequest,
     TomlConfigurationProvider,
     shutdown_on_signals,
     verify_audit_log,
@@ -70,10 +72,12 @@ async def serve(
             try:
                 result = await pool.run(
                     ExecutionRequest.shell(
-                        SCRIPTS[name],
-                        argument,
-                        interpreter="/bin/sh",
-                        environment={"SERVICE_TOKEN": token},
+                        ShellExecutionRequest(
+                            SCRIPTS[name],
+                            args=(argument,),
+                            interpreter="/bin/sh",
+                            environment={"SERVICE_TOKEN": token},
+                        )
                     )
                 )
                 if not result.termination.resources_released:
@@ -120,7 +124,7 @@ async def main(connection: str, image: str, root: Path) -> None:
         ) as sandbox,
     ):
         try:
-            await sandbox.create(policy=await provider.policy("debug"))
+            await sandbox.create(SandboxCreateRequest(policy=await provider.policy("debug")))
         except SandboxCapabilityError:
             print("Debug policy refused by baseline: True")
         else:

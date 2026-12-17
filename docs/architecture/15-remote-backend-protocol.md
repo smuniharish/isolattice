@@ -208,10 +208,10 @@ never fail over transparently.
 
 ## Moving a running workload
 
-A caller moves a running workload explicitly: `checkpoint(key,
-leave_running=False)` in a session on one server stops the workload as part of the
-dump and publishes the archive to the caller's artifact store, and `restore(key)`
-in a session placed on another server uploads it there. The transfer digest is
+A caller moves a running workload explicitly:
+`checkpoint(CheckpointRequest(key, leave_running=False))` stops the workload as
+part of the dump and publishes the archive to the caller's artifact store.
+`restore(CheckpointRestoreRequest(key))` on another server uploads it there. The transfer digest is
 verified in both directions, and the receiving server checks the recorded
 environment before restoring. Transfers are bounded at 16 GiB.
 

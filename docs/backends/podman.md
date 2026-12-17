@@ -39,7 +39,7 @@ instance budgets and CRIU checkpoints.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -52,7 +52,7 @@ async def main() -> None:
         (report,) = await sandbox.discover()
         if not report.available:
             raise RuntimeError(report.error)
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
             print(result.stdout.decode(), end="")
 
@@ -142,12 +142,12 @@ the container before executing argv.
 ## Snapshots
 
 **Workspace snapshots.** `SandboxInstance.snapshot(key)` exports the workspace volume
-while no execution runs; `Sandbox.create(workspace_snapshot=key)` imports it into a new
+while no execution runs; `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` imports it into a new
 instance. Archives are checked for unsafe members before import.
 
 **Container snapshots.** `ExecutionHandle.snapshot_container(key)` pauses a running
 execution, exports its root filesystem with `podman export` and always resumes it.
-`Sandbox.create(container_snapshot=key)` imports the archive as an owned image used by
+`Sandbox.create(SandboxCreateRequest(container_snapshot=key))` imports the archive as an owned image used by
 every execution of the new instance and removed on close. The workspace volume and
 `/tmp` are excluded. Use `read_only_root=False` so the workload can change its root;
 that writable layer has no quota.
@@ -160,6 +160,7 @@ from isolattice import (
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -169,7 +170,7 @@ policy = SandboxPolicy(read_only_root=False)
 async def capture(backend: PodmanBackend) -> None:
     store = LocalArtifactStore("/var/lib/myapp/artifacts")
     async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             handle = await instance.start(
                 ExecutionRequest(argv=("/bin/sh", "-c", "echo tuned > /etc/tool.conf; sleep 60"))
             )
@@ -177,7 +178,7 @@ async def capture(backend: PodmanBackend) -> None:
             await handle.snapshot_container("images/tuned-root")
             await handle.cancel()
         async with await sandbox.create(
-            policy=policy, container_snapshot="images/tuned-root"
+            SandboxCreateRequest(policy=policy, container_snapshot="images/tuned-root"),
         ) as derived:
             result = await derived.run(ExecutionRequest(argv=("/bin/cat", "/etc/tool.conf")))
             print(result.stdout)
@@ -188,13 +189,13 @@ See [snapshots](../guides/snapshots.md).
 ## Checkpoints (rootful only)
 
 Requiring `Capability.CHECKPOINTS` on a rootful engine probes CRIU with a throwaway
-container during `create()`. `ExecutionHandle.checkpoint(key)` then dumps a running
+container during `create()`. `ExecutionHandle.checkpoint(CheckpointRequest(key))` then dumps a running
 execution and its whole process tree (it keeps running unless
-`leave_running=False`) and `SandboxInstance.restore(key)` resumes it in another
+`leave_running=False`) and `SandboxInstance.restore(CheckpointRestoreRequest(key))` resumes it in another
 instance. The manifest records the Podman, kernel, OCI runtime and image versions,
 and restore refuses an incompatible engine; CRIU versions are not compared.
 With crun, established TCP connections are closed on restore (`--tcp-close`)
-unless `restore(key, keep_connections=True)` asks to keep them; that needs the
+unless `CheckpointRestoreRequest` sets `keep_connections=True`; that needs the
 source container to be gone, because the restore reuses its name before renaming
 it. runc's restore cannot close or keep them, so on runc a checkpoint of a workload
 holding an established TCP connection fails with `SandboxBackendError`,
@@ -206,19 +207,20 @@ that took it.
 Archives contain workload memory; treat them as sensitive, trusted restore inputs.
 
 ```python
-from isolattice import Capability, ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice import CheckpointRequest, CheckpointRestoreRequest
+from isolattice import Capability, ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 policy = SandboxPolicy(required_capabilities=(Capability.CHECKPOINTS,))
 
 
 async def move(sandbox: Sandbox) -> None:
     # sandbox uses a rootful PodmanBackend(allow_rootful=True) and an artifact store.
-    async with await sandbox.create(policy=policy) as source:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
         handle = await source.start(ExecutionRequest(argv=("/bin/sleep", "60")))
-        await handle.checkpoint("jobs/sleeper.ckpt")
+        await handle.checkpoint(CheckpointRequest("jobs/sleeper.ckpt"))
         await handle.cancel()
-    async with await sandbox.create(policy=policy) as target:
-        resumed = await target.restore("jobs/sleeper.ckpt")
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
+        resumed = await target.restore(CheckpointRestoreRequest("jobs/sleeper.ckpt"))
         await resumed.cancel()
 ```
 

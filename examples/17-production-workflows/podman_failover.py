@@ -16,7 +16,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 from isolattice.remote import (
     PriorityPlacement,
     RemoteBackend,
@@ -27,7 +27,9 @@ from isolattice.remote import (
 
 
 async def run_once(sandbox: Sandbox, servers: dict[str, RemoteServer], label: str) -> str:
-    async with await sandbox.create(policy=SandboxPolicy(execution_timeout=60)) as instance:
+    async with await sandbox.create(
+        SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60))
+    ) as instance:
         placed = [name for name, server in servers.items() if server.open_sessions]
         result = await instance.run(ExecutionRequest(argv=("/bin/echo", label)))
     if not result.termination.resources_released:

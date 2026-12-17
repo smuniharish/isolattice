@@ -114,7 +114,7 @@ Descendant process terminated: True
   65534, `CapEff` 0, `NoNewPrivs` 1, seccomp mode 2, hidden home, read-only `/etc`
   and blocked network; a 256 MiB allocation must exit 137 under a 64 MiB limit; a
   `sleep` tree must be cleaned up on timeout; a `/workspace` file must survive
-  `snapshot()` and `create(workspace_snapshot=...)`; requiring `CHECKPOINTS` must
+  `snapshot()` and `create(SandboxCreateRequest(workspace_snapshot=...))`; requiring `CHECKPOINTS` must
   raise `SandboxCapabilityError`.
 - `macos_seatbelt.py` requires filesystem and network isolation, verified
   termination, a process limit and snapshots. It checks that listing the home

@@ -15,7 +15,7 @@ import tempfile
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 from isolattice.remote import (
     RemoteBackend,
     RemoteEndpoint,
@@ -47,7 +47,9 @@ async def main(connection: str, image: str) -> None:
             placed: list[int] = []
             async with Sandbox(backend=backend) as sandbox:
                 for line in ("hello", "again"):
-                    async with await sandbox.create(policy=SandboxPolicy()) as instance:
+                    async with await sandbox.create(
+                        SandboxCreateRequest(policy=SandboxPolicy())
+                    ) as instance:
                         placed.extend(
                             index for index, server in enumerate(servers) if server.open_sessions
                         )

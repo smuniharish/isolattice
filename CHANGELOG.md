@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `Sandbox.create()` now requires a `SandboxCreateRequest`, including when using
+  the default policy and no snapshots.
+- `ExecutionRequest.shell()` and `ExecutionRequest.python()` now require a
+  `ShellExecutionRequest` or `PythonExecutionRequest` respectively. Pass script
+  arguments via the model's `args` tuple, rather than as variadic factory inputs.
+- Checkpoint creation and restore now require `CheckpointRequest` and
+  `CheckpointRestoreRequest`, respectively.
+- `run_supervised()` now takes a `SupervisedExecutionRequest` containing the
+  instance or pool, execution, and optional restart policy.
+- `inherit_environment()` now takes an `EnvironmentInheritanceRequest` and
+  snapshots only allowlisted variables.
+
 ## 0.3.1
 
 - Show the Production/Stable status badge in the README published on PyPI.
@@ -251,7 +265,7 @@ branch. Some of those changes are not present in the published 0.1.1 release.
   executions; the volume is excluded from the archive, and the restore checks
   that the archived spec mounts exactly this instance's workspace, so the
   checkpoint restores only into the instance that took it.
-- `SandboxInstance.restore(key, keep_connections=True)` keeps established TCP
+- `SandboxInstance.restore(CheckpointRestoreRequest(key, keep_connections=True))` keeps established TCP
   connections alive across a move on crun. The source container must be gone
   (checkpoint with `leave_running=False`); runc is refused with
   `SandboxCapabilityError`. Proxied by the remote service. Verified live on crun.

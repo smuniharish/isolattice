@@ -21,6 +21,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     TomlConfigurationProvider,
     select_backend,
 )
@@ -40,7 +41,7 @@ async def main() -> None:
         required_capabilities=(Capability.MEMORY_LIMIT,), require_read_only_root=True
     )
     async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "ok")))
             print(result.stdout)
 

@@ -44,10 +44,13 @@ from .models import (
     ArtifactSignature,
     BackendReport,
     Capability,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     ExecutionRequest,
     ExecutionResult,
     OutputChunk,
     ResourceUsage,
+    SandboxCreateRequest,
     SandboxPolicy,
     TerminationReport,
     validate_artifact_key,
@@ -562,14 +565,14 @@ class ExecutionHandle:
             self._paused = False
         self._instance._emit(EventKind.EXECUTION_RESUMED, self.execution_id)
 
-    async def checkpoint(self, key: str, *, leave_running: bool = True) -> ArtifactManifest:
+    async def checkpoint(self, request: CheckpointRequest) -> ArtifactManifest:
         """Checkpoint the running workload into the artifact store.
 
         The archive contains workload memory and must be protected like the workload.
 
         Args:
-            key: A new artifact key; see :func:`isolattice.validate_artifact_key`.
-            leave_running: With ``False`` the workload is stopped as part of the
+            request: New artifact key and whether to leave the workload running.
+                With ``leave_running=False`` the workload stops as part of the
                 checkpoint, so restoring it elsewhere moves it rather than copying
                 it. This execution then ends as cancelled; :meth:`cancel` returns
                 its verified termination report. If the checkpoint fails after the
@@ -578,12 +581,12 @@ class ExecutionHandle:
         Returns:
             The integrity manifest published with the checkpoint.
         """
-        if not isinstance(leave_running, bool):
-            raise TypeError("leave_running must be a bool")
+        if not isinstance(request, CheckpointRequest):
+            raise TypeError("request must be a CheckpointRequest")
         _require_enabled(self._instance.policy, Capability.CHECKPOINTS, "checkpointing")
 
         async def produce(archive: Path) -> None:
-            if leave_running:
+            if request.leave_running:
                 await self._session.checkpoint(boundary, archive)
                 return
             # Set first: once the backend stops the workload, its exit is not a result.
@@ -606,7 +609,7 @@ class ExecutionHandle:
                 self.execution_id,
                 ArtifactKind.EXECUTION_CHECKPOINT,
                 _artifacts.CHECKPOINT_FORMAT,
-                key,
+                request.key,
                 produce,
                 owned_staging=self._instance._artifact_staging,
             )
@@ -615,8 +618,9 @@ class ExecutionHandle:
         """Publish a pause-consistent root-filesystem snapshot of this running execution.
 
         The workload is paused while its root is exported and resumed afterwards.
-        Restore it with ``Sandbox.create(container_snapshot=key)``. The archive holds
-        every file the workload wrote outside mounts and must be protected like it.
+        Restore it by setting ``container_snapshot`` in a ``SandboxCreateRequest``.
+        The archive holds every file the workload wrote outside mounts and must be
+        protected like it.
 
         Args:
             key: A new artifact key; see :func:`isolattice.validate_artifact_key`.
@@ -1411,22 +1415,15 @@ class SandboxInstance:
                 outcome.error,
             )
 
-    async def restore(
-        self,
-        key: str,
-        *,
-        timeout: float | None = None,  # noqa: ASYNC109 - the resumed execution's timeout
-        keep_connections: bool = False,
-    ) -> ExecutionHandle:
+    async def restore(self, request: CheckpointRestoreRequest) -> ExecutionHandle:
         """Resume a verified execution checkpoint as a new owned execution.
 
         CRIU always restores into a new process tree; it cannot merge state into a
         process that is already running.
 
         Args:
-            key: The artifact key of an execution checkpoint from this backend.
-            timeout: Execution timeout for the resumed workload.
-            keep_connections: Restore the checkpoint's established TCP connections
+            request: The checkpoint artifact key, resumed workload timeout, and
+                whether to restore the checkpoint's established TCP connections
                 open instead of closing them. Backends that cannot do so refuse the
                 restore with ``SandboxCapabilityError`` before it starts; see the
                 backend's checkpoint documentation for its conditions.
@@ -1434,10 +1431,10 @@ class SandboxInstance:
         Returns:
             The handle of the resumed execution.
         """
-        if type(keep_connections) is not bool:
-            raise TypeError("keep_connections must be a bool")
+        if not isinstance(request, CheckpointRestoreRequest):
+            raise TypeError("request must be a CheckpointRestoreRequest")
         _require_enabled(self.policy, Capability.CHECKPOINTS, "restoring a checkpoint")
-        request = ExecutionRequest(argv=(_RESTORED_ARGV,), timeout=timeout)
+        execution = ExecutionRequest(argv=(_RESTORED_ARGV,), timeout=request.timeout)
         async with self._lock:
             if self._state != "ready":
                 raise SandboxStateError("sandbox instance is not accepting executions")
@@ -1445,7 +1442,7 @@ class SandboxInstance:
                 raise SandboxStateError("sandbox instance is taking a cold snapshot")
             admission = _RestoreAdmission()
             task = asyncio.create_task(
-                self._restore(key, request, keep_connections, admission),
+                self._restore(request.key, execution, request.keep_connections, admission),
                 name=f"isolattice-restore-{self.sandbox_id}",
             )
             self._restore_tasks.add(task)
@@ -1859,28 +1856,23 @@ class Sandbox:
 
     async def create(
         self,
-        *,
-        policy: SandboxPolicy | None = None,
-        workspace_snapshot: str | None = None,
-        container_snapshot: str | None = None,
+        request: SandboxCreateRequest,
     ) -> SandboxInstance:
         """Prepare an instance, optionally from verified snapshots in the artifact store.
 
         Args:
-            policy: The required security policy; defaults to ``SandboxPolicy()``.
-            workspace_snapshot: Key of a workspace snapshot that populates the workspace.
-            container_snapshot: Key of a container snapshot every execution starts from.
+            request: Policy and optional snapshot keys for this admission.
 
         Returns:
             The ready instance, owned by this sandbox.
         """
-        selected = policy if policy is not None else SandboxPolicy()
-        if not isinstance(selected, SandboxPolicy):
-            raise TypeError("policy must be a SandboxPolicy")
-        for key in (workspace_snapshot, container_snapshot):
-            if key is not None:
-                validate_artifact_key(key)
-                self._require_store()
+        if not isinstance(request, SandboxCreateRequest):
+            raise TypeError("request must be a SandboxCreateRequest")
+        selected = request.policy if request.policy is not None else SandboxPolicy()
+        workspace_snapshot = request.workspace_snapshot
+        container_snapshot = request.container_snapshot
+        if workspace_snapshot is not None or container_snapshot is not None:
+            self._require_store()
         if workspace_snapshot is not None and not selected.workspace:
             raise SandboxCapabilityError("restoring a snapshot requires workspace=True")
         if workspace_snapshot is not None or container_snapshot is not None:

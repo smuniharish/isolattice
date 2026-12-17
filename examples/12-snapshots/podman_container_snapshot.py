@@ -10,6 +10,7 @@ from isolattice import (
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -30,7 +31,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         store = LocalArtifactStore(directory)
         key = "root.tar"
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=writable) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=writable)) as source:
                 handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", _WRITER)))
                 stream = handle.output()
                 async for chunk in stream:
@@ -47,7 +48,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
             # The restored instance keeps the default read-only root.
             restored_policy = SandboxPolicy()
             async with await sandbox.create(
-                policy=restored_policy, container_snapshot=key
+                SandboxCreateRequest(policy=restored_policy, container_snapshot=key)
             ) as target:
                 result = await target.run(
                     ExecutionRequest(

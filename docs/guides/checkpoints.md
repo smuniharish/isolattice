@@ -42,12 +42,14 @@ For files only, use [snapshots](snapshots.md) instead; they work on more backend
 ## Checkpoint and restore
 
 ```python
+from isolattice import CheckpointRequest, CheckpointRestoreRequest
 from isolattice import (
     Capability,
     ExecutionRequest,
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -68,18 +70,20 @@ async def checkpoint_and_resume() -> bytes:
     )
     store = LocalArtifactStore("/srv/isolattice/artifacts")
     async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-        async with await sandbox.create(policy=policy) as source:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
             handle = await source.start(COUNTER)
             stream = handle.output()
             async for chunk in stream:
                 if b"5\n" in chunk.data:
                     break
             # leave_running=False stops the source as part of the dump: a move.
-            await handle.checkpoint("checkpoints/counter-1", leave_running=False)
+            await handle.checkpoint(CheckpointRequest("checkpoints/counter-1", leave_running=False))
             await handle.cancel()
 
-        async with await sandbox.create(policy=policy) as target:
-            resumed = await target.restore("checkpoints/counter-1", timeout=60)
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
+            resumed = await target.restore(
+                CheckpointRestoreRequest("checkpoints/counter-1", timeout=60)
+            )
             async for _ in resumed.output():
                 pass
             result = await resumed.wait()
@@ -88,7 +92,7 @@ async def checkpoint_and_resume() -> bytes:
 
 What happens:
 
-1. `handle.checkpoint(key)` runs `podman container checkpoint --leave-running
+1. `handle.checkpoint(CheckpointRequest(key))` runs `podman container checkpoint --leave-running
    --export`, and the source keeps running; cancel it when you are done with it.
    With `leave_running=False` the dump stops the source instead, so the restore
    moves the workload. The source execution then ends as cancelled, and `cancel()`
@@ -101,7 +105,7 @@ What happens:
    secret is refused before publication. Optional caller-configured signing applies to
    checkpoints as well as filesystem snapshots; see the
    [signing API](../api/signing.md).
-3. `instance.restore(key, timeout=...)` fetches the archive, re-verifies size and
+3. `instance.restore(CheckpointRestoreRequest(key, timeout=...))` fetches the archive, re-verifies size and
    digest, and checks that the checkpointed container spec still has the hardened
    shape (unprivileged user, no capabilities, read-only root, private namespaces, no
    devices, seccomp). It refuses an incompatible environment: a different
@@ -131,15 +135,17 @@ the engine's OCI runtime:
 
 ### Keeping TCP connections
 
-With crun, `restore(key, keep_connections=True)` re-establishes the connections
+With crun, setting `keep_connections=True` in `CheckpointRestoreRequest` re-establishes the connections
 CRIU dumped, so both ends of a connection inside the workload keep their state:
 
 ```python
 async def move_with_connections(source_handle, target) -> None:
     # The source must be stopped by the dump and removed before the restore.
-    await source_handle.checkpoint("checkpoints/server", leave_running=False)
+    await source_handle.checkpoint(CheckpointRequest("checkpoints/server", leave_running=False))
     await source_handle.cancel()
-    resumed = await target.restore("checkpoints/server", keep_connections=True)
+    resumed = await target.restore(
+        CheckpointRestoreRequest("checkpoints/server", keep_connections=True)
+    )
     await resumed.wait()
 ```
 

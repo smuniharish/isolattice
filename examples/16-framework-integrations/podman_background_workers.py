@@ -13,7 +13,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy, SandboxPool
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PythonExecutionRequest,
+    Sandbox,
+    SandboxPolicy,
+    SandboxPool,
+)
 
 WORKERS = 3
 JOB = "import sys; n = int(sys.argv[1]); sys.exit(3) if n == 4 else print(n * 10)"
@@ -27,7 +34,11 @@ async def worker(
 ) -> None:
     while (job := await queue.get()) is not None:
         try:
-            result = await pool.run(ExecutionRequest.python(JOB, str(job), interpreter=python))
+            result = await pool.run(
+                ExecutionRequest.python(
+                    PythonExecutionRequest(JOB, args=(str(job),), interpreter=python)
+                )
+            )
             if not result.termination.resources_released:
                 raise RuntimeError(f"job {job} was not cleaned up")
             results[job] = result.stdout.decode().strip() if result.exit_code == 0 else "failed"

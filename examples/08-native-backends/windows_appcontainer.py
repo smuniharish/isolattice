@@ -23,6 +23,7 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
     WindowsAppContainerBackend,
@@ -88,7 +89,7 @@ async def main() -> None:
         store = LocalArtifactStore(directory)
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             key = "workspace.tar"
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 probe = await instance.run(python(_PROBE, str(Path.home())))
                 if probe.exit_code & 0xFFFFFFFF in _UNLOADABLE:
                     raise SystemExit(
@@ -127,7 +128,9 @@ async def main() -> None:
 
                 await instance.run(python("open('result', 'w').write('kept')", cwd="/workspace"))
                 await instance.snapshot(key)
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as restored:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as restored:
                 result = await restored.run(
                     python("print(open('result').read())", cwd="/workspace")
                 )
@@ -137,8 +140,10 @@ async def main() -> None:
 
             try:
                 await sandbox.create(
-                    policy=SandboxPolicy(
-                        required_capabilities=(Capability.FILESYSTEM_ISOLATION,),
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(
+                            required_capabilities=(Capability.FILESYSTEM_ISOLATION,),
+                        )
                     )
                 )
             except SandboxCapabilityError:

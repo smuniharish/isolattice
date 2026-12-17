@@ -3,7 +3,16 @@
 import argparse
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy, inherit_environment
+from isolattice import (
+    EnvironmentInheritanceRequest,
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+    ShellExecutionRequest,
+    inherit_environment,
+)
 
 SCRIPT = """
 [ "$#" -eq 2 ] && [ "$1" = "two words" ] && [ "$2" = '$(touch /tmp/pwned)' ] || exit 90
@@ -16,15 +25,22 @@ printf "args=%s|%s mode=%s" "$1" "$2" "$APP_MODE"
 
 async def main(connection: str, image: str) -> None:
     host = {"APP_MODE": "demo", "HOST_SECRET": "never-forwarded"}
-    environment = inherit_environment("APP_MODE", source=host)
+    environment = inherit_environment(EnvironmentInheritanceRequest(("APP_MODE",), host))
     policy = SandboxPolicy(execution_timeout=60)
     async with (
         Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(
             ExecutionRequest.shell(
-                SCRIPT, "two words", "$(touch /tmp/pwned)", environment=environment
+                ShellExecutionRequest(
+                    SCRIPT,
+                    args=(
+                        "two words",
+                        "$(touch /tmp/pwned)",
+                    ),
+                    environment=environment,
+                )
             )
         )
     if result.exit_code != 0 or not result.termination.resources_released:

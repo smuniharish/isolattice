@@ -6,8 +6,8 @@ manifest:
 
 | Kind | Captures | Create | Restore into | Backends |
 | --- | --- | --- | --- | --- |
-| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(key)` | `Sandbox.create(workspace_snapshot=key)` | Linux namespaces, macOS Seatbelt, Windows AppContainer, Podman, Docker Engine |
-| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(container_snapshot=key)` | Podman, Docker Engine |
+| Workspace snapshot | The instance workspace | `SandboxInstance.snapshot(key)` | `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` | Linux namespaces, macOS Seatbelt, Windows AppContainer, Podman, Docker Engine |
+| Container snapshot | The root filesystem of a running execution | `ExecutionHandle.snapshot_container(key)` | `Sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman, Docker Engine |
 
 Running processes are not saved; that is what [checkpoints](checkpoints.md) do. The
 Windows Job Object and Kubernetes backends, and Podman's Docker-compatible API,
@@ -21,7 +21,7 @@ support neither kind.
 ## Choose an artifact store
 
 Snapshots need `Sandbox(artifact_store=...)`; without one, `snapshot()` and
-`create(workspace_snapshot=...)` raise `SandboxCapabilityError`.
+`create()` with `SandboxCreateRequest(workspace_snapshot=...)` raise `SandboxCapabilityError`.
 
 ```python
 from isolattice import LocalArtifactStore, PodmanBackend, Sandbox
@@ -84,20 +84,20 @@ A workspace snapshot is **cold**: no execution may be active, and new executions
 until it finishes.
 
 ```python
-from isolattice import ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 policy = SandboxPolicy(workspace=True)
 
 
 async def save_and_restore(sandbox: Sandbox) -> bytes:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         path = instance.workspace_path
         await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", f"echo ready > {path}/state")))
         manifest = await instance.snapshot("projects/demo/workspace-1")
         print(manifest.sha256, manifest.size)
 
     async with await sandbox.create(
-        policy=policy, workspace_snapshot="projects/demo/workspace-1"
+        SandboxCreateRequest(policy=policy, workspace_snapshot="projects/demo/workspace-1"),
     ) as restored:
         result = await restored.run(ExecutionRequest(argv=("/bin/cat", f"{path}/state")))
         return result.stdout
@@ -122,13 +122,13 @@ instance closes.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 policy = SandboxPolicy(read_only_root=False)
 
 
 async def capture_root(sandbox: Sandbox) -> None:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         handle = await instance.start(
             ExecutionRequest(argv=("/bin/sh", "-c", "echo tuned > /etc/tool.conf; sleep 60"))
         )
@@ -137,7 +137,7 @@ async def capture_root(sandbox: Sandbox) -> None:
         await handle.cancel()
 
     async with await sandbox.create(
-        policy=policy, container_snapshot="images/tuned-root"
+        SandboxCreateRequest(policy=policy, container_snapshot="images/tuned-root"),
     ) as derived:
         result = await derived.run(ExecutionRequest(argv=("/bin/cat", "/etc/tool.conf")))
         print(result.stdout)
@@ -152,7 +152,7 @@ Rules:
 - `read_only_root=False` is what makes root changes possible, so it is the useful
   setting here. That writable layer has no disk quota.
 - You can combine both kinds:
-  `create(container_snapshot=..., workspace_snapshot=...)` imports the root first,
+  setting both `container_snapshot` and `workspace_snapshot` in `SandboxCreateRequest` imports the root first,
   then the workspace.
 
 ## Manage artifacts

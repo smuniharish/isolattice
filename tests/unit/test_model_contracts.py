@@ -172,5 +172,5 @@ def test_policy_and_request_types_are_validated() -> None:
         ExecutionRequest(argv=("python",), environment=[("A", "B")])  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(ValueError, match="cwd"):
         ExecutionRequest(argv=("python",), cwd="/a\0b")
-    with pytest.raises(ValueError, match="cwd"):
+    with pytest.raises(TypeError, match="cwd"):
         ExecutionRequest(argv=("python",), cwd=1)  # pyrefly: ignore[bad-argument-type]

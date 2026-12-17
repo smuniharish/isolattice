@@ -10,7 +10,7 @@ saved execution position.
 
 | Script | What it shows | Engine |
 | --- | --- | --- |
-| [`podman_checkpoint.py`](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py) | `handle.checkpoint(key)` of a running counter, `instance.restore(key)` in a new instance | **Rootful** Podman with CRIU |
+| [`podman_checkpoint.py`](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_checkpoint.py) | `handle.checkpoint(CheckpointRequest(key))` of a running counter, `instance.restore(CheckpointRestoreRequest(key))` in a new instance | **Rootful** Podman with CRIU |
 | [`podman_workspace_checkpoint.py`](https://github.com/smuniharish/isolattice/blob/main/examples/13-checkpoints/podman_workspace_checkpoint.py) | Checkpoint a workload that appends to `/workspace`, then restore it into the same instance with no gap in the log | **Rootful** Podman with CRIU |
 
 The workload counts from 0 to 99 every 0.1 s. After it prints 5 the script
@@ -83,7 +83,7 @@ temporary `LocalArtifactStore` that is deleted on exit.
   engine logs, and checkpoints cannot be combined with instance budgets, a writable
   root, bind mounts or enabled networking. Workspace checkpoints restore only into
   the instance that took them; any other instance refuses the archive.
-- `instance.restore(key, keep_connections=True)` keeps established loopback TCP
+- `instance.restore(CheckpointRestoreRequest(key, keep_connections=True))` keeps established loopback TCP
   connections alive across the move. It needs the crun OCI runtime and a source
   container that no longer exists (checkpoint with `leave_running=False`); runc is
   refused. It is not part of these examples because CI runs runc;

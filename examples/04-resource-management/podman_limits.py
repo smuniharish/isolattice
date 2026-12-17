@@ -3,7 +3,14 @@
 import argparse
 import asyncio
 
-from isolattice import Capability, ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    Capability,
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main(connection: str, image: str, allow_rootful: bool = False) -> None:
@@ -21,7 +28,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     )
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(
             ExecutionRequest(

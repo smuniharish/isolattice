@@ -26,6 +26,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxArtifactError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SubprocessRunner,
 )
@@ -170,7 +171,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         print("Store conformance: passed")
         key = "custom/workspace.tar"
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", "echo 'kept in SQLite' > notes.txt"),
@@ -179,7 +180,9 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                 )
                 await first.snapshot(key)
             print("Snapshot stored in SQLite:", await store.exists(key))
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as second:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as second:
                 restored = await second.run(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/notes.txt"))
                 )

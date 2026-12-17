@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from isolattice import (
     ExecutionRequest,
     Sandbox,
+    SandboxCreateRequest,
     SandboxError,
     SandboxPolicy,
     SandboxStateError,
@@ -65,7 +66,7 @@ def test_signal_cancels_the_block_and_owned_sandboxes_clean_up() -> None:
             assert signal.getsignal(INTERRUPT) != previous
             async with (
                 Sandbox(backend=FakeBackend(session)) as sandbox,
-                await sandbox.create() as instance,
+                await sandbox.create(SandboxCreateRequest()) as instance,
             ):
                 handle = await instance.start(request(SLEEP))
                 await session.started.wait()
@@ -97,7 +98,7 @@ def test_repeated_signals_do_not_interrupt_cleanup() -> None:
         async with (
             shutdown_on_signals((INTERRUPT,)) as shutdown,
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(SLEEP))
             await session.started.wait()
@@ -119,7 +120,7 @@ def test_cleanup_failure_is_not_hidden_by_shutdown() -> None:
 
         async def run() -> None:
             async with shutdown, Sandbox(backend=FakeBackend(session)) as sandbox:
-                instance = await sandbox.create()
+                instance = await sandbox.create(SandboxCreateRequest())
                 await instance.start(request(SLEEP))
                 await session.started.wait()
                 signal.raise_signal(INTERRUPT)
@@ -241,7 +242,9 @@ def test_concurrent_lifecycle_interleavings_never_leak(
         session = CountingSession()
         termination = TerminationPolicy(graceful_timeout=0.1, cleanup_deadline=30)
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create(policy=SandboxPolicy(termination=termination))
+        instance = await sandbox.create(
+            SandboxCreateRequest(policy=SandboxPolicy(termination=termination))
+        )
         handles = [await instance.start(request(SLEEP)) for _ in range(starts)]
         # Race the operations against launches at different points of startup.
         await asyncio.sleep(settle)

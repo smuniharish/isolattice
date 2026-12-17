@@ -10,6 +10,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
 )
@@ -22,13 +23,19 @@ async def main(connection: str, image: str) -> None:
             # Podman's network mode none cannot filter egress, so a valid allowlist is refused.
             allowlist = (EgressRule("192.0.2.0/24", ports=(443,)),)
             await sandbox.create(
-                policy=SandboxPolicy(network=NetworkAccess.ALLOWLIST, egress_allowlist=allowlist)
+                SandboxCreateRequest(
+                    policy=SandboxPolicy(
+                        network=NetworkAccess.ALLOWLIST, egress_allowlist=allowlist
+                    )
+                )
             )
         except SandboxCapabilityError:
             print("Unsupported network policy: rejected")
         else:
             raise RuntimeError("unsupported network policy was accepted")
-        async with await sandbox.create(policy=SandboxPolicy(execution_timeout=60)) as instance:
+        async with await sandbox.create(
+            SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60))
+        ) as instance:
             try:
                 await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "sleep 60"), timeout=12))
             except SandboxTimeoutError as error:

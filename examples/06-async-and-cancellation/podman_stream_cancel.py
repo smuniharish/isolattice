@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main(connection: str, image: str) -> None:
@@ -11,7 +11,7 @@ async def main(connection: str, image: str) -> None:
     policy = SandboxPolicy()
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         handle = await instance.start(
             ExecutionRequest(argv=("/bin/sh", "-c", "echo READY; sleep 60"))

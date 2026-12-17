@@ -22,7 +22,7 @@ creation with `SandboxCapabilityError`. Nothing is quietly downgraded.
 
 ```python
 async with Sandbox(backend=backend) as sandbox:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         result = await instance.run(request)
 ```
 

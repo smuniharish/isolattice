@@ -17,6 +17,7 @@ from isolattice import (
     QuotaResourceController,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxInstance,
     SandboxPolicy,
     SandboxStateError,
@@ -163,7 +164,7 @@ def test_bounded_capture_stdin_streams_and_nonzero_exit() -> None:
         policy = SandboxPolicy(stdout_limit=10, stderr_limit=3, output_queue_chunks=1)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(
                 request(
@@ -190,7 +191,7 @@ def test_streaming_is_complete_when_consumed_and_captures_are_independently_boun
         policy = SandboxPolicy(stdout_limit=8, output_queue_chunks=1)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(
                 request("import sys; sys.stdout.buffer.write(b'a'*150000)")
@@ -217,7 +218,7 @@ def test_slow_stream_consumer_has_bounded_queue_and_can_cancel() -> None:
         policy = SandboxPolicy(output_queue_chunks=1, execution_timeout=10)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(
                 request("import sys,time; sys.stdout.buffer.write(b'x'*1000000); time.sleep(20)")
@@ -239,7 +240,7 @@ def test_timeout_terminates_before_propagating() -> None:
         session = FakeSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await instance.run(request("import time; time.sleep(30)", timeout=0.1))
@@ -263,7 +264,7 @@ def test_startup_timeout_interrupts_inflight_backend_operation_before_cleanup(st
         policy = SandboxPolicy(startup_timeout=0.05, execution_timeout=30)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(request("import time; time.sleep(30)"))
             await (session.registered if stage == "create" else session.launching).wait()
@@ -290,7 +291,7 @@ def test_execution_timeout_starts_after_slow_startup() -> None:
         policy = SandboxPolicy(startup_timeout=30, execution_timeout=1)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(request("print('started')"))
             await session.launching.wait()
@@ -311,7 +312,7 @@ def test_repeated_cancellation_interrupts_creation_but_waits_for_cleanup() -> No
         session.terminate_gate = asyncio.Event()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request("print('never started')"))
             await session.registered.wait()
@@ -341,7 +342,7 @@ def test_immediate_cancel_closes_output_even_before_runner_starts() -> None:
         session = FakeSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request("print('not started')"))
             await handle.cancel()
@@ -357,7 +358,9 @@ def test_concurrency_budget_and_stop_freeze_admissions() -> None:
         session = FakeSession()
         session.create_gate = asyncio.Event()
         async with Sandbox(backend=FakeBackend(session)) as sandbox:
-            instance = await sandbox.create(policy=SandboxPolicy(max_concurrent_executions=1))
+            instance = await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(max_concurrent_executions=1))
+            )
             await instance.start(request("print('one')"))
             await session.registered.wait()
             with pytest.raises(SandboxStateError):
@@ -378,7 +381,7 @@ def test_kill_escalates_an_in_progress_stop() -> None:
         session = FakeSession()
         session.terminate_gate = asyncio.Event()
         async with Sandbox(backend=FakeBackend(session)) as sandbox:
-            instance = await sandbox.create()
+            instance = await sandbox.create(SandboxCreateRequest())
             await instance.start(request("import time; time.sleep(30)"))
             await session.started.wait()
             stopping = asyncio.create_task(instance.stop())
@@ -399,7 +402,7 @@ def test_cancel_and_cleanup_errors_are_both_preserved_and_remain_failed() -> Non
         session = FakeSession()
         session.fail_termination = True
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         running = asyncio.create_task(instance.run(request("import time; time.sleep(30)")))
         await session.started.wait()
         running.cancel()
@@ -436,7 +439,7 @@ def test_session_close_deadline_keeps_cleanup_and_quota_owned() -> None:
         controller = QuotaResourceController(max_instances=1)
         sandbox = Sandbox(backend=FakeBackend(session), resource_controller=controller)
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
-        instance = await sandbox.create(policy=policy)
+        instance = await sandbox.create(SandboxCreateRequest(policy=policy))
         closing = asyncio.create_task(instance.close())
         await session.closing.wait()
         try:
@@ -463,14 +466,14 @@ def test_owner_waits_for_admission_and_unregistered_session_cleanup() -> None:
         backend = FakeBackend(session)
         backend.prepare_gate = asyncio.Event()
         sandbox = Sandbox(backend=backend)
-        creating = asyncio.create_task(sandbox.create())
+        creating = asyncio.create_task(sandbox.create(SandboxCreateRequest()))
         await backend.preparing.wait()
         closing = asyncio.create_task(sandbox.close())
         try:
             await asyncio.sleep(0)
             assert sandbox.diagnostics().state == "closing"
             with pytest.raises(SandboxStateError):
-                await sandbox.create()
+                await sandbox.create(SandboxCreateRequest())
             backend.prepare_gate.set()
             async with asyncio.timeout(2):
                 await session.closing.wait()
@@ -496,7 +499,7 @@ def test_cancelled_admission_waits_for_preparation_and_cleans_its_session() -> N
         backend = FakeBackend(session)
         backend.prepare_gate = asyncio.Event()
         sandbox = Sandbox(backend=backend)
-        creating = asyncio.create_task(sandbox.create())
+        creating = asyncio.create_task(sandbox.create(SandboxCreateRequest()))
         await backend.preparing.wait()
         creating.cancel()
         try:
@@ -523,7 +526,7 @@ def test_failed_boundary_cleanup_can_be_retried_without_releasing_early() -> Non
         session = FakeSession()
         session.fail_termination = True
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(request("import time; time.sleep(30)"))
         await session.started.wait()
         with pytest.raises(TerminationVerificationError):
@@ -556,7 +559,7 @@ def test_unknown_backend_report_is_not_a_successful_execution() -> None:
     async def check() -> None:
         session = UnknownReportSession()
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(TerminationVerificationError):
             await instance.run(request("pass"))
         session.unknown = False
@@ -572,7 +575,7 @@ def test_cancelled_unknown_creation_remains_a_failed_owner() -> None:
         session.fail_creation_unknown = True
         session.create_gate = asyncio.Event()
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(request("print('not started')"))
         await session.registered.wait()
         cancelling = asyncio.create_task(handle.cancel())
@@ -593,7 +596,7 @@ def test_unimplemented_lifecycle_operations_fail_explicitly() -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=FakeBackend(FakeSession())) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="workspace=True"):
                 await instance.snapshot("unused")
@@ -675,7 +678,7 @@ def test_cancel_returns_within_hard_cleanup_deadline_and_keeps_ownership(stage: 
     async def check() -> None:
         session = StallingSession(stage)
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create(policy=_deadline_policy())
+        instance = await sandbox.create(SandboxCreateRequest(policy=_deadline_policy()))
         handle = await instance.start(request("import time; time.sleep(30)"))
         ready = {"create": session.registered, "start": session.launching}.get(
             stage, session.started
@@ -708,7 +711,9 @@ def test_execution_timeout_with_stalled_termination_is_bounded() -> None:
         session = StallingSession("terminate")
         async with asyncio.timeout(5):
             sandbox = Sandbox(backend=FakeBackend(session))
-            instance = await sandbox.create(policy=_deadline_policy(execution_timeout=0.1))
+            instance = await sandbox.create(
+                SandboxCreateRequest(policy=_deadline_policy(execution_timeout=0.1))
+            )
             with pytest.raises(BaseExceptionGroup) as raised:
                 await instance.run(request("import time; time.sleep(30)"))
             leaves = exceptions(raised.value)
@@ -761,7 +766,7 @@ def test_single_stop_request_does_not_interrupt_backend_reconciliation() -> None
         session = ReconcilingSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request("print(1)"))
             await session.allocated.wait()

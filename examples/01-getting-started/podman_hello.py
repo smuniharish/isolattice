@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main(connection: str, image: str) -> None:
@@ -15,7 +15,7 @@ async def main(connection: str, image: str) -> None:
             raise RuntimeError(f"Podman backend is unavailable: {report.error}")
         print("Backend:", report.name)
         print("Qualification:", report.limitations[0])
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=("/bin/sh", "-c", "printf 'Hello from Isolattice\\n'"))
             )

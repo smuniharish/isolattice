@@ -18,6 +18,7 @@ from isolattice import (
     PodmanBackend,
     QuotaResourceController,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxQuotaError,
 )
@@ -36,17 +37,17 @@ async def main(connection: str, image: str) -> None:
         Sandbox(backend=backend, resource_controller=quotas, tenant="globex") as globex,
     ):
         async with (
-            await acme.create(policy=POLICY) as first,
-            await acme.create(policy=POLICY) as second,
+            await acme.create(SandboxCreateRequest(policy=POLICY)) as first,
+            await acme.create(SandboxCreateRequest(policy=POLICY)) as second,
         ):
             print("acme usage:", quotas.usage("acme")[:2])
             try:
-                await acme.create(policy=POLICY)
+                await acme.create(SandboxCreateRequest(policy=POLICY))
             except SandboxQuotaError:
                 print("acme third instance: refused")
             else:
                 raise RuntimeError("the instance quota was not enforced")
-            async with await globex.create(policy=POLICY) as other:
+            async with await globex.create(SandboxCreateRequest(policy=POLICY)) as other:
                 results = await asyncio.gather(
                     first.run(ExecutionRequest(argv=("/bin/echo", "acme-1"))),
                     second.run(ExecutionRequest(argv=("/bin/echo", "acme-2"))),
@@ -58,12 +59,12 @@ async def main(connection: str, image: str) -> None:
         print("Outputs:", ", ".join(result.stdout.decode().strip() for result in results))
         print("acme usage after release:", quotas.usage("acme")[:2])
         try:
-            await acme.create(policy=SandboxPolicy(execution_timeout=60))
+            await acme.create(SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60)))
         except SandboxQuotaError:
             print("Unbounded memory claim: refused")
         else:
             raise RuntimeError("an unbounded claim was admitted")
-        async with await acme.create(policy=POLICY) as again:
+        async with await acme.create(SandboxCreateRequest(policy=POLICY)) as again:
             result = await again.run(ExecutionRequest(argv=("/bin/echo", "acme-again")))
         print("acme admitted again:", result.stdout.decode().strip())
 

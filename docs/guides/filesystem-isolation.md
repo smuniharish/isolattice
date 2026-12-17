@@ -55,6 +55,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -66,7 +67,7 @@ async def main() -> None:
         required_capabilities=(Capability.DISK_LIMIT,),
     )
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=("/bin/sh", "-c", "touch /etc/x || echo read-only"))
             )
@@ -94,13 +95,13 @@ execution of the instance sees it at `SandboxInstance.workspace_path`; it is rem
 when the instance closes.
 
 ```python
-from isolattice import ExecutionRequest, SandboxPolicy
+from isolattice import ExecutionRequest, SandboxPolicy, SandboxCreateRequest
 
 policy = SandboxPolicy(workspace=True)
 
 
 async def build(sandbox) -> None:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         path = instance.workspace_path
         await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", f"echo data > {path}/x")))
         result = await instance.run(ExecutionRequest(argv=("/bin/cat", f"{path}/x"), cwd=path))

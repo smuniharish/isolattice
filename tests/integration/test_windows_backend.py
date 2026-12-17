@@ -16,10 +16,13 @@ import pytest
 from isolattice import (
     Capability,
     CapabilityState,
+    EnvironmentInheritanceRequest,
     ExecutionRequest,
     NetworkAccess,
+    PythonExecutionRequest,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxExecutionError,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -99,7 +102,7 @@ def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
         async with Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox:
             # Containment-only: a policy that waives isolation is honoured as requested.
             unisolated = SandboxPolicy(network=NetworkAccess.ENABLED, read_only_root=False)
-            async with await sandbox.create(policy=unisolated):
+            async with await sandbox.create(SandboxCreateRequest(policy=unisolated)):
                 pass
             for rejected in (
                 SandboxPolicy(read_only_root=False),
@@ -108,7 +111,7 @@ def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
                 policy(required_capabilities=(Capability.MEMORY_LIMIT,)),
             ):
                 with pytest.raises(SandboxCapabilityError):
-                    await sandbox.create(policy=rejected)
+                    await sandbox.create(SandboxCreateRequest(policy=rejected))
         missing = WindowsJobBackend(working_directory=tmp_path / "missing")
         assert not (await missing.discover()).available
 
@@ -122,7 +125,9 @@ def test_io_environment_and_working_directory(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy(stdout_limit=4096)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=policy(stdout_limit=4096))
+            ) as instance,
         ):
             result = await instance.run(
                 python(
@@ -156,7 +161,9 @@ def test_output_is_truncated_at_the_policy_limit(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy(stdout_limit=8, stderr_limit=4)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=policy(stdout_limit=8, stderr_limit=4))
+            ) as instance,
         ):
             result = await instance.run(
                 python("import sys; print('x' * 100); sys.stderr.write('y' * 100)")
@@ -172,19 +179,26 @@ def test_output_is_truncated_at_the_policy_limit(tmp_path: Path) -> None:
 def test_python_script_request_and_explicit_inheritance(tmp_path: Path) -> None:
     async def check() -> None:
         environment = inherit_environment(
-            "SYSTEMROOT", "ISOLATTICE_NOT_SET", source=os.environ, required=False
+            EnvironmentInheritanceRequest(
+                ("SYSTEMROOT", "ISOLATTICE_NOT_SET"), os.environ, required=False
+            )
         )
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(
                 ExecutionRequest.python(
-                    "import os, sys; print(sys.argv[1:], sys.flags.isolated, sorted(os.environ))",
-                    "a b",
-                    "$(x)",
-                    interpreter=PYTHON,
-                    environment=environment,
+                    PythonExecutionRequest(
+                        "import os, sys; "
+                        "print(sys.argv[1:], sys.flags.isolated, sorted(os.environ))",
+                        args=(
+                            "a b",
+                            "$(x)",
+                        ),
+                        interpreter=PYTHON,
+                        environment=environment,
+                    )
                 )
             )
         assert result.exit_code == 0, result.stderr
@@ -200,7 +214,7 @@ def test_relative_executable_and_missing_cwd_are_rejected(tmp_path: Path) -> Non
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxExecutionError):
                 await instance.run(ExecutionRequest(argv=("python.exe", "-V")))
@@ -214,7 +228,7 @@ def test_descendants_are_terminated_after_the_root_exits(tmp_path: Path) -> None
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(SPAWN_TREE))
         assert result.exit_code == 0
@@ -267,7 +281,7 @@ def test_detached_descendant_is_terminated_with_the_job(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(DETACHED))
         assert result.exit_code == 0, result.stderr
@@ -282,7 +296,7 @@ def test_respawning_supervisor_and_its_children_are_terminated(tmp_path: Path) -
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(python(RESPAWNER))
             output = handle.output()
@@ -310,7 +324,7 @@ def test_multiprocessing_pool_workers_are_terminated(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(ExecutionRequest(argv=(PYTHON, str(script))))
             output = handle.output()
@@ -339,7 +353,7 @@ def test_breakaway_from_the_job_is_denied(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(code))
         assert result.stdout.startswith(b"DENIED"), result
@@ -351,7 +365,7 @@ def test_timeout_and_forced_cancel_verify_tree_termination(tmp_path: Path) -> No
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await instance.run(python(SPAWN_TREE + "import time; time.sleep(60)", timeout=2))
@@ -375,7 +389,9 @@ def test_memory_budget_fails_allocations(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy(memory_bytes=96 * 1024 * 1024)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=policy(memory_bytes=96 * 1024 * 1024))
+            ) as instance,
         ):
             small = await instance.run(python("b = bytearray(16 * 1024 * 1024)"))
             large = await instance.run(python("b = bytearray(256 * 1024 * 1024)"))
@@ -403,7 +419,7 @@ def test_process_budget_counts_the_whole_tree(tmp_path: Path) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy(process_limit=3)) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy(process_limit=3))) as instance,
         ):
             result = await instance.run(python(code))
         assert result.stdout.strip() == b"2"
@@ -425,10 +441,12 @@ def test_cpu_budget_hard_caps_the_job(tmp_path: Path) -> None:
 
     async def check() -> None:
         async with Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox:
-            async with await sandbox.create(policy=policy(cpu_cores=0.25)) as instance:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy(cpu_cores=0.25))
+            ) as instance:
                 throttled = await instance.run(python(spin(2)))
             # The uncapped control proves the loop is CPU-bound even on a loaded host.
-            async with await sandbox.create(policy=policy()) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy())) as instance:
                 unthrottled = await instance.run(python(spin(20)))
         assert float(throttled.stdout) < 1.0, throttled.stdout
         assert float(unthrottled.stdout) >= 1.5, unthrottled.stdout
@@ -451,7 +469,7 @@ def test_usage_reads_the_job_accounting_of_the_whole_tree(tmp_path: Path) -> Non
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsJobBackend(working_directory=tmp_path)) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(python(code))
             async for chunk in handle.output():
@@ -482,14 +500,15 @@ def test_parent_crash_kills_the_contained_tree(tmp_path: Path) -> None:
     driver = (
         "import asyncio, os, sys\n"
         "from pathlib import Path\n"
-        "from isolattice import ExecutionRequest, NetworkAccess, Sandbox, SandboxPolicy, "
+        "from isolattice import ExecutionRequest, NetworkAccess, Sandbox, SandboxCreateRequest, "
+        "SandboxPolicy, "
         "WindowsJobBackend\n"
         "async def main():\n"
         "    backend = WindowsJobBackend(working_directory=Path(sys.argv[1]))\n"
         "    policy = SandboxPolicy("
         "network=NetworkAccess.ENABLED, read_only_root=False)\n"
         "    sandbox = Sandbox(backend=backend)\n"
-        "    instance = await sandbox.create(policy=policy)\n"
+        "    instance = await sandbox.create(SandboxCreateRequest(policy=policy))\n"
         "    handle = await instance.start(ExecutionRequest(argv=(sys.argv[2], '-c', "
         "sys.argv[3])))\n"
         "    async for chunk in handle.output():\n"
@@ -540,12 +559,14 @@ def test_restricted_token_fails_closed_or_runs_at_low_integrity(tmp_path: Path) 
                 assert report.error is not None
                 assert "integrity" in report.error
                 with pytest.raises(SandboxCapabilityError, match="integrity"):
-                    await sandbox.create(policy=policy())
+                    await sandbox.create(SandboxCreateRequest(policy=policy()))
                 pytest.skip(report.error)
             assert report.capabilities[Capability.FILESYSTEM_ISOLATION].state is (
                 CapabilityState.LIMITED
             )
-            async with await sandbox.create(policy=policy(process_limit=4)) as instance:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy(process_limit=4))
+            ) as instance:
                 result = await instance.run(
                     ExecutionRequest(argv=(PYTHON, "-I", "-c", RESTRICTED_PROBE, str(tmp_path)))
                 )

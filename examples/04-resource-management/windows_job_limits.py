@@ -15,6 +15,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
     WindowsJobBackend,
@@ -74,7 +75,7 @@ async def main(python: str, working_directory: Path) -> None:
     )
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         memory = await instance.run(
             ExecutionRequest(argv=(python, "-c", "b = bytearray(512 * 1024 * 1024)"))

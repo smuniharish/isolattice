@@ -8,7 +8,7 @@ enforce raise `SandboxCapabilityError` before any workload starts.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -16,7 +16,7 @@ async def main() -> None:
     policy = SandboxPolicy()
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
         result = await instance.run(ExecutionRequest(argv=("python", "-c", "print(42)")))
         print(result.exit_code, result.stdout)

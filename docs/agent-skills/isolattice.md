@@ -48,6 +48,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -59,7 +60,7 @@ policy = SandboxPolicy(
 backend = PodmanBackend(connection="podman-machine-default", image="python:3.14-slim")
 async with (
     Sandbox(backend=backend) as sandbox,
-    await sandbox.create(policy=policy) as instance,
+    await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
 ):
     result = await instance.run(ExecutionRequest(argv=("python", "-c", "print(6 * 7)")))
 ```

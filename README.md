@@ -139,7 +139,14 @@ Replace `podman-machine-default` with your configured connection name.
 ```python
 import asyncio
 
-from isolattice import Capability, ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    Capability,
+    ExecutionRequest,
+    PodmanBackend,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
@@ -159,7 +166,10 @@ async def main() -> None:
         ),
         timeout=10,
     )
-    async with Sandbox(backend=backend) as sandbox, await sandbox.create(policy=policy) as instance:
+    async with (
+        Sandbox(backend=backend) as sandbox,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
+    ):
         result = await instance.run(request)
     print(result.stdout.decode(), end="")
     print("exit code:", result.exit_code)

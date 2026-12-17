@@ -23,6 +23,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxArtifactError,
+    SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
 )
@@ -322,7 +323,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
         store = _store(s3_config, s3_prefix)
         backend = PodmanBackend(connection=connection, image=image)
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 written = await first.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", "printf persisted > /workspace/data.txt")
@@ -332,7 +333,7 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
                 manifest = await first.snapshot("workspace.tar")
                 assert manifest.kind is ArtifactKind.WORKSPACE_SNAPSHOT
             async with await sandbox.create(
-                policy=policy, workspace_snapshot="workspace.tar"
+                SandboxCreateRequest(policy=policy, workspace_snapshot="workspace.tar")
             ) as second:
                 restored = await second.run(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/data.txt"))
@@ -348,7 +349,9 @@ def test_podman_workspace_snapshot_round_trips_through_s3_and_detects_tampering(
                 s3_config, "put_object", Bucket=s3_config[1], Key=name, Body=bytes(tampered)
             )
             with pytest.raises(SandboxArtifactError, match="integrity manifest"):
-                await sandbox.create(policy=policy, workspace_snapshot="workspace.tar")
+                await sandbox.create(
+                    SandboxCreateRequest(policy=policy, workspace_snapshot="workspace.tar")
+                )
 
     asyncio.run(check())
 
@@ -383,7 +386,7 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
             trusted_artifact_verifiers={verifier.key_id: verifier},
             require_signed_artifacts=True,
         ) as sandbox:
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 written = await source.run(
                     ExecutionRequest(argv=("/bin/sh", "-c", "printf signed > /workspace/data.txt"))
                 )
@@ -396,7 +399,7 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
             assert await store.fetch("signed.tar", fetched, max_bytes=_MAX_BYTES) == manifest
             assert fetched.stat().st_size == manifest.size
             async with await sandbox.create(
-                policy=policy, workspace_snapshot="signed.tar"
+                SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")
             ) as restored:
                 result = await restored.run(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/data.txt"))
@@ -405,7 +408,9 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
 
             async with Sandbox(backend=backend, artifact_store=store) as untrusted:
                 with pytest.raises(SandboxArtifactError, match="not trusted"):
-                    await untrusted.create(policy=policy, workspace_snapshot="signed.tar")
+                    await untrusted.create(
+                        SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")
+                    )
 
             record_name = f"{s3_prefix}/signed.tar.manifest.json"
             name = await _published_archive(s3_config, s3_prefix, "signed.tar")
@@ -432,7 +437,9 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
                     Body=json.dumps(record).encode(),
                 )
                 with pytest.raises(SandboxArtifactError, match=message):
-                    await sandbox.create(policy=policy, workspace_snapshot="signed.tar")
+                    await sandbox.create(
+                        SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")
+                    )
 
             await _client_call(
                 s3_config, "put_object", Bucket=s3_config[1], Key=record_name, Body=original_record
@@ -446,6 +453,8 @@ def test_signed_podman_workspace_snapshot_round_trips_through_s3_and_rejects_tam
                 s3_config, "put_object", Bucket=s3_config[1], Key=name, Body=bytes(tampered)
             )
             with pytest.raises(SandboxArtifactError, match="integrity manifest"):
-                await sandbox.create(policy=policy, workspace_snapshot="signed.tar")
+                await sandbox.create(
+                    SandboxCreateRequest(policy=policy, workspace_snapshot="signed.tar")
+                )
 
     asyncio.run(check())

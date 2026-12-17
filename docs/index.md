@@ -117,7 +117,7 @@ Monday (UTC). Explore interactive charts on the
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -125,7 +125,10 @@ async def main() -> None:
         connection="podman-machine-default", image="docker.io/library/alpine:3.22"
     )
     policy = SandboxPolicy()
-    async with Sandbox(backend=backend) as sandbox, await sandbox.create(policy=policy) as instance:
+    async with (
+        Sandbox(backend=backend) as sandbox,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
+    ):
         result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
     print(result.stdout.decode(), result.termination.state)
 

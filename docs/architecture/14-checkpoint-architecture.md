@@ -22,7 +22,7 @@ backend raises `SandboxCapabilityError`.
 
 ## Checkpoint
 
-`ExecutionHandle.checkpoint(key, *, leave_running=True)` requires a running,
+`ExecutionHandle.checkpoint(CheckpointRequest(key, leave_running=True))` requires a running,
 unpaused execution whose policy does not disable `CHECKPOINTS`. By default the
 backend dumps the container while leaving it running. With `leave_running=False`
 the dump stops the workload, so a later restore moves it rather than copying it;
@@ -48,7 +48,7 @@ The optional signing configuration in the
 
 ## Restore
 
-`SandboxInstance.restore(key, *, timeout=None, keep_connections=False)` fetches the artifact, verifies key,
+`SandboxInstance.restore(CheckpointRestoreRequest(key, timeout=None, keep_connections=False))` fetches the artifact, verifies key,
 kind, producing backend, format, size and digest, and passes the verified file to
 `restore_boundary()`. The result is a new `ExecutionHandle` with its own execution ID
 and boundary, subject to the same admission limit, deadline and verified

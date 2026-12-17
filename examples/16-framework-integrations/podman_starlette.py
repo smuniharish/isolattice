@@ -21,7 +21,9 @@ from isolattice import (
     Backend,
     ExecutionRequest,
     PodmanBackend,
+    PythonExecutionRequest,
     Sandbox,
+    SandboxCreateRequest,
     SandboxInstance,
     SandboxPolicy,
 )
@@ -51,7 +53,9 @@ def create_app(backend: Backend, python: str, *, concurrency: int = 2) -> Starle
     async def lifespan(_: Starlette) -> AsyncIterator[State]:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=SandboxPolicy(execution_timeout=60)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60))
+            ) as instance,
         ):
             yield {"instance": instance, "slots": asyncio.Semaphore(concurrency)}
 
@@ -64,7 +68,9 @@ def create_app(backend: Backend, python: str, *, concurrency: int = 2) -> Starle
             return JSONResponse({"error": "busy"}, status_code=503)
         async with slots:
             instance: SandboxInstance = request.state.instance
-            result = await instance.run(ExecutionRequest.python(source, interpreter=python))
+            result = await instance.run(
+                ExecutionRequest.python(PythonExecutionRequest(source, interpreter=python))
+            )
         if result.exit_code != 0 or not result.termination.resources_released:
             return JSONResponse({"error": "job failed"}, status_code=500)
         return JSONResponse({"output": result.stdout.decode().strip()})

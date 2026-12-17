@@ -19,8 +19,11 @@ from isolattice import (
     RecordingEventSink,
     RestartPolicy,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxPool,
+    ShellExecutionRequest,
+    SupervisedExecutionRequest,
     run_supervised,
 )
 
@@ -39,7 +42,9 @@ async def main(connection: str, image: str) -> None:
         backend=PodmanBackend(connection=connection, image=image), event_sink=events
     ) as sandbox:
         requests = [
-            ExecutionRequest.shell('echo "task $1"', str(task), interpreter="/bin/sh")
+            ExecutionRequest.shell(
+                ShellExecutionRequest('echo "task $1"', args=(str(task),), interpreter="/bin/sh")
+            )
             for task in range(6)
         ]
         async with SandboxPool(sandbox, size=2, policy=policy) as pool:
@@ -57,10 +62,14 @@ async def main(connection: str, image: str) -> None:
             max_restarts=3, initial_delay=0.2, restart_exit_codes=frozenset({75})
         )
         async with await sandbox.create(
-            policy=SandboxPolicy(execution_timeout=120, workspace=True)
+            SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=120, workspace=True))
         ) as instance:
             supervised = await run_supervised(
-                instance, ExecutionRequest.shell(FLAKY, interpreter="/bin/sh"), restart=restart
+                SupervisedExecutionRequest(
+                    instance,
+                    ExecutionRequest.shell(ShellExecutionRequest(FLAKY, interpreter="/bin/sh")),
+                    restart=restart,
+                )
             )
         print(f"Supervised output: {supervised.result.stdout.decode().strip()}")
         print(f"Restarts: {len(supervised.restarts)}")

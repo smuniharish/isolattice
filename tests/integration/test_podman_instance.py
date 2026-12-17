@@ -15,6 +15,8 @@ import pytest
 from isolattice import (
     Capability,
     CapabilityState,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     ExecutionHandle,
     ExecutionRequest,
     LocalArtifactStore,
@@ -23,6 +25,7 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     TerminationPolicy,
 )
@@ -74,7 +77,7 @@ def test_scratch_tmpfs_is_size_capped(podman_config: tuple[str, str]) -> None:
         )
         async with (
             Sandbox(backend=configured) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             sandbox_id = instance.sandbox_id
             result = await instance.run(
@@ -113,7 +116,7 @@ def test_workspace_persists_and_snapshot_restores(
         store = LocalArtifactStore(tmp_path)
         configured = PodmanBackend(connection=connection, image=image)
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 first_id = first.sandbox_id
                 assert first.workspace_path == "/workspace"
                 written = await first.run(
@@ -136,7 +139,9 @@ def test_workspace_persists_and_snapshot_restores(
                 assert manifest.backend == "podman"
                 assert await store.exists(key)
             assert _owned_leftovers(connection, first_id) == []
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as second:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as second:
                 second_id = second.sandbox_id
                 restored = await second.run(
                     ExecutionRequest(
@@ -170,8 +175,10 @@ def test_rootless_instance_budget_is_rejected(
         async with Sandbox(backend=configured) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="rootful"):
                 await sandbox.create(
-                    policy=SandboxPolicy(
-                        instance_budget=ResourceBudget(memory_bytes=67108864),
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(
+                            instance_budget=ResourceBudget(memory_bytes=67108864),
+                        )
                     )
                 )
 
@@ -188,8 +195,10 @@ def test_rootless_checkpoints_are_rejected(podman_config: tuple[str, str]) -> No
         async with Sandbox(backend=configured) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="rootful"):
                 await sandbox.create(
-                    policy=SandboxPolicy(
-                        required_capabilities=(Capability.CHECKPOINTS,),
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(
+                            required_capabilities=(Capability.CHECKPOINTS,),
+                        )
                     )
                 )
 
@@ -222,7 +231,7 @@ def test_rootful_pod_budget_is_shared_by_executions(
         )
         async with (
             Sandbox(backend=configured) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             sandbox_id = instance.sandbox_id
             alone = await instance.run(fill)
@@ -265,7 +274,7 @@ def test_rootful_checkpoint_restores_into_new_instance(
         assert report.capabilities[Capability.CHECKPOINTS].state is CapabilityState.LIMITED
         store = LocalArtifactStore(tmp_path)
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 source_id = source.sandbox_id
                 handle = await source.start(counter)
                 stream = handle.output()
@@ -275,7 +284,7 @@ def test_rootful_checkpoint_restores_into_new_instance(
                         seen += chunk.data
                     if b"n5\n" in seen:
                         break
-                manifest = await handle.checkpoint(key)
+                manifest = await handle.checkpoint(CheckpointRequest(key))
                 assert manifest.backend == "podman"
                 async for _ in stream:
                     pass
@@ -283,9 +292,9 @@ def test_rootful_checkpoint_restores_into_new_instance(
                 assert original.exit_code == 7
                 assert original.stdout.decode().split() == [f"n{index}" for index in range(40)]
             assert _owned_leftovers(connection, source_id) == []
-            async with await sandbox.create(policy=policy) as target:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
                 target_id = target.sandbox_id
-                resumed = await target.restore(key)
+                resumed = await target.restore(CheckpointRestoreRequest(key))
                 async for _ in resumed.output():
                     pass
                 restored = await resumed.wait()
@@ -387,7 +396,7 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
         ) as sandbox:
             if not established:
                 # Without --tcp-close the dump refuses established TCP and the workload runs on.
-                async with await sandbox.create(policy=policy) as holder:
+                async with await sandbox.create(SandboxCreateRequest(policy=policy)) as holder:
                     holder_id = holder.sandbox_id
                     handle = await holder.start(
                         ExecutionRequest(argv=("/bin/sh", "-c", _HOLDS_TCP))
@@ -397,13 +406,13 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
                         if b"ready" in chunk.data:
                             break
                     with pytest.raises(SandboxBackendError):
-                        await handle.checkpoint("refused.ckpt")
+                        await handle.checkpoint(CheckpointRequest("refused.ckpt"))
                     report = await handle.cancel()
                     assert report is not None
                     assert report.resources_released
                 assert _owned_leftovers(connection, holder_id) == []
             tree = _TREE_ESTABLISHED if established else _TREE_LISTENING
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 source_id = source.sandbox_id
                 handle = await source.start(ExecutionRequest(argv=("/bin/sh", "-c", tree)))
                 stream = handle.output()
@@ -412,7 +421,7 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
                     seen += chunk.data
                     if b"n5\n" in seen:
                         break
-                await handle.checkpoint("tree.ckpt", leave_running=False)
+                await handle.checkpoint(CheckpointRequest("tree.ckpt", leave_running=False))
                 async for _ in stream:
                     pass
                 # A moved execution ends as cancelled; its stop is still verified.
@@ -422,9 +431,9 @@ def test_rootful_checkpoint_moves_a_process_tree_with_files_and_sockets(
                 assert report is not None
                 assert report.resources_released
             assert _owned_leftovers(connection, source_id) == []
-            async with await sandbox.create(policy=policy) as target:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
                 target_id = target.sandbox_id
-                resumed = await target.restore("tree.ckpt")
+                resumed = await target.restore(CheckpointRestoreRequest("tree.ckpt"))
                 async for _ in resumed.output():
                     pass
                 restored = await resumed.wait()
@@ -510,13 +519,15 @@ def test_restore_rejects_foreign_archive(
         configured = PodmanBackend(connection=connection, image=image, allow_rootful=True)
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
             async with await sandbox.create(
-                policy=SandboxPolicy(
-                    required_capabilities=(Capability.CHECKPOINTS,),
-                    termination=_TERMINATION,
+                SandboxCreateRequest(
+                    policy=SandboxPolicy(
+                        required_capabilities=(Capability.CHECKPOINTS,),
+                        termination=_TERMINATION,
+                    )
                 )
             ) as target:
                 target_id = target.sandbox_id
-                handle = await target.restore(key)
+                handle = await target.restore(CheckpointRestoreRequest(key))
                 with pytest.raises(SandboxArtifactError, match="unprivileged user"):
                     await _drain_and_wait(handle)
             assert _owned_leftovers(connection, target_id) == []
@@ -549,7 +560,7 @@ def test_capped_workspace_is_enforced_persisted_and_snapshotted(
         store = LocalArtifactStore(tmp_path)
         configured = PodmanBackend(connection=connection, image=image)
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 first_id = first.sandbox_id
                 filled = await first.run(fill)
                 assert filled.exit_code == 0, filled.stderr
@@ -562,7 +573,7 @@ def test_capped_workspace_is_enforced_persisted_and_snapshotted(
                 await first.snapshot("capped.tar")
             assert _owned_leftovers(connection, first_id) == []
             async with await sandbox.create(
-                policy=policy, workspace_snapshot="capped.tar"
+                SandboxCreateRequest(policy=policy, workspace_snapshot="capped.tar")
             ) as second:
                 second_id = second.sandbox_id
                 restored = await second.run(fill)
@@ -605,7 +616,7 @@ def test_restore_can_keep_established_connections(
         async with Sandbox(
             backend=configured, artifact_store=LocalArtifactStore(tmp_path)
         ) as sandbox:
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 source_id = source.sandbox_id
                 # runc cannot dump established TCP, so it moves a plain counter instead.
                 workload = _CONNECTED if crun else _COUNTER
@@ -616,7 +627,7 @@ def test_restore_can_keep_established_connections(
                     seen += chunk.data
                     if b"n5\n" in seen:
                         break
-                await handle.checkpoint("kept.ckpt", leave_running=False)
+                await handle.checkpoint(CheckpointRequest("kept.ckpt", leave_running=False))
                 async for _ in stream:
                     pass
                 with pytest.raises(asyncio.CancelledError):
@@ -625,16 +636,20 @@ def test_restore_can_keep_established_connections(
                 assert report is not None
                 assert report.resources_released
             assert _owned_leftovers(connection, source_id) == []
-            async with await sandbox.create(policy=policy) as target:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
                 target_id = target.sandbox_id
                 if not crun:
                     with pytest.raises(SandboxCapabilityError, match="crun"):
                         await _drain_and_wait(
-                            await target.restore("kept.ckpt", keep_connections=True)
+                            await target.restore(
+                                CheckpointRestoreRequest("kept.ckpt", keep_connections=True)
+                            )
                         )
                     restored = None
                 else:
-                    resumed = await target.restore("kept.ckpt", keep_connections=True)
+                    resumed = await target.restore(
+                        CheckpointRestoreRequest("kept.ckpt", keep_connections=True)
+                    )
                     async for _ in resumed.output():
                         pass
                     restored = await resumed.wait()
@@ -680,7 +695,7 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
         async with Sandbox(
             backend=configured, artifact_store=LocalArtifactStore(tmp_path)
         ) as sandbox:
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 instance_id = instance.sandbox_id
                 handle = await instance.start(counter)
                 stream = handle.output()
@@ -689,13 +704,13 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
                     seen += chunk.data
                     if b"n5\n" in seen:
                         break
-                await handle.checkpoint("workspace.ckpt", leave_running=False)
+                await handle.checkpoint(CheckpointRequest("workspace.ckpt", leave_running=False))
                 async for _ in stream:
                     pass
                 with pytest.raises(asyncio.CancelledError):
                     await handle.wait()
                 await handle.cancel()
-                resumed = await instance.restore("workspace.ckpt")
+                resumed = await instance.restore(CheckpointRestoreRequest("workspace.ckpt"))
                 async for _ in resumed.output():
                     pass
                 restored = await resumed.wait()
@@ -705,10 +720,12 @@ def test_workspace_checkpoint_restores_only_into_its_instance(
                 log = await instance.run(ExecutionRequest(argv=("/bin/cat", "/workspace/log")))
                 assert log.stdout.decode().split() == [f"w{index}" for index in range(30)]
             assert _owned_leftovers(connection, instance_id) == []
-            async with await sandbox.create(policy=policy) as other:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as other:
                 other_id = other.sandbox_id
                 with pytest.raises(SandboxArtifactError, match="this instance"):
-                    await _drain_and_wait(await other.restore("workspace.ckpt"))
+                    await _drain_and_wait(
+                        await other.restore(CheckpointRestoreRequest("workspace.ckpt"))
+                    )
             assert _owned_leftovers(connection, other_id) == []
 
     asyncio.run(check())

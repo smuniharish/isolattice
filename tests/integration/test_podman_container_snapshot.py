@@ -21,6 +21,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxStateError,
     TerminationPolicy,
@@ -88,7 +89,7 @@ def _states(connection: str, sandbox_id: str) -> list[str]:
 
 
 async def _snapshot_running(sandbox: Sandbox, key: str, connection: str) -> str:
-    async with await sandbox.create(policy=_POLICY) as source:
+    async with await sandbox.create(SandboxCreateRequest(policy=_POLICY)) as source:
         handle = await source.start(_WRITER)
         stream = handle.output()
         errors = b""
@@ -121,7 +122,7 @@ async def _check_round_trip(
         await _snapshot_running(sandbox, "root.tar", connection)
         restored_policy = SandboxPolicy(termination=_TERMINATION)
         async with await sandbox.create(
-            policy=restored_policy, container_snapshot="root.tar"
+            SandboxCreateRequest(policy=restored_policy, container_snapshot="root.tar")
         ) as target:
             target_id = target.sandbox_id
             assert any(item.startswith("image:") for item in _owned(connection, target_id))
@@ -189,9 +190,13 @@ def test_tampered_container_snapshot_is_rejected_before_import(
             data[len(data) // 2] ^= 0xFF
             archive.write_bytes(bytes(data))
             with pytest.raises(SandboxArtifactError, match="integrity manifest"):
-                await sandbox.create(policy=_POLICY, container_snapshot="root.tar")
+                await sandbox.create(
+                    SandboxCreateRequest(policy=_POLICY, container_snapshot="root.tar")
+                )
             with pytest.raises(SandboxArtifactError, match="not a container-snapshot"):
-                await sandbox.create(policy=_POLICY, container_snapshot="workspace-kind.tar")
+                await sandbox.create(
+                    SandboxCreateRequest(policy=_POLICY, container_snapshot="workspace-kind.tar")
+                )
 
     asyncio.run(check())
 
@@ -205,7 +210,7 @@ def test_container_snapshot_requires_running_execution(
         configured = PodmanBackend(connection=connection, image=image)
         store = LocalArtifactStore(tmp_path)
         async with Sandbox(backend=configured, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=_POLICY) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=_POLICY)) as instance:
                 handle = await instance.start(ExecutionRequest(argv=("/bin/true",)))
                 async for _ in handle.output():
                     pass
@@ -217,10 +222,12 @@ def test_container_snapshot_requires_running_execution(
             assert not await store.exists("late.tar")
             with pytest.raises(SandboxCapabilityError, match="quota"):
                 await sandbox.create(
-                    policy=SandboxPolicy(
-                        read_only_root=False,
-                        scratch_bytes=1048576,
-                        required_capabilities=(Capability.DISK_LIMIT,),
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(
+                            read_only_root=False,
+                            scratch_bytes=1048576,
+                            required_capabilities=(Capability.DISK_LIMIT,),
+                        )
                     )
                 )
 

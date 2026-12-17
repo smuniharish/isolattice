@@ -13,6 +13,7 @@ from isolattice import (
     NetworkAccess,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -44,14 +45,14 @@ async def main(connection: str, image: str, root: Path) -> None:
     )
     backend = PodmanBackend(connection=connection, image=image)
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", PROBE)))
         if result.exit_code != 0 or not result.termination.resources_released:
             raise RuntimeError("mounted execution or owned cleanup failed")
         print(result.stdout.decode(), end="")
         print("Host file unchanged:", not (data / "changed").exists())
         print("Size written to host:", (output / "size.txt").read_bytes().decode().strip())
-        async with await sandbox.create(policy=SandboxPolicy()) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance:
             isolated = await instance.run(ExecutionRequest(argv=("/sbin/ip", "route")))
         print("Default policy routes:", isolated.stdout.decode().strip() or "none")
 

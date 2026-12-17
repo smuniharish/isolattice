@@ -15,7 +15,14 @@ import json
 import math
 import random
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PythonExecutionRequest,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 TRAIN = """
 import json, math, random
@@ -65,10 +72,14 @@ async def main(connection: str, image: str, python: str) -> None:
     )
     async with (
         Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
-        trained = await instance.run(ExecutionRequest.python(TRAIN, interpreter=python))
-        exported = await instance.run(ExecutionRequest.python(EXPORT, interpreter=python))
+        trained = await instance.run(
+            ExecutionRequest.python(PythonExecutionRequest(TRAIN, interpreter=python))
+        )
+        exported = await instance.run(
+            ExecutionRequest.python(PythonExecutionRequest(EXPORT, interpreter=python))
+        )
     for result in (trained, exported):
         if result.exit_code != 0 or not result.termination.resources_released:
             raise RuntimeError(f"training step failed: {result.stderr.decode()}")

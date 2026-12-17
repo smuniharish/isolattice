@@ -11,10 +11,13 @@ import tempfile
 
 from isolattice import (
     Capability,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     ExecutionRequest,
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -40,7 +43,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         store = LocalArtifactStore(directory)
         async with (
             Sandbox(backend=backend, artifact_store=store) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(COUNTER)
             stream = handle.output()
@@ -49,14 +52,14 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                 seen += chunk.data
                 if b"\n5\n" in seen:
                     break
-            await handle.checkpoint("workspace.ckpt", leave_running=False)
+            await handle.checkpoint(CheckpointRequest("workspace.ckpt", leave_running=False))
             async for _ in stream:
                 pass
             report = await handle.cancel()
             if report is None or not report.resources_released:
                 raise RuntimeError("the checkpointed execution was not released")
             print("Checkpointed and stopped after the counter reached 5")
-            resumed = await instance.restore("workspace.ckpt")
+            resumed = await instance.restore(CheckpointRestoreRequest("workspace.ckpt"))
             async for _ in resumed.output():
                 pass
             result = await resumed.wait()

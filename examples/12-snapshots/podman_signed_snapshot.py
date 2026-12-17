@@ -12,6 +12,7 @@ from isolattice import (
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 from isolattice.signing import Ed25519ArtifactSigner, Ed25519ArtifactVerifier
@@ -34,7 +35,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
             trusted_artifact_verifiers={verifier.key_id: verifier},
             require_signed_artifacts=True,
         ) as sandbox:
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 await source.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", "printf signed-state > /workspace/state.txt")
@@ -47,7 +48,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                 print("Signature key ID:", manifest.signature.key_id)
 
             async with await sandbox.create(
-                policy=policy, workspace_snapshot="signed/workspace"
+                SandboxCreateRequest(policy=policy, workspace_snapshot="signed/workspace")
             ) as restored:
                 result = await restored.run(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/state.txt"))

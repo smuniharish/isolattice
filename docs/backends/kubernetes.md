@@ -50,6 +50,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -66,7 +67,7 @@ async def main() -> None:
         memory_bytes=64 * 1024**2,
     )
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "id -u")))
             print(result.stdout.decode(), end="")
 

@@ -45,7 +45,7 @@ reported as Podman, not as Docker Engine.
 ```python
 import asyncio
 
-from isolattice import DockerBackend, ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice import DockerBackend, ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
@@ -55,7 +55,7 @@ async def main() -> None:
     )
     policy = SandboxPolicy(memory_bytes=64 * 1024**2)
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "id -u")))
             print(result.stdout.decode(), end="")
 
@@ -88,7 +88,7 @@ volume, read-write, from the `local` driver. The volume root is made owned by UI
 65534 through a never-started helper container, and its ownership is read back before
 the instance is returned.
 
-`instance.snapshot(key)` and `Sandbox.create(workspace_snapshot=key)` stream the
+`instance.snapshot(key)` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` stream the
 volume through `docker cp` and a never-started helper container. The helper has no
 network, no capabilities, `no-new-privileges` and UID 65534, and it is removed
 after every transfer. Imported archives must pass Isolattice's workspace validation.
@@ -96,7 +96,7 @@ Every member is then re-owned by UID 65534 with set-ID and sticky bits cleared, 
 special files, absolute names and traversing names are rejected.
 
 `handle.snapshot_container(key)` pauses the running container, verifies that it is
-paused, writes `docker export` and resumes it. `Sandbox.create(container_snapshot=key)`
+paused, writes `docker export` and resumes it. `Sandbox.create(SandboxCreateRequest(container_snapshot=key))`
 imports the validated archive with `docker import` as an image labelled with the new
 sandbox, and runs every execution from it. Closing the instance removes the helper,
 the volume and the imported image, and verifies that each is gone.

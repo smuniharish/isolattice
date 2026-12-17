@@ -27,6 +27,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxStateError,
     _artifacts,
@@ -195,7 +196,7 @@ def test_snapshot_seals_and_restore_imports_a_verified_root(tmp_path: Path) -> N
         source = SnapshotSession()
         async with (
             _sandbox(source, store, tmp_path) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(_SLEEPER)
             await source.started.wait()
@@ -208,7 +209,7 @@ def test_snapshot_seals_and_restore_imports_a_verified_root(tmp_path: Path) -> N
         target = SnapshotSession()
         async with (
             _sandbox(target, store, tmp_path) as sandbox,
-            await sandbox.create(container_snapshot="roots/base"),
+            await sandbox.create(SandboxCreateRequest(container_snapshot="roots/base")),
         ):
             assert target.imported == [_root_tar()]
 
@@ -223,7 +224,7 @@ def test_snapshot_rejects_idle_executions_and_unsafe_engine_output(tmp_path: Pat
         session = SnapshotSession(_tar((_member("dev/null", tarfile.CHRTYPE), b"")))
         async with (
             _sandbox(session, store, tmp_path) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             finished = await instance.start(ExecutionRequest(argv=(_PYTHON, "-c", "pass")))
             async for _ in finished.output():
@@ -252,7 +253,7 @@ def test_default_sessions_fail_closed(tmp_path: Path) -> None:
         source = SnapshotSession()
         async with (
             _sandbox(source, store, tmp_path) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(_SLEEPER)
             await source.started.wait()
@@ -261,8 +262,8 @@ def test_default_sessions_fail_closed(tmp_path: Path) -> None:
         plain = FakeSession()
         async with _sandbox(plain, store, tmp_path) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="container snapshots"):
-                await sandbox.create(container_snapshot="root")
-            async with await sandbox.create() as instance:
+                await sandbox.create(SandboxCreateRequest(container_snapshot="root"))
+            async with await sandbox.create(SandboxCreateRequest()) as instance:
                 handle = await instance.start(_SLEEPER)
                 await plain.started.wait()
                 with pytest.raises(SandboxCapabilityError, match="container snapshots"):
@@ -270,7 +271,7 @@ def test_default_sessions_fail_closed(tmp_path: Path) -> None:
                 await handle.cancel()
         async with _sandbox(FakeSession(), None, tmp_path) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="artifact_store"):
-                await sandbox.create(container_snapshot="root")
+                await sandbox.create(SandboxCreateRequest(container_snapshot="root"))
 
     asyncio.run(check())
     assert not (store.root / "unsupported").exists()
@@ -282,14 +283,16 @@ def test_restore_rejects_tampered_or_mismatched_roots(tmp_path: Path) -> None:
     async def check() -> None:
         source = SnapshotSession()
         async with _sandbox(source, store, tmp_path) as sandbox:
-            async with await sandbox.create() as instance:
+            async with await sandbox.create(SandboxCreateRequest()) as instance:
                 handle = await instance.start(_SLEEPER)
                 await source.started.wait()
                 await handle.snapshot_container("root")
                 await handle.cancel()
             with pytest.raises(SandboxArtifactError, match="workspace-snapshot"):
                 await sandbox.create(
-                    policy=SandboxPolicy(workspace=True), workspace_snapshot="root"
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(workspace=True), workspace_snapshot="root"
+                    )
                 )
         with (store.root / "root").open("r+b") as file:
             file.seek(600)
@@ -297,7 +300,7 @@ def test_restore_rejects_tampered_or_mismatched_roots(tmp_path: Path) -> None:
         target = SnapshotSession()
         async with _sandbox(target, store, tmp_path) as sandbox:
             with pytest.raises(SandboxArtifactError, match="integrity"):
-                await sandbox.create(container_snapshot="root")
+                await sandbox.create(SandboxCreateRequest(container_snapshot="root"))
         assert target.imported == []
         assert target.closed == 1
 

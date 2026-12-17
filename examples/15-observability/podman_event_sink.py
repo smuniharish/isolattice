@@ -20,6 +20,7 @@ from isolattice import (
     ExecutionRequest,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxEvent,
     SandboxPolicy,
 )
@@ -71,7 +72,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         try:
             async with (
                 Sandbox(backend=backend, event_sink=sink) as sandbox,
-                await sandbox.create(policy=policy) as instance,
+                await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
                 result = await instance.run(
                     ExecutionRequest(argv=("/bin/sh", "-c", "echo observed"))

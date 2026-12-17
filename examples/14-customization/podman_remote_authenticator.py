@@ -26,6 +26,7 @@ from isolattice import (
     PodmanBackend,
     Sandbox,
     SandboxBackendError,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 from isolattice.remote import Authenticator, RemoteBackend, RemoteEndpoint, RemoteServer
@@ -65,7 +66,7 @@ async def rejected(url: str, token: str) -> bool:
     try:
         async with (
             Sandbox(backend=RemoteBackend([RemoteEndpoint(url, token)])) as sandbox,
-            await sandbox.create(policy=SandboxPolicy()),
+            await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())),
         ):
             return False
     except SandboxBackendError:
@@ -90,7 +91,7 @@ async def main(connection: str, image: str) -> None:
             backend = RemoteBackend([RemoteEndpoint(server.url, valid)])
             async with (
                 Sandbox(backend=backend) as sandbox,
-                await sandbox.create(policy=SandboxPolicy()) as instance,
+                await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
             ):
                 result = await instance.run(ExecutionRequest(argv=("/bin/echo", "signed:hello")))
             print(f"Remote output: {result.stdout.decode().strip()}")

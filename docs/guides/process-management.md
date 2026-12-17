@@ -11,7 +11,7 @@ executions, input, environment, working directory and concurrency.
 ## Lifecycle at a glance
 
 1. `Sandbox(backend=...)` owns one backend and its artifact store and event sink.
-2. `await sandbox.create(policy=...)` validates the policy with the backend and
+2. `await sandbox.create(SandboxCreateRequest(policy=...))` validates the policy with the backend and
    returns a `SandboxInstance`.
 3. Each `instance.run(...)` or `instance.start(...)` creates a **new** containment
    boundary for that execution. Only the optional workspace persists between
@@ -21,14 +21,14 @@ executions, input, environment, working directory and concurrency.
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
     backend = PodmanBackend(connection="podman-machine-default", image="localhost/tools:latest")
     policy = SandboxPolicy()
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
             print(result.exit_code, result.stdout)
 

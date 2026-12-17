@@ -58,6 +58,7 @@ from isolattice import (
     ExecutionRequest,
     ResourceBudget,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     WindowsAppContainerBackend,
 )
@@ -74,7 +75,7 @@ async def main() -> None:
         instance_budget=ResourceBudget(memory_bytes=256 * 1024**2),
     )
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=(PYTHON, "-I", "-c", "print('hello')"), cwd="/workspace")
             )
@@ -88,7 +89,7 @@ The environment contains only `SYSTEMROOT`, `LOCALAPPDATA` and explicit values;
 Windows points `TEMP` and `TMP` at the profile (and, on Windows on ARM, adds
 `PROCESSOR_ARCHITECTURE`). `cwd` `/workspace` addresses the
 workspace directory. `SandboxInstance.snapshot(key)` and
-`Sandbox.create(workspace_snapshot=key)` save and restore the workspace.
+`Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and restore the workspace.
 
 `prepare` rejects `network` other than `NONE`, `read_only_root=False` and
 `scratch_bytes`. Discovery and preparation run a real probe through the whole chain.
@@ -154,6 +155,7 @@ from isolattice import (
     ExecutionRequest,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
 )
@@ -168,7 +170,7 @@ async def main() -> None:
         process_limit=4,
     )
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=(r"C:\Windows\System32\cmd.exe", "/c", "echo hello"))
             )

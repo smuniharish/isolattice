@@ -10,6 +10,7 @@ from isolattice import (
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -24,7 +25,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         store = LocalArtifactStore(directory)
         key = "workspace.tar"
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", "echo 'state from run 1' > notes.txt"),
@@ -37,7 +38,9 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                 print(f"Second execution reads: {again.stdout.decode().strip()}")
                 manifest = await first.snapshot(key)
                 print(f"Snapshot sha256: {manifest.sha256[:16]}...")
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as second:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as second:
                 restored = await second.run(
                     ExecutionRequest(argv=("/bin/cat", "/workspace/notes.txt"))
                 )

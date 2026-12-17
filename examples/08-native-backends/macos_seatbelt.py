@@ -22,6 +22,7 @@ from isolattice import (
     MacOSSeatbeltBackend,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
 )
@@ -72,7 +73,7 @@ async def main(home: str) -> None:
         store = LocalArtifactStore(tempfile.mkdtemp(dir=directory))
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             key = "workspace.tar"
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 probe = await instance.run(
                     ExecutionRequest(argv=(_PYTHON, "-I", "-S", "-c", _PROBE, home, outside))
                 )
@@ -99,7 +100,9 @@ async def main(home: str) -> None:
                     ExecutionRequest(argv=("/bin/sh", "-c", "echo kept > result"), cwd="/workspace")
                 )
                 await instance.snapshot(key)
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as restored:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as restored:
                 result = await restored.run(
                     ExecutionRequest(argv=("/bin/cat", "result"), cwd="/workspace")
                 )
@@ -109,7 +112,9 @@ async def main(home: str) -> None:
 
             try:
                 await sandbox.create(
-                    policy=SandboxPolicy(required_capabilities=(Capability.MEMORY_LIMIT,))
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(required_capabilities=(Capability.MEMORY_LIMIT,))
+                    )
                 )
             except SandboxCapabilityError:
                 print("Required memory limit: rejected")

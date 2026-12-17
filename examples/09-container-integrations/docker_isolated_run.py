@@ -9,6 +9,7 @@ from isolattice import (
     ExecutionRequest,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -36,10 +37,12 @@ async def main(host: str, image: str, executable: str | None, allow_rootful: boo
         print("Qualification:", report.limitations[0])
         try:
             await sandbox.create(
-                policy=SandboxPolicy(
-                    workspace=True,
-                    scratch_bytes=16 * 1024 * 1024,
-                    required_capabilities=(Capability.DISK_LIMIT,),
+                SandboxCreateRequest(
+                    policy=SandboxPolicy(
+                        workspace=True,
+                        scratch_bytes=16 * 1024 * 1024,
+                        required_capabilities=(Capability.DISK_LIMIT,),
+                    )
                 )
             )
         except SandboxCapabilityError:
@@ -52,7 +55,7 @@ async def main(host: str, image: str, executable: str | None, allow_rootful: boo
             required_capabilities=(Capability.MEMORY_LIMIT, Capability.PROCESS_LIMIT),
             execution_timeout=120,
         )
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(
                     argv=("/bin/sh", "-c", PROBE),

@@ -25,7 +25,9 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
+    ShellExecutionRequest,
 )
 from isolattice.remote import (
     RemoteAdmission,
@@ -61,9 +63,11 @@ async def submit(url: str, token: str, policy: SandboxPolicy, code: str) -> str:
     backend = RemoteBackend([RemoteEndpoint(url, token)])
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
-        result = await instance.run(ExecutionRequest.shell(code, interpreter="/bin/sh"))
+        result = await instance.run(
+            ExecutionRequest.shell(ShellExecutionRequest(code, interpreter="/bin/sh"))
+        )
     if not result.termination.resources_released:
         raise RuntimeError("the remote execution was not released")
     return result.stdout.decode().strip()

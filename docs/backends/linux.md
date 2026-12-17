@@ -46,7 +46,13 @@ scripts/linux/isolattice-delegated-run.sh python3 app.py
 import asyncio
 import os
 
-from isolattice import ExecutionRequest, LinuxNamespaceBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    LinuxNamespaceBackend,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 
 async def main() -> None:
@@ -57,7 +63,7 @@ async def main() -> None:
         scratch_bytes=8 * 1024**2,
     )
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "id -u")))
             print(result.stdout.decode(), end="")  # 65534
 
@@ -86,7 +92,7 @@ Each execution has its own cgroup leaf below a per-instance parent. `memory_byte
 through the tmpfs `nr_inodes` option. Termination writes `cgroup.kill` and waits for
 `populated 0` before removing the leaf.
 
-`SandboxInstance.snapshot(key)` and `Sandbox.create(workspace_snapshot=key)` save and
+`SandboxInstance.snapshot(key)` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and
 restore the workspace; see [snapshots](../guides/snapshots.md).
 
 `prepare` rejects `network` other than `NONE`, `read_only_root=False`, a required

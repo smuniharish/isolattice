@@ -23,7 +23,7 @@ architectural contract.
 | Pools and supervision | `SandboxPool`, `RestartPolicy`, `run_supervised`, `SupervisedResult`, `FailedAttempt` |
 | Configuration and resolution | `PolicyValidator`, `BaselinePolicyValidator`, `ConfigurationProvider`, `MappingConfigurationProvider`, `TomlConfigurationProvider`, `policy_from_mapping`, `BackendResolver`, `CapabilityResolver`, `Candidate`, `select_backend` |
 | Contracts | `ExtensionPoint`, `CONTRACT_VERSION`, `extension_points`, `load_trusted_plugin` |
-| Policy and requests | `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest` |
+| Policy and requests | `SandboxCreateRequest`, `SandboxPolicy`, `TerminationPolicy`, `ResourceBudget`, `NetworkAccess`, `EgressRule`, `BindMount`, `ExecutionRequest`, `ShellExecutionRequest`, `PythonExecutionRequest` |
 | Results and reports | `ExecutionResult`, `OutputChunk`, `TerminationReport`, `BackendReport`, `Capability`, `CapabilityState`, `CapabilityEvidence` |
 | Backends | `PodmanBackend`, `DockerBackend`, `KubernetesBackend`, `LinuxNamespaceBackend`, `MacOSSeatbeltBackend`, `WindowsJobBackend`, `WindowsAppContainerBackend` |
 | Backend extension | `Backend`, `BackendSession`, `Boundary` |
@@ -54,9 +54,7 @@ Sandbox(*, backend: Backend, artifact_store: ArtifactStore | None = None,
   async __aenter__() / __aexit__()
   async discover() -> tuple[BackendReport, ...]
   diagnostics() -> SandboxDiagnostics
-  async create(*, policy: SandboxPolicy | None = None,
-               workspace_snapshot: str | None = None,
-               container_snapshot: str | None = None) -> SandboxInstance
+  async create(request: SandboxCreateRequest) -> SandboxInstance
   async close() -> None
 
 SandboxInstance
@@ -68,8 +66,7 @@ SandboxInstance
   async start(request: ExecutionRequest) -> ExecutionHandle
   async run(request: ExecutionRequest) -> ExecutionResult
   async snapshot(key: str) -> ArtifactManifest
-  async restore(key: str, *, timeout: float | None = None,
-                keep_connections: bool = False) -> ExecutionHandle
+  async restore(request: CheckpointRestoreRequest) -> ExecutionHandle
   async stop() -> tuple[TerminationReport, ...]
   async kill() -> tuple[TerminationReport, ...]
   async close() -> None
@@ -82,7 +79,7 @@ ExecutionHandle
   paused: bool
   async pause() -> None
   async resume() -> None
-  async checkpoint(key: str) -> ArtifactManifest
+  async checkpoint(request: CheckpointRequest) -> ArtifactManifest
   async snapshot_container(key: str) -> ArtifactManifest
 
 SandboxPool(sandbox: Sandbox, *, size: int, policy: SandboxPolicy | None = None,
@@ -99,8 +96,9 @@ RestartPolicy(*, max_restarts: int = 3, initial_delay: float = 0.5,
               max_delay: float = 30, multiplier: float = 2,
               restart_exit_codes: frozenset[int] | None = None,
               restart_on_timeout: bool = True)
-async run_supervised(runner: SandboxInstance | SandboxPool, request: ExecutionRequest, *,
-                     restart: RestartPolicy | None = None) -> SupervisedResult
+SupervisedExecutionRequest(runner: SandboxInstance | SandboxPool, execution: ExecutionRequest,
+                           restart: RestartPolicy | None = None)
+async run_supervised(request: SupervisedExecutionRequest) -> SupervisedResult
 
 Sandbox(..., policy_validators: Sequence[PolicyValidator] = ())
 PolicyValidator.validate(policy: SandboxPolicy) -> None          # raise to refuse
@@ -118,8 +116,8 @@ async select_backend(policy, backends: Sequence[Backend], *,
 load_trusted_plugin(reference: str, *, base: type[T], trusted: Collection[str]) -> type[T]
 ```
 
-`Sandbox` defaults `event_sink` to `LoggingEventSink()` and `policy` to
-`SandboxPolicy()`. `policy_validators` run in order in `create()` before any
+`Sandbox` defaults `event_sink` to `LoggingEventSink()`. `SandboxCreateRequest()`
+selects the default `SandboxPolicy()` with no snapshots. `policy_validators` run in order in `create()` before any
 backend work; they can only refuse a policy, never bypass backend enforcement.
 Artifact operations fail with `SandboxCapabilityError` when no
 `artifact_store` was given. When `require_signed_artifacts=True`, restore rejects
@@ -145,13 +143,19 @@ TerminationPolicy(attempts=3, graceful_timeout=5.0, force_timeout=2.0,
                   verification_interval=0.5, retry_delay=1.0,
                   total_timeout=60.0, cleanup_deadline=90.0)
 ResourceBudget(memory_bytes=None, cpu_cores=None, process_limit=None)
+SandboxCreateRequest(*, policy=None, workspace_snapshot=None, container_snapshot=None)
+CheckpointRequest(key, leave_running=True)
+CheckpointRestoreRequest(key, timeout=None, keep_connections=False)
 ExecutionRequest(argv: tuple[str, ...], stdin: bytes | None = None,
                  environment: Mapping[str, str] = {}, cwd="/", timeout: float | None = None)
-ExecutionRequest.shell(script, *args, interpreter="/bin/sh", stdin=None,
-                       environment={}, cwd="/", timeout=None) -> ExecutionRequest
-ExecutionRequest.python(source, *args, interpreter="python3", stdin=None,
-                        environment={}, cwd="/", timeout=None) -> ExecutionRequest
-inherit_environment(*names: str, source: Mapping[str, str], required=True) -> dict[str, str]
+ShellExecutionRequest(script, *, args=(), interpreter="/bin/sh", stdin=None,
+                      environment={}, cwd="/", timeout=None)
+PythonExecutionRequest(source, *, args=(), interpreter="python3", stdin=None,
+                        environment={}, cwd="/", timeout=None)
+ExecutionRequest.shell(request: ShellExecutionRequest) -> ExecutionRequest
+ExecutionRequest.python(request: PythonExecutionRequest) -> ExecutionRequest
+EnvironmentInheritanceRequest(names: tuple[str, ...], source: Mapping[str, str], required=True)
+inherit_environment(request: EnvironmentInheritanceRequest) -> dict[str, str]
 ExecutionResult(sandbox_id, execution_id, exit_code, stdout, stderr,
                 stdout_truncated, stderr_truncated, duration, termination)
 OutputChunk(stream: "stdout" | "stderr", data: bytes)
@@ -173,8 +177,9 @@ ArtifactSignature(algorithm, key_id, value)
 - `ExecutionRequest.shell()` builds `(interpreter, "-c", script, "isolattice-script",
   *args)`, so extra arguments reach the script as `$1`, `$2`, ... and are never
   re-parsed. `ExecutionRequest.python()` builds `(interpreter, "-I", "-c", source,
-  *args)`; `-I` ignores `PYTHON*` variables and the user site directory. Both reuse
-  every `ExecutionRequest` validation rule.
+  *args)`; `-I` ignores `PYTHON*` variables and the user site directory. Both request
+  models copy arguments and environment variables and share `ExecutionRequest`'s
+  validation rules. Wrong types raise `TypeError`; invalid values raise `ValueError`.
 - Host inheritance is opt-in and explicit: `inherit_environment()` copies only the
   named variables from a caller-supplied mapping (usually `os.environ`), rejects
   wildcards and repeated names, and raises when a required variable is missing.
@@ -202,14 +207,14 @@ ArtifactSignature(algorithm, key_id, value)
 ```python
 import asyncio
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 
 async def main() -> None:
     backend = PodmanBackend(connection="isolattice-rootless", image="docker.io/library/alpine:3.22")
     policy = SandboxPolicy()
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(ExecutionRequest(argv=("echo", "hello")))
             print(result.exit_code, result.stdout, result.termination.state)
 

@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -305,11 +306,25 @@ def test_notebook_runner_counts_only_the_imports_of_its_notebook(
         ROOT / "tests", tmp_path / "tests", ignore=shutil.ignore_patterns("__pycache__")
     )
     notebook = tmp_path / "examples" / "16-framework-integrations" / "isolattice_notebook.ipynb"
-    source = notebook.read_text(encoding="utf-8")
-    assert "from isolattice import" in source
-    notebook.write_text(
-        source.replace("from isolattice import", f"{replacement} #"), encoding="utf-8"
-    )
+    document = json.loads(notebook.read_text(encoding="utf-8"))
+    imports = [
+        cell
+        for cell in document["cells"]
+        if cell["cell_type"] == "code"
+        and "".join(cell["source"]).startswith("from isolattice import (")
+    ]
+    assert len(imports) == 1
+    lines = imports[0]["source"]
+    end = lines.index(")\n")
+    lines[: end + 1] = [replacement + "\n"]
+    for cell in document["cells"]:
+        if cell["cell_type"] == "code":
+            cell["source"] = [
+                line
+                for line in cell["source"]
+                if line != "from isolattice import SandboxTimeoutError\n"
+            ]
+    notebook.write_text(json.dumps(document), encoding="utf-8")
     validator = RepositoryValidator(tmp_path)
     validator.documents()
     validator.coverage()

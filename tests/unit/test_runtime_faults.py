@@ -14,6 +14,8 @@ import pytest
 
 from isolattice import (
     ArtifactManifest,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     EventKind,
     EventSink,
     ExecutionHandle,
@@ -22,6 +24,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxBackendError,
+    SandboxCreateRequest,
     SandboxEvent,
     SandboxExecutionError,
     SandboxPolicy,
@@ -382,10 +385,10 @@ def test_store_returning_no_manifest_is_rejected(tmp_path: Path) -> None:
             Sandbox(
                 backend=FakeBackend(FakeSession()), artifact_store=store, staging_directory=staging
             ) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxArtifactError, match="no ArtifactManifest"):
-                await instance.restore("k")
+                await instance.restore(CheckpointRestoreRequest("k"))
 
     asyncio.run(check())
     assert list(staging.iterdir()) == []
@@ -411,7 +414,7 @@ def test_backend_cannot_replace_an_owned_boundary() -> None:
         session = _ReplacingSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxBackendError, match="replace an owned"):
                 await instance.run(request("pass"))
@@ -450,7 +453,7 @@ def test_late_cleanup_without_a_boundary_reports_the_execution() -> None:
         session = _UnregisteredStall()
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.2))
         sandbox = Sandbox(backend=FakeBackend(session), event_sink=sink)
-        instance = await sandbox.create(policy=policy)
+        instance = await sandbox.create(SandboxCreateRequest(policy=policy))
         handle = await instance.start(request(_SLEEP))
         await session.registered.wait()
         with pytest.raises(TerminationVerificationError) as raised:
@@ -490,7 +493,7 @@ def test_failed_or_cancelled_late_cleanup_is_reported(outcome: str) -> None:
         session = _FailingLateTermination("terminate")
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.2))
         sandbox = Sandbox(backend=FakeBackend(session), event_sink=sink)
-        instance = await sandbox.create(policy=policy)
+        instance = await sandbox.create(SandboxCreateRequest(policy=policy))
         handle = await instance.start(request(_SLEEP))
         await session.started.wait()
         with pytest.raises((TerminationVerificationError, BaseExceptionGroup)):
@@ -518,7 +521,7 @@ def test_stdin_rejected_by_the_workload_is_reported() -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=FakeBackend(FakeSession())) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxExecutionError, match="closed stdin"):
                 await instance.run(
@@ -556,7 +559,7 @@ def test_attach_processes_must_provide_their_pipes(missing: str, message: str) -
         session = _PipelessSession(missing)
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxBackendError, match=message):
                 await instance.run(request("import sys; sys.stdin.read()", stdin=b"in"))
@@ -599,7 +602,7 @@ def test_cleanup_failures_are_all_retained(monkeypatch: pytest.MonkeyPatch) -> N
     async def check() -> None:
         session = _StdinCloseFails()
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(request(_SLEEP, stdin=b""))
         await session.started.wait()
         with pytest.raises(BaseExceptionGroup) as raised:
@@ -634,7 +637,7 @@ def test_output_pipes_that_never_close_are_bounded(monkeypatch: pytest.MonkeyPat
     async def check() -> None:
         session = _OpenPipeSession()
         async with Sandbox(backend=FakeBackend(session)) as sandbox:
-            instance = await sandbox.create()
+            instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
             with pytest.raises(SandboxBackendError, match="did not close"):
@@ -651,7 +654,7 @@ def test_owner_task_cancellation_stops_and_cleans_up() -> None:
         session = FakeSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
@@ -670,7 +673,7 @@ def test_cancellation_during_cleanup_of_a_finished_workload_is_reported() -> Non
         session.terminate_gate = asyncio.Event()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request("pass"))
             async for _ in handle.output():
@@ -702,7 +705,7 @@ def test_completion_without_a_termination_report_is_a_backend_error() -> None:
     async def check() -> None:
         session = _ReportlessSession()
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(SandboxBackendError, match="verified termination report"):
             await instance.run(request("pass"))
         with pytest.raises(BaseExceptionGroup):
@@ -719,7 +722,7 @@ def test_cancelled_wait_stops_the_execution_and_keeps_cleanup_errors() -> None:
         session = FakeSession()
         session.fail_termination = True
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(request(_SLEEP))
         await session.started.wait()
         waiter = asyncio.create_task(handle.wait())
@@ -740,7 +743,7 @@ def test_cancelled_run_keeps_cleanup_errors() -> None:
         session = FakeSession()
         session.fail_termination = True
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         runner = asyncio.create_task(instance.run(request(_SLEEP)))
         await session.started.wait()
         runner.cancel()
@@ -759,9 +762,9 @@ def test_instance_and_owner_state_guards() -> None:
         session = FakeSession()
         sandbox = Sandbox(backend=FakeBackend(session))
         with pytest.raises(TypeError, match="SandboxPolicy"):
-            await sandbox.create(policy={})  # pyrefly: ignore[bad-argument-type]
+            await sandbox.create(SandboxCreateRequest(policy={}))  # pyrefly: ignore[bad-argument-type]
         instance = await sandbox.create(
-            policy=SandboxPolicy(workspace=False, max_concurrent_executions=1)
+            SandboxCreateRequest(policy=SandboxPolicy(workspace=False, max_concurrent_executions=1))
         )
         with pytest.raises(TypeError, match="ExecutionRequest"):
             await instance.start(("python",))  # pyrefly: ignore[bad-argument-type]
@@ -779,7 +782,7 @@ def test_instance_and_owner_state_guards() -> None:
         with pytest.raises(SandboxStateError, match="closed"):
             await sandbox.discover()
         with pytest.raises(SandboxStateError, match="closed"):
-            await sandbox.create()
+            await sandbox.create(SandboxCreateRequest())
 
     asyncio.run(check())
 
@@ -797,18 +800,20 @@ def test_restore_respects_instance_state_and_concurrency(tmp_path: Path) -> None
         async with Sandbox(
             backend=FakeBackend(session), artifact_store=store, staging_directory=staging
         ) as sandbox:
-            instance = await sandbox.create(policy=SandboxPolicy(max_concurrent_executions=1))
+            instance = await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(max_concurrent_executions=1))
+            )
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
-            await handle.checkpoint("run")
+            await handle.checkpoint(CheckpointRequest("run"))
             with pytest.raises(SandboxStateError, match="concurrency"):
-                await instance.restore("run")
+                await instance.restore(CheckpointRestoreRequest("run"))
             with pytest.raises(SandboxStateError, match="concurrency"):
                 await instance.start(request("pass"))
             await handle.cancel(force=True)
             await instance.close()
             with pytest.raises(SandboxStateError, match="not accepting"):
-                await instance.restore("run")
+                await instance.restore(CheckpointRestoreRequest("run"))
             instance.policy = SandboxPolicy(workspace=True)
             with pytest.raises(SandboxStateError, match="not ready for a snapshot"):
                 await instance.snapshot("late")
@@ -833,7 +838,7 @@ def test_event_sink_failures_are_logged_not_raised(caplog: pytest.LogCaptureFixt
     async def check() -> None:
         async with (
             Sandbox(backend=FakeBackend(FakeSession()), event_sink=FailingSink()) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             result = await instance.run(request("pass"))
             assert result.exit_code == 0
@@ -853,7 +858,7 @@ def test_body_and_cleanup_failures_are_combined() -> None:
         async def failing_body() -> None:
             async with (
                 Sandbox(backend=FakeBackend(session)) as sandbox,
-                await sandbox.create() as instance,
+                await sandbox.create(SandboxCreateRequest()) as instance,
             ):
                 handles.append(await instance.start(request(_SLEEP)))
                 await session.started.wait()

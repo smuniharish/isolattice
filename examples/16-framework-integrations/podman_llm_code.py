@@ -16,7 +16,9 @@ import os
 from isolattice import (
     ExecutionRequest,
     PodmanBackend,
+    PythonExecutionRequest,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
 )
@@ -45,9 +47,11 @@ GENERATED = {
 
 async def evaluate(sandbox: Sandbox, python: str, source: str) -> str:
     policy = SandboxPolicy(memory_bytes=128 * 1024 * 1024, process_limit=16, execution_timeout=5)
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         try:
-            result = await instance.run(ExecutionRequest.python(source, interpreter=python))
+            result = await instance.run(
+                ExecutionRequest.python(PythonExecutionRequest(source, interpreter=python))
+            )
         except SandboxTimeoutError as error:
             if error.report is None or not error.report.resources_released:
                 raise

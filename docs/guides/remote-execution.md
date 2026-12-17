@@ -219,7 +219,7 @@ put secrets in the evidence.
 ## Connect a client
 
 ```python
-from isolattice import ExecutionRequest, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest, SandboxPolicy
 from isolattice.remote import RemoteBackend, RemoteEndpoint
 
 endpoint = RemoteEndpoint(
@@ -231,7 +231,7 @@ endpoint = RemoteEndpoint(
 )
 async with (
     Sandbox(backend=RemoteBackend([endpoint])) as sandbox,
-    await sandbox.create(policy=SandboxPolicy()) as instance,
+    await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
 ):
     result = await instance.run(ExecutionRequest(argv=("/bin/echo", "hello")))
 ```
@@ -303,8 +303,8 @@ class NoNetwork(RemoteAdmission):
   the server host; a policy that requires them, or has any `mounts`, is rejected,
   so a client can never mount the server's host paths.
 - Checkpoints are carried, bounded at 16 GiB. To move a running workload, call
-  `checkpoint(key, leave_running=False)` in a session on one server and
-  `restore(key)` in a session on another; the receiving server refuses an
+  `checkpoint(CheckpointRequest(key, leave_running=False))` in a session on one
+  server and `restore(CheckpointRestoreRequest(key))` on another; the receiving server refuses an
   incompatible recorded environment. Established TCP connections are closed with
   crun and make the checkpoint fail with runc (see [checkpoints](checkpoints.md)).
 - Crash reconciliation needs `Backend.reconcile_recoverable`, implemented for

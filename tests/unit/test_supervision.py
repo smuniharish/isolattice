@@ -20,10 +20,12 @@ from isolattice import (
     RestartPolicy,
     Sandbox,
     SandboxBackendError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxPool,
     SandboxStateError,
     SandboxTimeoutError,
+    SupervisedExecutionRequest,
     TerminationVerificationError,
     run_supervised,
 )
@@ -210,12 +212,14 @@ def test_supervisor_restarts_failed_exits_with_backoff_events(tmp_path: Path) ->
         events = RecordingEventSink()
         async with (
             Sandbox(backend=SessionFactory(), event_sink=events) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             supervised = await run_supervised(
-                instance,
-                request(_counter(tmp_path / "count", failures=2)),
-                restart=RestartPolicy(initial_delay=0.01, multiplier=3),
+                SupervisedExecutionRequest(
+                    instance,
+                    request(_counter(tmp_path / "count", failures=2)),
+                    restart=RestartPolicy(initial_delay=0.01, multiplier=3),
+                )
             )
         assert supervised.result.exit_code == 0
         assert [(attempt.exit_code, attempt.timed_out) for attempt in supervised.restarts] == [
@@ -239,19 +243,23 @@ def test_supervisor_stops_when_restarts_are_exhausted_or_not_requested(tmp_path:
     async def check() -> None:
         async with (
             Sandbox(backend=SessionFactory()) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             exhausted = await run_supervised(
-                instance,
-                request(_counter(tmp_path / "a", failures=99, code=5)),
-                restart=RestartPolicy(max_restarts=2, initial_delay=0),
+                SupervisedExecutionRequest(
+                    instance,
+                    request(_counter(tmp_path / "a", failures=99, code=5)),
+                    restart=RestartPolicy(max_restarts=2, initial_delay=0),
+                )
             )
             other = await run_supervised(
-                instance,
-                request(_counter(tmp_path / "b", failures=99, code=5)),
-                restart=RestartPolicy(initial_delay=0, restart_exit_codes=frozenset({7})),
+                SupervisedExecutionRequest(
+                    instance,
+                    request(_counter(tmp_path / "b", failures=99, code=5)),
+                    restart=RestartPolicy(initial_delay=0, restart_exit_codes=frozenset({7})),
+                )
             )
-            succeeded = await run_supervised(instance, request("pass"))
+            succeeded = await run_supervised(SupervisedExecutionRequest(instance, request("pass")))
         assert (exhausted.result.exit_code, len(exhausted.restarts)) == (5, 2)
         assert (other.result.exit_code, other.restarts) == (5, ())
         assert (succeeded.result.exit_code, succeeded.restarts) == (0, ())
@@ -265,20 +273,24 @@ def test_supervisor_restarts_verified_timeouts_then_raises() -> None:
         events = RecordingEventSink()
         async with (
             Sandbox(backend=SessionFactory(), event_sink=events) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await run_supervised(
-                    instance,
-                    request("import time; time.sleep(30)", timeout=0.3),
-                    restart=RestartPolicy(max_restarts=1, initial_delay=0),
+                    SupervisedExecutionRequest(
+                        instance,
+                        request("import time; time.sleep(30)", timeout=0.3),
+                        restart=RestartPolicy(max_restarts=1, initial_delay=0),
+                    )
                 )
             assert raised.value.report is not None
             with pytest.raises(SandboxTimeoutError):
                 await run_supervised(
-                    instance,
-                    request("import time; time.sleep(30)", timeout=0.3),
-                    restart=RestartPolicy(initial_delay=0, restart_on_timeout=False),
+                    SupervisedExecutionRequest(
+                        instance,
+                        request("import time; time.sleep(30)", timeout=0.3),
+                        restart=RestartPolicy(initial_delay=0, restart_on_timeout=False),
+                    )
                 )
         restarting = [
             event for event in events.events if event.kind is EventKind.EXECUTION_RESTARTING
@@ -296,10 +308,12 @@ def test_uncertain_termination_is_never_restarted() -> None:
         events = RecordingEventSink()
         backend = SessionFactory()
         sandbox = Sandbox(backend=backend, event_sink=events)
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         backend.sessions[0].fail_termination = True
         with pytest.raises(TerminationVerificationError):
-            await run_supervised(instance, request("import sys; sys.exit(1)"))
+            await run_supervised(
+                SupervisedExecutionRequest(instance, request("import sys; sys.exit(1)"))
+            )
         assert backend.sessions[0].terminations == 1
         assert EventKind.EXECUTION_RESTARTING not in {event.kind for event in events.events}
         with pytest.raises(BaseExceptionGroup):
@@ -313,9 +327,11 @@ def test_supervisor_over_a_pool_continues_on_a_replacement(tmp_path: Path) -> No
         backend = SessionFactory()
         async with Sandbox(backend=backend) as sandbox, SandboxPool(sandbox, size=1) as pool:
             supervised = await run_supervised(
-                pool,
-                request(_counter(tmp_path / "count", failures=1)),
-                restart=RestartPolicy(initial_delay=0),
+                SupervisedExecutionRequest(
+                    pool,
+                    request(_counter(tmp_path / "count", failures=1)),
+                    restart=RestartPolicy(initial_delay=0),
+                )
             )
         assert (supervised.result.exit_code, len(supervised.restarts)) == (0, 1)
 
@@ -324,13 +340,18 @@ def test_supervisor_over_a_pool_continues_on_a_replacement(tmp_path: Path) -> No
 
 def test_supervisor_validates_arguments() -> None:
     async def check() -> None:
-        async with Sandbox(backend=SessionFactory()) as sandbox, await sandbox.create() as instance:
+        async with (
+            Sandbox(backend=SessionFactory()) as sandbox,
+            await sandbox.create(SandboxCreateRequest()) as instance,
+        ):
             with pytest.raises(TypeError, match="runner"):
-                await run_supervised(object(), request("pass"))  # type: ignore[arg-type]
+                await run_supervised(SupervisedExecutionRequest(object(), request("pass")))  # type: ignore[arg-type]
             with pytest.raises(TypeError, match="ExecutionRequest"):
-                await run_supervised(instance, ("x",))  # type: ignore[arg-type]
+                await run_supervised(SupervisedExecutionRequest(instance, ("x",)))  # type: ignore[arg-type]
             with pytest.raises(TypeError, match="RestartPolicy"):
-                await run_supervised(instance, request("pass"), restart=3)  # type: ignore[arg-type]
+                await run_supervised(
+                    SupervisedExecutionRequest(instance, request("pass"), restart=3)  # type: ignore[arg-type]
+                )
 
     asyncio.run(check())
 

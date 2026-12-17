@@ -25,6 +25,8 @@ from isolattice import (
     PolicyValidator,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
+    ShellExecutionRequest,
     TomlConfigurationProvider,
     load_trusted_plugin,
     select_backend,
@@ -82,12 +84,14 @@ async def main(connection: str, image: str) -> None:
 
     async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
         try:
-            await sandbox.create(policy=loose)
+            await sandbox.create(SandboxCreateRequest(policy=loose))
         except SandboxCapabilityError as error:
             print(f"Loose policy refused by the baseline: {'read-only' in str(error)}")
-        async with await sandbox.create(policy=untrusted) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=untrusted)) as instance:
             result = await instance.run(
-                ExecutionRequest.shell("echo baseline-checked", interpreter="/bin/sh")
+                ExecutionRequest.shell(
+                    ShellExecutionRequest("echo baseline-checked", interpreter="/bin/sh")
+                )
             )
         print(f"Output: {result.stdout.decode().strip()}")
         print(f"Termination: {result.termination.state}")

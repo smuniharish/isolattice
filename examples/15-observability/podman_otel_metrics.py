@@ -8,7 +8,7 @@ import asyncio
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader, Sum
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxCreateRequest, SandboxPolicy
 from isolattice.otel import OpenTelemetryMetricsEventSink
 
 _METRIC_NAME = "isolattice.lifecycle.events"
@@ -49,7 +49,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
     try:
         async with (
             Sandbox(backend=backend, event_sink=sink) as sandbox,
-            await sandbox.create(policy=SandboxPolicy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "echo observed")))
             if result.exit_code != 0:

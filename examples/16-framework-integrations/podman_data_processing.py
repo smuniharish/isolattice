@@ -18,7 +18,15 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from isolattice import BindMount, ExecutionRequest, PodmanBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    BindMount,
+    ExecutionRequest,
+    PodmanBackend,
+    PythonExecutionRequest,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 
 ROWS = [
     ("north", "widget", 4, 2.50),
@@ -69,9 +77,11 @@ async def main(connection: str, image: str, python: str, root: Path) -> None:
     )
     async with (
         Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
-        await sandbox.create(policy=policy) as instance,
+        await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
     ):
-        result = await instance.run(ExecutionRequest.python(AGGREGATE, interpreter=python))
+        result = await instance.run(
+            ExecutionRequest.python(PythonExecutionRequest(AGGREGATE, interpreter=python))
+        )
     if result.exit_code != 0 or not result.termination.resources_released:
         raise RuntimeError(f"aggregation failed: {result.stderr.decode()}")
     summary = json.loads((output / "summary.json").read_text())

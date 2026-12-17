@@ -17,6 +17,7 @@ from isolattice import (
     LocalArtifactStore,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxInstance,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -171,7 +172,7 @@ def test_real_restricted_execution_io_and_cleanup(
                     assert state is CapabilityState.UNSUPPORTED
                 else:
                     assert state is not CapabilityState.UNSUPPORTED
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 result = await instance.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", script),
@@ -233,7 +234,7 @@ def test_real_kernel_limits_and_scratch_are_enforced(docker_config: DockerConfig
         )
         async with (
             Sandbox(backend=backend_for(docker_config)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", script)))
         output = result.stdout.decode()
@@ -263,12 +264,12 @@ def test_scratch_inode_count_is_capped(docker_config: DockerConfig) -> None:
         if (await configured._probe()).podman:
             async with Sandbox(backend=configured) as sandbox:
                 with pytest.raises(SandboxCapabilityError, match="inode count"):
-                    await sandbox.create(policy=policy)
+                    await sandbox.create(SandboxCreateRequest(policy=policy))
             assert await labelled_containers(docker_config) == before
             return
         async with (
             Sandbox(backend=configured) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", INODE_FILL)))
         assert result.exit_code == 0, result.stderr
@@ -292,7 +293,7 @@ def test_prelude_rejects_unexpected_kernel_state_and_cleans_up(
         policy = SandboxPolicy(execution_timeout=120, termination=fast_termination())
         async with (
             Sandbox(backend=backend_for(docker_config)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             monkeypatch.setattr(docker._Limits, "checks", root_expected)
             with pytest.raises(SandboxCapabilityError, match="prelude"):
@@ -307,7 +308,7 @@ def test_real_timeout_reports_verified_cleanup(docker_config: DockerConfig) -> N
         policy = SandboxPolicy(execution_timeout=20, termination=fast_termination())
         async with (
             Sandbox(backend=backend_for(docker_config)) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await instance.run(
@@ -332,7 +333,7 @@ def test_real_pause_freezes_and_termination_cleans_up_a_paused_container(
             if report.capabilities[Capability.PAUSE].state is not CapabilityState.SUPPORTED:
                 pytest.fail(f"pause unsupported: {report.capabilities[Capability.PAUSE]}")
             policy = SandboxPolicy(execution_timeout=120, termination=fast_termination())
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 terminated = await pause_resume_and_cancel_paused(instance)
         assert terminated is not None
         assert terminated.state == "terminated"
@@ -359,9 +360,9 @@ def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
             (report,) = await sandbox.discover()
             if "Podman" in report.limitations[-1]:
                 with pytest.raises(SandboxCapabilityError, match="native Podman backend"):
-                    await sandbox.create(policy=policy)
+                    await sandbox.create(SandboxCreateRequest(policy=policy))
                 return
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 setup = await first.run(
                     ExecutionRequest(
                         argv=(
@@ -399,9 +400,11 @@ def test_real_workspace_persists_snapshots_and_restores_without_leftovers(
                 async for _ in stream:
                     pass
             async with await sandbox.create(
-                policy=SandboxPolicy(workspace=True, execution_timeout=120),
-                workspace_snapshot="workspace",
-                container_snapshot="root",
+                SandboxCreateRequest(
+                    policy=SandboxPolicy(workspace=True, execution_timeout=120),
+                    workspace_snapshot="workspace",
+                    container_snapshot="root",
+                )
             ) as second:
                 restored = await second.run(
                     ExecutionRequest(
@@ -449,7 +452,7 @@ def test_unsupported_policies_fail_closed(docker_config: DockerConfig) -> None:
                 ),
             ):
                 with pytest.raises(SandboxCapabilityError):
-                    await sandbox.create(policy=policy)
+                    await sandbox.create(SandboxCreateRequest(policy=policy))
 
     asyncio.run(check())
 

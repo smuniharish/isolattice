@@ -47,7 +47,13 @@ import asyncio
 import os
 import sys
 
-from isolattice import ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    MacOSSeatbeltBackend,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxPolicy,
+)
 from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
 
 PREFIX = os.path.realpath(sys.base_prefix)
@@ -57,7 +63,9 @@ PYTHON = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
 async def main() -> None:
     backend = MacOSSeatbeltBackend(read_only_paths=(*DEFAULT_READ_ONLY_PATHS, PREFIX))
     async with Sandbox(backend=backend) as sandbox:
-        async with await sandbox.create(policy=SandboxPolicy(workspace=True)) as instance:
+        async with await sandbox.create(
+            SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
+        ) as instance:
             result = await instance.run(
                 ExecutionRequest(
                     argv=(PYTHON, "-I", "-c", "print(2 + 2)"),
@@ -109,7 +117,7 @@ reports itself unavailable.
 lie under the read-only paths. Workspace files cannot be executed directly, but an
 interpreter can run them as scripts.
 
-`SandboxInstance.snapshot(key)` and `Sandbox.create(workspace_snapshot=key)` save and
+`SandboxInstance.snapshot(key)` and `Sandbox.create(SandboxCreateRequest(workspace_snapshot=key))` save and
 restore the workspace; see [snapshots](../guides/snapshots.md).
 
 ### Capabilities

@@ -13,7 +13,15 @@ import argparse
 import asyncio
 import json
 
-from isolattice import ExecutionRequest, PodmanBackend, Sandbox, SandboxInstance, SandboxPolicy
+from isolattice import (
+    ExecutionRequest,
+    PodmanBackend,
+    PythonExecutionRequest,
+    Sandbox,
+    SandboxCreateRequest,
+    SandboxInstance,
+    SandboxPolicy,
+)
 
 JOBS = {
     "square": "import sys; print(int(sys.argv[1]) ** 2)",
@@ -39,7 +47,9 @@ async def handle_client(
             reply = {"error": "refused"}
         else:
             result = await instance.run(
-                ExecutionRequest.python(source, argument, interpreter=python, timeout=30)
+                ExecutionRequest.python(
+                    PythonExecutionRequest(source, args=(argument,), interpreter=python, timeout=30)
+                )
             )
             reply = {
                 "output": result.stdout.decode().strip(),
@@ -69,7 +79,9 @@ async def main(connection: str, image: str, python: str) -> None:
     backend = PodmanBackend(connection=connection, image=image)
     async with (
         Sandbox(backend=backend) as sandbox,
-        await sandbox.create(policy=SandboxPolicy(execution_timeout=60)) as instance,
+        await sandbox.create(
+            SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=60))
+        ) as instance,
     ):
         server = await asyncio.start_server(
             lambda reader, writer: handle_client(instance, python, reader, writer),

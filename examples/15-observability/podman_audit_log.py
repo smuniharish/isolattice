@@ -19,6 +19,7 @@ from isolattice import (
     PodmanBackend,
     RecordingEventSink,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SecretRedactor,
     verify_audit_log,
@@ -40,7 +41,9 @@ async def main(connection: str, image: str) -> None:
                 event_sink=FanOutEventSink(audit, recent),
             ) as sandbox,
         ):
-            async with await sandbox.create(policy=SandboxPolicy()) as instance:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy())
+            ) as instance:
                 handle = await instance.start(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", 'printf "token=%s\\n" "$TOKEN"'),

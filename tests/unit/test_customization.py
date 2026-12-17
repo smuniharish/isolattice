@@ -40,6 +40,7 @@ from isolattice import (
     ResourceController,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     TerminationDriver,
     TerminationPolicy,
@@ -297,11 +298,15 @@ def test_policy_from_mapping_refuses_invalid_data(
         policy_from_mapping(data)
 
 
+def _nested_values(children: st.SearchStrategy[object]) -> st.SearchStrategy[object]:
+    return st.lists(children, max_size=3) | st.dictionaries(
+        st.text(max_size=8), children, max_size=3
+    )
+
+
 _values = st.recursive(
     st.none() | st.booleans() | st.integers() | st.floats() | st.text(max_size=8),
-    lambda children: (
-        st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=8), children, max_size=3)
-    ),
+    _nested_values,
     max_leaves=8,
 )
 _keys = st.sampled_from(
@@ -479,13 +484,17 @@ def test_sandbox_validators_refuse_before_backend_work() -> None:
         baseline = BaselinePolicyValidator(max_execution_timeout=10)
         async with Sandbox(backend=backend, policy_validators=[baseline]) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="baseline"):
-                await sandbox.create(policy=SandboxPolicy(execution_timeout=30))
+                await sandbox.create(
+                    SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=30))
+                )
             assert not backend.preparing.is_set()
-            instance = await sandbox.create(policy=SandboxPolicy(execution_timeout=5))
+            instance = await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(execution_timeout=5))
+            )
             await instance.close()
         async with Sandbox(backend=FakeBackend(FakeSession()), policy_validators=(Broken(),)) as s:
             with pytest.raises(SandboxCapabilityError, match="Broken failed") as raised:
-                await s.create()
+                await s.create(SandboxCreateRequest())
             assert isinstance(raised.value.__cause__, RuntimeError)
 
     asyncio.run(check())
@@ -500,7 +509,7 @@ def test_admitting_validators_cannot_bypass_backend_refusal() -> None:
         backend = ReportBackend("strict")
         async with Sandbox(backend=backend, policy_validators=[AdmitsAll()]) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="enforces nothing"):
-                await sandbox.create()
+                await sandbox.create(SandboxCreateRequest())
 
     asyncio.run(check())
 

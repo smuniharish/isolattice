@@ -27,6 +27,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxExecutionError,
     SandboxPolicy,
     SandboxTimeoutError,
@@ -111,7 +112,7 @@ def test_commands_exit_codes_stdin_and_environment(backend: MacOSSeatbeltBackend
     async def check() -> None:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             echoed = await instance.run(ExecutionRequest(argv=("echo", "hello")))
             failed = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", "exit 3")))
@@ -166,7 +167,7 @@ def test_profile_denies_host_access(backend: MacOSSeatbeltBackend, tmp_path: Pat
     async def check() -> None:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             result = await instance.run(python(code))
         assert result.exit_code == 0, result.stderr
@@ -195,7 +196,7 @@ def test_executables_outside_the_read_paths_are_rejected(
     async def check() -> None:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy(workspace=True)) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True))) as instance,
         ):
             created = await instance.run(
                 python(
@@ -235,7 +236,7 @@ def test_timeout_graceful_and_forced_termination(backend: MacOSSeatbeltBackend) 
     async def check() -> None:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await instance.run(ExecutionRequest(argv=("/bin/sleep", "300"), timeout=1))
@@ -286,7 +287,7 @@ def test_orphaned_workload_is_killed_by_verified_identity(
     async def check() -> None:
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(python(code))
             output = handle.output()
@@ -306,7 +307,7 @@ def test_caller_crash_kills_the_workload(state: Path) -> None:
     driver = textwrap.dedent(
         f"""
         import asyncio
-        from isolattice import ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxPolicy
+        from isolattice import ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxCreateRequest
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
         async def main():
             backend = MacOSSeatbeltBackend(
@@ -314,7 +315,7 @@ def test_caller_crash_kills_the_workload(state: Path) -> None:
                 state_directory={str(state)!r},
             )
             sandbox = Sandbox(backend=backend)
-            instance = await sandbox.create(policy=SandboxPolicy())
+            instance = await sandbox.create(SandboxCreateRequest())
             handle = await instance.start(ExecutionRequest(argv=(
                 {PYTHON!r}, "-I", "-S", "-c",
                 "import os, time; print(os.getpid(), flush=True); time.sleep(300)")))
@@ -346,7 +347,8 @@ def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
         f"""
         import asyncio, signal
         from isolattice import (
-            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxPolicy, shutdown_on_signals,
+            ExecutionRequest, MacOSSeatbeltBackend, Sandbox, SandboxCreateRequest,
+            shutdown_on_signals,
         )
         from isolattice.backends.macos import DEFAULT_READ_ONLY_PATHS
         async def main():
@@ -357,7 +359,7 @@ def test_sigterm_shutdown_stops_and_verifies_the_workload(state: Path) -> None:
             async with (
                 shutdown_on_signals() as shutdown,
                 Sandbox(backend=backend) as sandbox,
-                await sandbox.create(policy=SandboxPolicy()) as instance,
+                await sandbox.create(SandboxCreateRequest()) as instance,
             ):
                 handle = await instance.start(ExecutionRequest(argv=(
                     {PYTHON!r}, "-I", "-S", "-c",
@@ -403,7 +405,7 @@ def test_workspace_persists_and_snapshots_restore(
 
     async def check() -> None:
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=workspace) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=workspace)) as first:
                 assert first.workspace_path == "/workspace"
                 await first.run(
                     python(
@@ -416,7 +418,9 @@ def test_workspace_persists_and_snapshots_restore(
                     ExecutionRequest(argv=("/bin/cat", "link"), cwd="/workspace")
                 )
                 manifest = await first.snapshot(key)
-            async with await sandbox.create(policy=workspace, workspace_snapshot=key) as second:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=workspace, workspace_snapshot=key)
+            ) as second:
                 restored = await second.run(
                     python(
                         "import os; print(open('d/file').read(), end=''); "
@@ -443,7 +447,7 @@ def test_unenforceable_policies_fail_closed(backend: MacOSSeatbeltBackend) -> No
                 (policy(required_capabilities=(Capability.MEMORY_LIMIT,)), "memory"),
             ):
                 with pytest.raises(SandboxCapabilityError, match=message):
-                    await sandbox.create(policy=bad)
+                    await sandbox.create(SandboxCreateRequest(policy=bad))
 
     asyncio.run(check())
 

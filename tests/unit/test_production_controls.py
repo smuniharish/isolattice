@@ -28,6 +28,8 @@ from isolattice import (
     CapabilityEvidence,
     CapabilityResolver,
     CapabilityState,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     EventKind,
     LocalArtifactStore,
     QuotaResourceController,
@@ -38,6 +40,7 @@ from isolattice import (
     Sandbox,
     SandboxArtifactError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxQuotaError,
     SandboxStateError,
@@ -207,14 +210,16 @@ def test_unmet_preferences_are_refused_unless_explicitly_accepted(tmp_path: Path
     async def check() -> None:
         async with owner(backend, None, tmp_path, sink) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="accept_unmet_preferences"):
-                await sandbox.create(policy=SandboxPolicy(preferred_capabilities=wanted))
+                await sandbox.create(
+                    SandboxCreateRequest(policy=SandboxPolicy(preferred_capabilities=wanted))
+                )
             assert backend.prepared == 0
             accepted = SandboxPolicy(preferred_capabilities=wanted, accept_unmet_preferences=True)
-            async with await sandbox.create(policy=accepted) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=accepted)) as instance:
                 assert instance.unmet_preferences == wanted
             backend.current = report(wanted)
             async with await sandbox.create(
-                policy=SandboxPolicy(preferred_capabilities=wanted)
+                SandboxCreateRequest(policy=SandboxPolicy(preferred_capabilities=wanted))
             ) as instance:
                 assert instance.unmet_preferences == ()
 
@@ -232,7 +237,7 @@ def test_unavailable_backend_leaves_every_preference_unmet(tmp_path: Path) -> No
     async def check() -> None:
         async with owner(backend, None, tmp_path) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="pause"):
-                await sandbox.create(policy=policy)
+                await sandbox.create(SandboxCreateRequest(policy=policy))
 
     asyncio.run(check())
 
@@ -364,7 +369,7 @@ def test_runtime_acquires_and_releases_claims_around_verified_cleanup(tmp_path: 
         async with Sandbox(
             backend=backend, resource_controller=controller, tenant="team-a"
         ) as sandbox:
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 (claim,) = controller.acquired
                 assert claim.tenant == "team-a"
                 assert claim.sandbox_id == instance.sandbox_id
@@ -373,11 +378,11 @@ def test_runtime_acquires_and_releases_claims_around_verified_cleanup(tmp_path: 
             assert controller.released == [claim]
             controller.refuse = True
             with pytest.raises(SandboxQuotaError, match="refused"):
-                await sandbox.create(policy=policy)
+                await sandbox.create(SandboxCreateRequest(policy=policy))
             controller.refuse = False
             backend.fail_prepare = True
             with pytest.raises(RuntimeError, match="injected preparation"):
-                await sandbox.create(policy=policy)
+                await sandbox.create(SandboxCreateRequest(policy=policy))
             assert controller.released[-1] == controller.acquired[-1]
             assert len(controller.released) == 2
 
@@ -395,7 +400,7 @@ def test_failed_cleanup_keeps_the_claim(tmp_path: Path) -> None:
 
     async def check() -> None:
         sandbox = Sandbox(backend=FakeBackend(session), resource_controller=controller)
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await instance.close()
         assert instance.state == "failed"
@@ -424,7 +429,7 @@ def test_failed_claim_release_retains_ownership_for_retry() -> None:
     async def check() -> None:
         controller = FlakyController()
         sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await instance.close()
         assert controller.released == []
@@ -456,7 +461,7 @@ def test_slow_claim_release_is_bounded_and_not_started_twice() -> None:
         controller = GatedController()
         sandbox = Sandbox(backend=FakeBackend(FakeSession()), resource_controller=controller)
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
-        instance = await sandbox.create(policy=policy)
+        instance = await sandbox.create(SandboxCreateRequest(policy=policy))
         closing = asyncio.create_task(instance.close())
         await controller.started.wait()
         try:
@@ -500,7 +505,7 @@ def test_owner_keeps_a_slow_failed_admission_claim_release_owned() -> None:
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
         sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
         with pytest.raises(ExceptionGroup):
-            await sandbox.create(policy=policy)
+            await sandbox.create(SandboxCreateRequest(policy=policy))
         closing = asyncio.create_task(sandbox.close())
         await controller.started.wait()
         try:
@@ -538,7 +543,7 @@ def test_slow_claim_release_after_prepare_failure_does_not_block_create() -> Non
         backend.fail_prepare = True
         policy = SandboxPolicy(termination=TerminationPolicy(cleanup_deadline=0.1))
         sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
-        creating = asyncio.create_task(sandbox.create(policy=policy))
+        creating = asyncio.create_task(sandbox.create(SandboxCreateRequest(policy=policy)))
         await controller.started.wait()
         try:
             with pytest.raises(ExceptionGroup) as failure:
@@ -576,14 +581,14 @@ def test_uncertain_preparation_retains_quota_until_reconciled() -> None:
         backend = UncertainBackend(FakeSession())
         sandbox = Sandbox(backend=backend, resource_controller=controller, max_instances=1)
         with pytest.raises(TerminationVerificationError, match="uncertain preparation"):
-            await sandbox.create()
+            await sandbox.create(SandboxCreateRequest())
         assert controller.released == []
         health = await sandbox.health()
         assert health.remaining_capacity == 0
         assert not health.healthy
         assert health.diagnostics.unreconciled_admissions == 1
         with pytest.raises(SandboxQuotaError):
-            await sandbox.create()
+            await sandbox.create(SandboxCreateRequest())
         with pytest.raises(BaseExceptionGroup, match="cleanup failed"):
             await sandbox.close()
         assert controller.released == []
@@ -625,7 +630,7 @@ def test_failed_preparation_cleanup_retains_session_and_claim_for_retry() -> Non
             backend=FailedPreparation(session), resource_controller=controller, max_instances=1
         )
         with pytest.raises(ExceptionGroup) as failure:
-            await sandbox.create()
+            await sandbox.create(SandboxCreateRequest())
         assert failure.group_contains(RuntimeError, match="allocation failure")
         assert failure.group_contains(BackendPreparationError)
         assert controller.released == []
@@ -647,7 +652,7 @@ def test_health_counts_an_inflight_admission_against_capacity() -> None:
         backend = FakeBackend(FakeSession())
         backend.prepare_gate = asyncio.Event()
         sandbox = Sandbox(backend=backend, max_instances=1)
-        creating = asyncio.create_task(sandbox.create())
+        creating = asyncio.create_task(sandbox.create(SandboxCreateRequest()))
         try:
             await backend.preparing.wait()
             health = await sandbox.health()
@@ -671,9 +676,11 @@ def test_max_instances_bounds_concurrent_admission_and_health(tmp_path: Path) ->
             assert health.healthy
             assert health.accepting
             assert health.remaining_capacity == 2
-            first, second = await asyncio.gather(sandbox.create(), sandbox.create())
+            first, second = await asyncio.gather(
+                sandbox.create(SandboxCreateRequest()), sandbox.create(SandboxCreateRequest())
+            )
             with pytest.raises(SandboxQuotaError, match="maximum of 2"):
-                await sandbox.create()
+                await sandbox.create(SandboxCreateRequest())
             health = await sandbox.health()
             assert health.instances == 2
             assert health.remaining_capacity == 0
@@ -694,7 +701,7 @@ def test_concurrent_creates_never_exceed_max_instances() -> None:
     async def check() -> None:
         async with Sandbox(backend=backend, max_instances=3) as sandbox:
             results = await asyncio.gather(
-                *(sandbox.create() for _ in range(10)), return_exceptions=True
+                *(sandbox.create(SandboxCreateRequest()) for _ in range(10)), return_exceptions=True
             )
             created = [item for item in results if not isinstance(item, BaseException)]
             refused = [item for item in results if isinstance(item, SandboxQuotaError)]
@@ -743,7 +750,7 @@ def test_execution_state_started_and_usage() -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             assert instance.state == "ready"
             gate = asyncio.Event()
@@ -773,7 +780,7 @@ def test_started_reports_an_execution_that_never_launched() -> None:
 
     async def check() -> None:
         sandbox = Sandbox(backend=FakeBackend(session))
-        instance = await sandbox.create()
+        instance = await sandbox.create(SandboxCreateRequest())
         handle = await instance.start(make_request("pass"))
         with pytest.raises(SandboxStateError, match="ended before"):
             await handle.started()
@@ -792,7 +799,7 @@ def test_usage_needs_backend_support() -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await handle.started()
@@ -823,23 +830,25 @@ def test_disabled_capabilities_refuse_artifacts_and_pause(tmp_path: Path) -> Non
     async def check() -> None:
         async with (
             owner(FakeBackend(session), artifacts, tmp_path) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
                 await instance.snapshot("blocked")
             with pytest.raises(SandboxCapabilityError, match="disables checkpoints"):
-                await instance.restore("blocked")
+                await instance.restore(CheckpointRestoreRequest("blocked"))
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await handle.started()
             with pytest.raises(SandboxCapabilityError, match="disables checkpoints"):
-                await handle.checkpoint("blocked")
+                await handle.checkpoint(CheckpointRequest("blocked"))
             with pytest.raises(SandboxCapabilityError, match="disables pause"):
                 await handle.pause()
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
                 await handle.snapshot_container("blocked")
             await handle.cancel(force=True)
             with pytest.raises(SandboxCapabilityError, match="disables snapshots"):
-                await sandbox.create(policy=policy, workspace_snapshot="blocked")
+                await sandbox.create(
+                    SandboxCreateRequest(policy=policy, workspace_snapshot="blocked")
+                )
         assert await artifacts.list() == ()
 
     asyncio.run(check())
@@ -855,13 +864,13 @@ def test_moving_checkpoint_stops_the_source_and_ends_it_cancelled(tmp_path: Path
         session = WorkspaceSession(tmp_path)
         async with (
             owner(FakeBackend(session), artifacts, tmp_path) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await handle.started()
             with pytest.raises(TypeError, match="leave_running"):
-                await handle.checkpoint("bad", leave_running=1)  # pyrefly: ignore[bad-argument-type]
-            manifest = await handle.checkpoint("moved", leave_running=False)
+                await handle.checkpoint(CheckpointRequest("bad", leave_running=1))  # pyrefly: ignore[bad-argument-type]
+            manifest = await handle.checkpoint(CheckpointRequest("moved", leave_running=False))
             assert manifest.kind is ArtifactKind.EXECUTION_CHECKPOINT
             assert session.leave_running == [False]
             with pytest.raises(asyncio.CancelledError):
@@ -870,7 +879,7 @@ def test_moving_checkpoint_stops_the_source_and_ends_it_cancelled(tmp_path: Path
             assert report is not None
             assert report.resources_released
             assert handle.state == "finished"
-            restored = await instance.restore("moved")
+            restored = await instance.restore(CheckpointRestoreRequest("moved"))
             await session.restored_event.wait()
             await restored.cancel(force=True)
 
@@ -898,7 +907,9 @@ def test_artifacts_containing_configured_secrets_are_not_published(tmp_path: Pat
                 artifact_secrets=(secret,),
                 staging_directory=staging,
             ) as sandbox,
-            await sandbox.create(policy=SandboxPolicy(workspace=True)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
+            ) as instance,
         ):
             await instance.snapshot("clean")
             (root / "leak.txt").write_text(f"token={secret}")
@@ -1005,18 +1016,18 @@ def test_checkpoint_environment_is_recorded_signed_and_checked(tmp_path: Path) -
                 require_signed_artifacts=True,
                 staging_directory=staging,
             ) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(make_request("import time; time.sleep(30)"))
             await handle.started()
-            manifest = await handle.checkpoint("env")
+            manifest = await handle.checkpoint(CheckpointRequest("env"))
             await handle.cancel(force=True)
             assert dict(manifest.metadata) == {"engine": "1"}
             session.environment = {"engine": "2"}
             with pytest.raises(SandboxArtifactError, match="incompatible"):
-                await instance.restore("env")
+                await instance.restore(CheckpointRestoreRequest("env"))
             session.environment = {"engine": "1"}
-            restored = await instance.restore("env")
+            restored = await instance.restore(CheckpointRestoreRequest("env"))
             await restored.cancel(force=True)
 
     asyncio.run(check())
@@ -1062,7 +1073,9 @@ def test_local_store_lists_only_published_artifacts(tmp_path: Path) -> None:
         session = WorkspaceSession(workspace)
         async with (
             owner(FakeBackend(session), artifacts, tmp_path, sink) as sandbox,
-            await sandbox.create(policy=SandboxPolicy(workspace=True)) as instance,
+            await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(workspace=True))
+            ) as instance,
         ):
             for key in ("runs/a", "runs/b", "other"):
                 await instance.snapshot(key)

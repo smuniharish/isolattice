@@ -10,6 +10,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -45,7 +46,9 @@ async def main(
         print("Cluster:", report.limitations[-1])
         print("Qualification:", report.limitations[0])
         try:
-            await sandbox.create(policy=SandboxPolicy(network=NetworkAccess.NONE))
+            await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy(network=NetworkAccess.NONE))
+            )
         except SandboxCapabilityError:
             print("Unverifiable network isolation: rejected")
         else:
@@ -59,7 +62,7 @@ async def main(
             required_capabilities=(Capability.MEMORY_LIMIT, Capability.CPU_LIMIT),
             execution_timeout=120,
         )
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(
                     argv=("/bin/sh", "-c", PROBE),

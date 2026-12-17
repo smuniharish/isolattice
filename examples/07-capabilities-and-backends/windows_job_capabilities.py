@@ -10,6 +10,7 @@ from isolattice import (
     NetworkAccess,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     WindowsJobBackend,
 )
@@ -40,7 +41,7 @@ async def main(working_directory: Path) -> None:
         )
         for label, policy in rejected:
             try:
-                await sandbox.create(policy=policy)
+                await sandbox.create(SandboxCreateRequest(policy=policy))
             except SandboxCapabilityError:
                 print(f"{label}: rejected")
             else:

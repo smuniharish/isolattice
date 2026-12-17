@@ -24,10 +24,13 @@ import aiohttp
 
 from isolattice import (
     Capability,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     ExecutionRequest,
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
@@ -122,7 +125,7 @@ def test_remote_podman_execution_streams_and_releases_containers(
             remote = RemoteBackend([RemoteEndpoint(server.url, TOKEN)])
             policy = SandboxPolicy(execution_timeout=60, termination=TERMINATION)
             async with Sandbox(backend=remote) as sandbox:
-                async with await sandbox.create(policy=policy) as instance:
+                async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                     result = await instance.run(
                         sh(
                             'IFS= read -r line; printf "IN=%s\\n" "$line"; '
@@ -278,7 +281,7 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
             source = RemoteBackend([RemoteEndpoint(source_server.url, TOKEN)])
             async with (
                 Sandbox(backend=source, artifact_store=store) as sandbox,
-                await sandbox.create(policy=policy) as instance,
+                await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
                 handle = await instance.start(sh(COUNTER))
                 stream = handle.output()
@@ -287,7 +290,9 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
                     seen += chunk.data
                     if b"n5\n" in seen:
                         break
-                manifest = await handle.checkpoint("moved.ckpt", leave_running=False)
+                manifest = await handle.checkpoint(
+                    CheckpointRequest("moved.ckpt", leave_running=False)
+                )
                 assert manifest.backend == "remote"
                 async for _ in stream:
                     pass
@@ -301,9 +306,9 @@ def test_checkpoint_moves_a_running_workload_between_remote_servers(
             target = RemoteBackend([RemoteEndpoint(target_server.url, TOKEN)])
             async with (
                 Sandbox(backend=target, artifact_store=store) as sandbox,
-                await sandbox.create(policy=policy) as instance,
+                await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
             ):
-                resumed = await instance.restore("moved.ckpt")
+                resumed = await instance.restore(CheckpointRestoreRequest("moved.ckpt"))
                 async for _ in resumed.output():
                     pass
                 restored = await resumed.wait()

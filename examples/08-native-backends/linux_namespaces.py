@@ -24,6 +24,7 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
 )
@@ -68,7 +69,7 @@ async def main(cgroup_root: str, home: str) -> None:
         store = LocalArtifactStore(directory)
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
             key = "workspace.tar"
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 probe = await instance.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", _PROBE), environment={"HOME_ON_HOST": home}
@@ -116,7 +117,9 @@ async def main(cgroup_root: str, home: str) -> None:
                     ExecutionRequest(argv=("/bin/sh", "-c", "echo kept > /workspace/result"))
                 )
                 await instance.snapshot(key)
-            async with await sandbox.create(policy=policy, workspace_snapshot=key) as restored:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=policy, workspace_snapshot=key)
+            ) as restored:
                 result = await restored.run(ExecutionRequest(argv=("cat", "/workspace/result")))
                 if result.stdout != b"kept\n":
                     raise RuntimeError("the workspace snapshot was not restored")
@@ -124,8 +127,10 @@ async def main(cgroup_root: str, home: str) -> None:
 
             try:
                 await sandbox.create(
-                    policy=SandboxPolicy(
-                        required_capabilities=(Capability.CHECKPOINTS,),
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(
+                            required_capabilities=(Capability.CHECKPOINTS,),
+                        )
                     )
                 )
             except SandboxCapabilityError:

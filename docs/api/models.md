@@ -7,6 +7,8 @@ construction. Building them performs no I/O.
 
 ::: isolattice.SandboxPolicy
 
+::: isolattice.SandboxCreateRequest
+
 ::: isolattice.TerminationPolicy
 
 ::: isolattice.ResourceBudget
@@ -22,6 +24,12 @@ construction. Building them performs no I/O.
 ## Execution
 
 ::: isolattice.ExecutionRequest
+
+::: isolattice.ShellExecutionRequest
+
+::: isolattice.PythonExecutionRequest
+
+::: isolattice.EnvironmentInheritanceRequest
 
 ::: isolattice.inherit_environment
 
@@ -50,6 +58,10 @@ construction. Building them performs no I/O.
 ::: isolattice.ResourceUsage
 
 ## Artifacts
+
+::: isolattice.CheckpointRequest
+
+::: isolattice.CheckpointRestoreRequest
 
 ::: isolattice.ArtifactKind
 

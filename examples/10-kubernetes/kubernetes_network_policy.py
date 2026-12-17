@@ -10,6 +10,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -26,7 +27,7 @@ PROBE = (
 
 
 async def probe(sandbox: Sandbox, policy: SandboxPolicy) -> list[str]:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", PROBE)))
     if result.exit_code != 0 or not result.termination.resources_released:
         raise RuntimeError("Kubernetes network execution or owned cleanup failed")

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from isolattice import ExecutionRequest, OutputChunk, TerminationReport
+from isolattice import ExecutionRequest, OutputChunk, SandboxCreateRequest, TerminationReport
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -84,7 +84,8 @@ def test_stream_example_handles_fragmented_readiness_and_eof(
         async def __aexit__(self, *args: object) -> None:
             pass
 
-        async def create(self, **kwargs: object) -> Instance:
+        async def create(self, request: SandboxCreateRequest) -> Instance:
+            assert isinstance(request, SandboxCreateRequest)
             return Instance()
 
     def owner(**kwargs: object) -> Owner:

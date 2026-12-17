@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING, Self
 from ._async import raise_combined, settle
 from .errors import SandboxStateError, SandboxTimeoutError
 from .events import EventKind
-from .models import ExecutionRequest, ExecutionResult, SandboxPolicy, TerminationReport
+from .models import (
+    ExecutionRequest,
+    ExecutionResult,
+    SandboxCreateRequest,
+    SandboxPolicy,
+    TerminationReport,
+)
 from .runtime import Sandbox, SandboxInstance
 
 if TYPE_CHECKING:
@@ -127,7 +133,8 @@ class SandboxPool:
                 raise SandboxStateError("pool was already opened")
             self._state = "opening"
         tasks = [
-            asyncio.create_task(self._sandbox.create(policy=self._policy)) for _ in range(self.size)
+            asyncio.create_task(self._sandbox.create(SandboxCreateRequest(policy=self._policy)))
+            for _ in range(self.size)
         ]
         outcomes = [await settle(task) for task in tasks]
         created = [outcome.value for outcome in outcomes if outcome.value is not None]
@@ -184,7 +191,9 @@ class SandboxPool:
         retired = await settle(asyncio.create_task(instance.close()))
         if retired.error is not None:
             self._failures.append(retired.error)
-        replacement = await settle(asyncio.create_task(self._sandbox.create(policy=self._policy)))
+        replacement = await settle(
+            asyncio.create_task(self._sandbox.create(SandboxCreateRequest(policy=self._policy)))
+        )
         if replacement.value is not None:
             self._instances.add(replacement.value)
             if self._state == "open":
@@ -366,12 +375,24 @@ async def _lease(runner: SandboxInstance | SandboxPool) -> AsyncGenerator[Sandbo
         yield runner
 
 
-async def run_supervised(
-    runner: SandboxInstance | SandboxPool,
-    request: ExecutionRequest,
-    *,
-    restart: RestartPolicy | None = None,
-) -> SupervisedResult:
+@dataclass(frozen=True, slots=True)
+class SupervisedExecutionRequest:
+    """An execution, its runner and its optional restart policy."""
+
+    runner: SandboxInstance | SandboxPool
+    execution: ExecutionRequest
+    restart: RestartPolicy | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.runner, SandboxInstance | SandboxPool):
+            raise TypeError("runner must be a SandboxInstance or SandboxPool")
+        if not isinstance(self.execution, ExecutionRequest):
+            raise TypeError("execution must be an ExecutionRequest")
+        if self.restart is not None and not isinstance(self.restart, RestartPolicy):
+            raise TypeError("restart must be a RestartPolicy or None")
+
+
+async def run_supervised(request: SupervisedExecutionRequest) -> SupervisedResult:
     """Run ``request`` and restart it in a fresh boundary while ``restart`` allows.
 
     Each attempt is an ordinary ``run()``: a new boundary whose termination is
@@ -380,9 +401,8 @@ async def run_supervised(
     replacement. An ``EXECUTION_RESTARTING`` event precedes each restart.
 
     Args:
-        runner: The instance or pool that runs each attempt.
-        request: The request every attempt runs unchanged.
-        restart: The restart policy; defaults to ``RestartPolicy()``.
+        request: The instance or pool, the unchanged execution for each attempt,
+            and an optional restart policy (defaults to ``RestartPolicy()``).
 
     Returns:
         The final result and the restarted attempts.
@@ -391,19 +411,16 @@ async def run_supervised(
         SandboxTimeoutError: The last attempt timed out and was not restarted.
         BaseException: Any other execution or cleanup failure, never restarted.
     """
-    if not isinstance(runner, SandboxInstance | SandboxPool):
-        raise TypeError("runner must be a SandboxInstance or SandboxPool")
-    if not isinstance(request, ExecutionRequest):
-        raise TypeError("request must be an ExecutionRequest")
-    selected = restart if restart is not None else RestartPolicy()
-    if not isinstance(selected, RestartPolicy):
-        raise TypeError("restart must be a RestartPolicy")
+    if not isinstance(request, SupervisedExecutionRequest):
+        raise TypeError("request must be a SupervisedExecutionRequest")
+    runner = request.runner
+    selected = request.restart if request.restart is not None else RestartPolicy()
     failed: list[FailedAttempt] = []
     while True:
         async with _lease(runner) as instance:
             budget = len(failed) < selected.max_restarts
             try:
-                result = await instance.run(request)
+                result = await instance.run(request.execution)
             except SandboxTimeoutError as error:
                 report = error.report
                 if not (

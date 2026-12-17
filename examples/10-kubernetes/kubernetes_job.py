@@ -11,6 +11,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -60,7 +61,7 @@ async def main(
         print("Backend:", report.name)
         print("Workload: one batch/v1 Job per execution, backoffLimit 0")
         policy = SandboxPolicy(network=NetworkAccess.ENABLED, execution_timeout=120)
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             result = await instance.run(
                 ExecutionRequest(argv=("/bin/sh", "-c", 'echo "uid=$(id -u)"; hostname'))
             )

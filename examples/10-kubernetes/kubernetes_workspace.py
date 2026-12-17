@@ -11,6 +11,7 @@ from isolattice import (
     KubernetesBackend,
     NetworkAccess,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -73,7 +74,7 @@ async def main(
             raise RuntimeError(f"Kubernetes backend is unavailable: {report.error}")
         print("Backend:", report.name)
         print("Workspace:", report.capabilities[Capability.WORKSPACE].state.value)
-        async with await sandbox.create(policy=policy) as instance:
+        async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
             sandbox_id = instance.sandbox_id
             print("Workspace path:", instance.workspace_path)
             write = await instance.run(

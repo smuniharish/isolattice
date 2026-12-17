@@ -6,10 +6,13 @@ import tempfile
 
 from isolattice import (
     Capability,
+    CheckpointRequest,
+    CheckpointRestoreRequest,
     ExecutionRequest,
     LocalArtifactStore,
     PodmanBackend,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -35,7 +38,7 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
         store = LocalArtifactStore(directory)
         key = "counter.ckpt"
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as source:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as source:
                 handle = await source.start(COUNTER)
                 stream = handle.output()
                 seen = b""
@@ -43,13 +46,13 @@ async def main(connection: str, image: str, allow_rootful: bool = False) -> None
                     seen += chunk.data
                     if b"\n5\n" in seen:
                         break
-                await handle.checkpoint(key)
+                await handle.checkpoint(CheckpointRequest(key))
                 print("Checkpointed after the counter reached 5; the source keeps running")
                 await handle.cancel()
                 async for _ in stream:
                     pass
-            async with await sandbox.create(policy=policy) as target:
-                resumed = await target.restore(key)
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as target:
+                resumed = await target.restore(CheckpointRestoreRequest(key))
                 async for _ in resumed.output():
                     pass
                 result = await resumed.wait()

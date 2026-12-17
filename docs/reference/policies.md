@@ -8,7 +8,7 @@ enforce. See the [models API](../api/models.md) for docstrings and the
 
 ## SandboxPolicy
 
-Passed to `Sandbox.create(policy=...)`; `None` means `SandboxPolicy()`.
+Passed to `Sandbox.create(SandboxCreateRequest(policy=...))`; `None` means `SandboxPolicy()`.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -99,9 +99,10 @@ Passed to `SandboxInstance.run()` and `start()`.
 
 On Windows backends `argv[0]` must be an absolute path with a drive letter.
 
-`ExecutionRequest.shell(script, *args)` and `ExecutionRequest.python(source, *args)`
+`ExecutionRequest.shell(ShellExecutionRequest(script, args=args))` and
+`ExecutionRequest.python(PythonExecutionRequest(source, args=args))`
 build argv for an inline script; extra arguments are positional parameters, never
-concatenated into the script. `inherit_environment("LANG", "TZ", source=os.environ)`
+concatenated into the script. `inherit_environment(EnvironmentInheritanceRequest(("LANG", "TZ"), os.environ))`
 returns a dict holding only those variables to pass as `environment`.
 
 ## BindMount

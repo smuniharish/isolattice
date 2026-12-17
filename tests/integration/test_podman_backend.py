@@ -22,6 +22,7 @@ from isolattice import (
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxPolicy,
     SandboxTimeoutError,
     TerminationPolicy,
@@ -103,7 +104,7 @@ def test_real_restricted_execution_io_and_cleanup(
                 report.capabilities[Capability.RESOURCE_LIMITS].state
                 is not CapabilityState.SUPPORTED
             )
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 result = await instance.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", script),
@@ -151,8 +152,8 @@ def test_real_concurrent_execution_and_bounded_capture(podman_config: tuple[str,
         )
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
-            await sandbox.create(policy=policy) as separate_instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as separate_instance,
         ):
             large, other, separate = await asyncio.gather(
                 instance.run(
@@ -193,7 +194,7 @@ def test_real_forced_termination_of_parent_and_child(podman_config: tuple[str, s
         policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(
                 ExecutionRequest(argv=("/bin/sh", "-c", "sleep 60 & echo READY; wait"))
@@ -249,7 +250,7 @@ def test_real_timeout_reports_verified_cleanup(podman_config: tuple[str, str]) -
         policy = SandboxPolicy(execution_timeout=12, termination=fast_termination())
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             with pytest.raises(SandboxTimeoutError) as raised:
                 await instance.run(
@@ -288,7 +289,7 @@ def test_real_detached_and_respawning_descendants_are_removed(
         policy = SandboxPolicy(execution_timeout=60, termination=fast_termination())
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(
                 ExecutionRequest(argv=("/bin/sh", "-c", DETACHED_AND_RESPAWNING))
@@ -329,7 +330,7 @@ def test_unavailable_explicit_connection_does_not_fall_back(podman_config: tuple
         assert report.error
         async with Sandbox(backend=backend) as sandbox:
             with pytest.raises(SandboxBackendError):
-                await sandbox.create(policy=SandboxPolicy())
+                await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy()))
 
     asyncio.run(check())
 
@@ -875,7 +876,9 @@ def test_cancel_after_real_allocation_leaves_an_unproven_container_untouched(
             async with (
                 Sandbox(backend=PodmanBackend(connection=connection, image=image)) as sandbox,
                 await sandbox.create(
-                    policy=SandboxPolicy(execution_timeout=60, termination=fast_termination())
+                    SandboxCreateRequest(
+                        policy=SandboxPolicy(execution_timeout=60, termination=fast_termination())
+                    )
                 ) as instance,
             ):
                 handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", "exit 97")))
@@ -922,7 +925,7 @@ def test_resource_policy_matches_live_delegation(podman_config: tuple[str, str])
         async with Sandbox(backend=backend) as sandbox:
             requested = SandboxPolicy(memory_bytes=67108864, execution_timeout=60)
             if report.capabilities[Capability.MEMORY_LIMIT].state is CapabilityState.SUPPORTED:
-                async with await sandbox.create(policy=requested) as instance:
+                async with await sandbox.create(SandboxCreateRequest(policy=requested)) as instance:
                     result = await instance.run(
                         ExecutionRequest(argv=("/bin/cat", "/sys/fs/cgroup/memory.max"))
                     )
@@ -931,7 +934,7 @@ def test_resource_policy_matches_live_delegation(podman_config: tuple[str, str])
                     assert result.termination.resources_released
             else:
                 with pytest.raises(SandboxCapabilityError, match="memory"):
-                    await sandbox.create(policy=requested)
+                    await sandbox.create(SandboxCreateRequest(policy=requested))
 
     asyncio.run(check())
 
@@ -995,7 +998,7 @@ def test_real_bind_mounts_enforce_read_only_and_noexec(
         )
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
         assert result.exit_code == 0, result.stderr
@@ -1021,7 +1024,7 @@ def test_real_missing_mount_source_fails_before_allocation(
         policy = SandboxPolicy(mounts=(BindMount(str(tmp_path / "missing"), "/data"),))
         async with Sandbox(backend=backend) as sandbox:
             with pytest.raises(SandboxCapabilityError, match="does not exist"):
-                await sandbox.create(policy=policy)
+                await sandbox.create(SandboxCreateRequest(policy=policy))
 
     asyncio.run(check())
 
@@ -1042,7 +1045,7 @@ def test_real_devices_are_denied(podman_config: tuple[str, str]) -> None:
         )
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
         assert result.exit_code == 0, result.stderr
@@ -1070,7 +1073,7 @@ def test_real_usage_reads_the_container_cgroup(podman_config: tuple[str, str]) -
         )
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             handle = await instance.start(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
             async for chunk in handle.output():
@@ -1107,7 +1110,7 @@ def test_real_enabled_network_has_egress_and_no_published_ports(
             termination=fast_termination(),
         )
         async with Sandbox(backend=backend) as sandbox:
-            async with await sandbox.create(policy=policy) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
                 result = await instance.run(
                     ExecutionRequest(argv=("/bin/sh", "-c", "/sbin/ip route; /sbin/ip -o link"))
                 )
@@ -1115,7 +1118,9 @@ def test_real_enabled_network_has_egress_and_no_published_ports(
             assert b"default" in result.stdout
             links = [line for line in result.stdout.splitlines() if b": lo:" not in line]
             assert any(b"link/ether" in line for line in links)
-            async with await sandbox.create(policy=SandboxPolicy()) as instance:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy())
+            ) as instance:
                 isolated = await instance.run(ExecutionRequest(argv=("/sbin/ip", "route")))
             assert isolated.stdout == b""
 
@@ -1153,7 +1158,7 @@ def test_real_combined_policy(podman_config: tuple[str, str], mount_root: Path) 
         )
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy)) as instance,
         ):
             result = await instance.run(ExecutionRequest(argv=("/bin/sh", "-c", probe)))
         assert b"SCRATCH_UNBOUNDED" not in result.stdout

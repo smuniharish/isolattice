@@ -17,11 +17,13 @@ from isolattice import (
     BackendReport,
     Capability,
     CapabilityState,
+    CheckpointRequest,
     EventKind,
     RecordingEventSink,
     Sandbox,
     SandboxBackendError,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxExecutionError,
     SandboxStateError,
     TerminationPolicy,
@@ -66,7 +68,7 @@ def test_pause_and_resume_track_state_and_emit_events() -> None:
         events = RecordingEventSink()
         async with (
             Sandbox(backend=FakeBackend(session), event_sink=events) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
@@ -75,7 +77,7 @@ def test_pause_and_resume_track_state_and_emit_events() -> None:
             with pytest.raises(SandboxStateError, match="already paused"):
                 await handle.pause()
             with pytest.raises(SandboxStateError, match="resume the paused execution"):
-                await handle.checkpoint("unused")
+                await handle.checkpoint(CheckpointRequest("unused"))
             with pytest.raises(SandboxStateError, match="resume the paused execution"):
                 await handle.snapshot_container("unused")
             await handle.resume()
@@ -99,7 +101,7 @@ def test_failed_resume_keeps_the_execution_paused_and_can_be_retried() -> None:
         session = PausingSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()
@@ -121,7 +123,7 @@ def test_unsupported_pause_fails_closed_without_changing_state() -> None:
         session = FakeSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create() as instance,
+            await sandbox.create(SandboxCreateRequest()) as instance,
         ):
             handle = await instance.start(request(_SLEEP))
             await session.started.wait()

@@ -10,6 +10,7 @@ from isolattice import (
     ExecutionRequest,
     LocalArtifactStore,
     Sandbox,
+    SandboxCreateRequest,
     SandboxPolicy,
 )
 
@@ -34,7 +35,7 @@ async def main(
     with tempfile.TemporaryDirectory() as directory:
         store = LocalArtifactStore(directory)
         async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=policy) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy)) as first:
                 await first.run(
                     ExecutionRequest(
                         argv=("/bin/sh", "-c", "echo 'state from run 1' > notes.txt"),
@@ -62,9 +63,11 @@ async def main(
             # The restored instance keeps the default read-only root.
             restored_policy = SandboxPolicy(workspace=True)
             async with await sandbox.create(
-                policy=restored_policy,
-                workspace_snapshot="workspace.tar",
-                container_snapshot="root.tar",
+                SandboxCreateRequest(
+                    policy=restored_policy,
+                    workspace_snapshot="workspace.tar",
+                    container_snapshot="root.tar",
+                )
             ) as second:
                 result = await second.run(
                     ExecutionRequest(

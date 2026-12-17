@@ -23,6 +23,7 @@ from isolattice import (
     RedactingEventSink,
     RegexRedactor,
     Sandbox,
+    SandboxCreateRequest,
     SandboxEvent,
     SandboxPolicy,
     SandboxStateError,
@@ -140,7 +141,7 @@ def test_redacted_stream_from_a_real_execution() -> None:
         session = FakeSession()
         async with (
             Sandbox(backend=FakeBackend(session)) as sandbox,
-            await sandbox.create(policy=SandboxPolicy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
         ):
             handle = await instance.start(
                 request(
@@ -187,7 +188,7 @@ def test_audit_log_records_a_sandbox_lifecycle_and_continues_its_chain(tmp_path:
         async with (
             AuditLogEventSink(path, key=KEY) as audit,
             Sandbox(backend=FakeBackend(FakeSession()), event_sink=audit) as sandbox,
-            await sandbox.create(policy=SandboxPolicy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=SandboxPolicy())) as instance,
         ):
             await instance.run(request("print('secret output')"))
         first = await verify_audit_log(path, key=KEY)
@@ -301,7 +302,9 @@ def test_diagnostics_report_runtime_state_without_workload_data() -> None:
         async with sandbox:
             empty = sandbox.diagnostics()
             assert (empty.state, empty.backend, empty.instances) == ("open", "FakeBackend", ())
-            async with await sandbox.create(policy=SandboxPolicy()) as instance:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=SandboxPolicy())
+            ) as instance:
                 handle = await instance.start(request("import time; time.sleep(30)"))
                 report = sandbox.diagnostics()
                 assert report.healthy

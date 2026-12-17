@@ -521,6 +521,145 @@ PROXY_ENVIRONMENT = (
 )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SandboxCreateRequest:
+    """Policy and optional artifact keys for one sandbox admission."""
+
+    policy: SandboxPolicy | None = None
+    workspace_snapshot: str | None = None
+    container_snapshot: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.policy is not None and not isinstance(self.policy, SandboxPolicy):
+            raise TypeError("policy must be a SandboxPolicy or None")
+        for key in (self.workspace_snapshot, self.container_snapshot):
+            if key is not None:
+                validate_artifact_key(key)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointRequest:
+    """Artifact key and whether to leave the checkpointed execution running."""
+
+    key: str
+    leave_running: bool = True
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+        if not isinstance(self.leave_running, bool):
+            raise TypeError("leave_running must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointRestoreRequest:
+    """Verified checkpoint to restore, with optional timeout and TCP retention."""
+
+    key: str
+    timeout: float | None = None
+    keep_connections: bool = False
+
+    def __post_init__(self) -> None:
+        validate_artifact_key(self.key)
+        if self.timeout is not None:
+            _positive_number(self.timeout, "timeout")
+        if not isinstance(self.keep_connections, bool):
+            raise TypeError("keep_connections must be a bool")
+
+
+def _arguments(value: object, name: str) -> tuple[str, ...]:
+    if not isinstance(value, (tuple, list)):
+        raise TypeError(f"{name} must be a tuple or list of strings")
+    args: list[str] = []
+    for arg in value:
+        if not isinstance(arg, str):
+            raise TypeError(f"{name} must contain only strings")
+        if "\0" in arg:
+            raise ValueError(f"{name} must not contain NUL")
+        args.append(arg)
+    return tuple(args)
+
+
+def _executable(value: object) -> None:
+    if not isinstance(value, str):
+        raise TypeError("executable must be a string")
+    if not value or value.startswith("-") or "\0" in value:
+        raise ValueError("executable must be nonempty and must not start with '-' or contain NUL")
+
+
+def _execution_environment(
+    stdin: bytes | None, environment: Mapping[str, str], cwd: str, timeout: float | None
+) -> Mapping[str, str]:
+    if stdin is not None and not isinstance(stdin, bytes):
+        raise TypeError("stdin must be bytes or None")
+    if not isinstance(environment, Mapping):
+        raise TypeError("environment must be a mapping")
+    copied = dict(environment)
+    size = 0
+    for key, value in copied.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise TypeError("environment names and values must be strings")
+        if _ENVIRONMENT_NAME.fullmatch(key) is None:
+            raise ValueError("environment names must use portable identifier syntax")
+        if any(char in value for char in ("\0", "\r", "\n")):
+            raise ValueError("environment values must not contain NUL or line breaks")
+        size += len(f"{key}={value}\n".encode())
+    if size > _MAX_ENVIRONMENT_BYTES:
+        raise ValueError("environment exceeds the 64 KiB backend input limit")
+    if not isinstance(cwd, str):
+        raise TypeError("cwd must be a string")
+    path = PurePosixPath(cwd)
+    if "\0" in cwd or not path.is_absolute() or ".." in path.parts:
+        raise ValueError("cwd must be an absolute container path without NUL or '..'")
+    if timeout is not None:
+        _positive_number(timeout, "timeout")
+    return MappingProxyType(copied)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _InlineExecutionRequest:
+    interpreter: str
+    args: tuple[str, ...] = ()
+    stdin: bytes | None = None
+    environment: Mapping[str, str] = field(default_factory=dict)
+    cwd: str = "/"
+    timeout: float | None = None
+
+    def _validate(self, source: str) -> None:
+        if not isinstance(source, str):
+            raise TypeError("script source must be a string")
+        if not source.strip() or "\0" in source:
+            raise ValueError("script source must be nonempty and must not contain NUL")
+        _executable(self.interpreter)
+        object.__setattr__(self, "args", _arguments(self.args, "args"))
+        object.__setattr__(
+            self,
+            "environment",
+            _execution_environment(self.stdin, self.environment, self.cwd, self.timeout),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ShellExecutionRequest(_InlineExecutionRequest):
+    """Inline shell source and settings for the sandbox's shell interpreter."""
+
+    script: str
+    interpreter: str = field(default="/bin/sh", kw_only=True)
+
+    def __post_init__(self) -> None:
+        self._validate(self.script)
+
+
+@dataclass(frozen=True, slots=True)
+class PythonExecutionRequest(_InlineExecutionRequest):
+    """Inline Python source and settings for the sandbox's Python interpreter."""
+
+    source: str
+    interpreter: str = field(default="python3", kw_only=True)
+
+    def __post_init__(self) -> None:
+        self._validate(self.source)
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionRequest:
     """An argv command; strings are never interpreted by a host shell."""
@@ -532,48 +671,19 @@ class ExecutionRequest:
     timeout: float | None = None
 
     def __post_init__(self) -> None:
-        if isinstance(self.argv, (str, bytes)) or not isinstance(self.argv, (tuple, list)):
-            raise TypeError("argv must be a sequence of strings")
-        argv = tuple(self.argv)
-        if not argv or not all(isinstance(arg, str) and "\0" not in arg for arg in argv):
-            raise ValueError("argv must contain strings without NUL and a nonempty executable")
-        if not argv[0] or argv[0].startswith("-"):
-            raise ValueError("argv executable must be nonempty and must not start with '-'")
+        argv = _arguments(self.argv, "argv")
+        if not argv:
+            raise ValueError("argv must contain an executable")
+        _executable(argv[0])
         object.__setattr__(self, "argv", argv)
-        if self.stdin is not None and not isinstance(self.stdin, bytes):
-            raise TypeError("stdin must be bytes or None")
-        if not isinstance(self.environment, Mapping):
-            raise TypeError("environment must be a mapping")
-        environment = dict(self.environment)
-        size = 0
-        for key, value in environment.items():
-            if not isinstance(key, str) or _ENVIRONMENT_NAME.fullmatch(key) is None:
-                raise ValueError("environment names must use portable identifier syntax")
-            if not isinstance(value, str) or any(char in value for char in ("\0", "\r", "\n")):
-                raise ValueError("environment values must be strings without NUL or line breaks")
-            size += len(f"{key}={value}\n".encode())
-        if size > _MAX_ENVIRONMENT_BYTES:
-            raise ValueError("environment exceeds the 64 KiB backend input limit")
-        object.__setattr__(self, "environment", MappingProxyType(environment))
-        if not isinstance(self.cwd, str) or "\0" in self.cwd:
-            raise ValueError("cwd must be an absolute container path without NUL")
-        path = PurePosixPath(self.cwd)
-        if not path.is_absolute() or ".." in path.parts:
-            raise ValueError("cwd must be an absolute container path without '..'")
-        if self.timeout is not None:
-            _positive_number(self.timeout, "timeout")
+        object.__setattr__(
+            self,
+            "environment",
+            _execution_environment(self.stdin, self.environment, self.cwd, self.timeout),
+        )
 
     @classmethod
-    def shell(
-        cls,
-        script: str,
-        *args: str,
-        interpreter: str = "/bin/sh",
-        stdin: bytes | None = None,
-        environment: Mapping[str, str] | None = None,
-        cwd: str = "/",
-        timeout: float | None = None,
-    ) -> ExecutionRequest:
+    def shell(cls, request: ShellExecutionRequest) -> ExecutionRequest:
         """Run ``script`` with a shell inside the sandbox, never on the host.
 
         The script is passed as one ``-c`` argument and each of ``args`` as a
@@ -581,40 +691,26 @@ class ExecutionRequest:
         by the shell; ``$0`` is ``isolattice-script``.
 
         Args:
-            script: Nonempty shell source.
-            *args: Positional parameters for the script.
-            interpreter: Shell executable inside the sandbox.
-            stdin: Optional standard input.
-            environment: Explicit environment variables.
-            cwd: Absolute working directory inside the sandbox.
-            timeout: Optional per-execution timeout in seconds.
+            request: Validated shell source, positional parameters and execution settings.
 
         Returns:
             The request.
 
         Raises:
-            TypeError: If ``script`` is not a string.
-            ValueError: If ``script`` is empty or any value is invalid.
+            TypeError: If ``request`` is not a shell request.
         """
+        if not isinstance(request, ShellExecutionRequest):
+            raise TypeError("request must be a ShellExecutionRequest")
         return cls(
-            argv=(interpreter, "-c", _script(script), "isolattice-script", *args),
-            stdin=stdin,
-            environment={} if environment is None else environment,
-            cwd=cwd,
-            timeout=timeout,
+            argv=(request.interpreter, "-c", request.script, "isolattice-script", *request.args),
+            stdin=request.stdin,
+            environment=request.environment,
+            cwd=request.cwd,
+            timeout=request.timeout,
         )
 
     @classmethod
-    def python(
-        cls,
-        source: str,
-        *args: str,
-        interpreter: str = "python3",
-        stdin: bytes | None = None,
-        environment: Mapping[str, str] | None = None,
-        cwd: str = "/",
-        timeout: float | None = None,
-    ) -> ExecutionRequest:
+    def python(cls, request: PythonExecutionRequest) -> ExecutionRequest:
         """Run Python ``source`` with an interpreter inside the sandbox.
 
         The interpreter runs in isolated mode (``-I``), so ``PYTHON*`` variables,
@@ -622,81 +718,75 @@ class ExecutionRequest:
         import path. ``sys.argv`` is ``["-c", *args]``.
 
         Args:
-            source: Nonempty Python source.
-            *args: Arguments exposed as ``sys.argv[1:]``.
-            interpreter: Python executable inside the sandbox.
-            stdin: Optional standard input.
-            environment: Explicit environment variables.
-            cwd: Absolute working directory inside the sandbox.
-            timeout: Optional per-execution timeout in seconds.
+            request: Validated Python source, script arguments and execution settings.
 
         Returns:
             The request.
 
         Raises:
-            TypeError: If ``source`` is not a string.
-            ValueError: If ``source`` is empty or any value is invalid.
+            TypeError: If ``request`` is not a Python request.
         """
+        if not isinstance(request, PythonExecutionRequest):
+            raise TypeError("request must be a PythonExecutionRequest")
         return cls(
-            argv=(interpreter, "-I", "-c", _script(source), *args),
-            stdin=stdin,
-            environment={} if environment is None else environment,
-            cwd=cwd,
-            timeout=timeout,
+            argv=(request.interpreter, "-I", "-c", request.source, *request.args),
+            stdin=request.stdin,
+            environment=request.environment,
+            cwd=request.cwd,
+            timeout=request.timeout,
         )
 
 
-def _script(source: object) -> str:
-    if not isinstance(source, str):
-        raise TypeError("script source must be a string")
-    if not source.strip():
-        raise ValueError("script source must not be empty")
-    return source
+@dataclass(frozen=True, slots=True)
+class EnvironmentInheritanceRequest:
+    """An explicit allowlist and the variables selected from its source mapping."""
+
+    names: tuple[str, ...]
+    source: Mapping[str, str] = field(repr=False)
+    required: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, Mapping):
+            raise TypeError("source must be a mapping")
+        if not isinstance(self.required, bool):
+            raise TypeError("required must be a bool")
+        names = _arguments(self.names, "names")
+        if not names:
+            raise ValueError("name at least one variable to inherit")
+        if len(set(names)) != len(names):
+            raise ValueError("inherited variable names must not repeat")
+        inherited: dict[str, str] = {}
+        for name in names:
+            if _ENVIRONMENT_NAME.fullmatch(name) is None:
+                raise ValueError("inherited variable names must use portable identifier syntax")
+            if name not in self.source:
+                if self.required:
+                    raise ValueError(f"required variable {name} is not set")
+                continue
+            inherited[name] = self.source[name]
+        object.__setattr__(self, "names", names)
+        object.__setattr__(self, "source", _execution_environment(None, inherited, "/", None))
 
 
-def inherit_environment(
-    *names: str,
-    source: Mapping[str, str],
-    required: bool = True,
-) -> dict[str, str]:
+def inherit_environment(request: EnvironmentInheritanceRequest) -> dict[str, str]:
     """Copy only the explicitly named variables from ``source``.
 
     Isolattice never passes the host environment to a workload; use this to build an
     ``ExecutionRequest.environment`` from an explicit allowlist, for example
-    ``inherit_environment("LANG", "TZ", source=os.environ)``. Patterns and wildcards
-    are not accepted.
+    ``inherit_environment(EnvironmentInheritanceRequest(("LANG", "TZ"), os.environ))``.
 
     Args:
-        *names: Variable names to copy, in portable identifier syntax.
-        source: The mapping to copy from, typically ``os.environ``.
-        required: Raise if a named variable is missing; when false it is skipped.
+        request: The validated allowlist and selected variables.
 
     Returns:
         A new dictionary holding the named variables that are present.
 
     Raises:
-        TypeError: If ``source`` is not a mapping.
-        ValueError: If a name is invalid or repeated, or a required one is missing.
+        TypeError: If ``request`` is not an ``EnvironmentInheritanceRequest``.
     """
-    if not isinstance(source, Mapping):
-        raise TypeError("source must be a mapping")
-    if type(required) is not bool:
-        raise TypeError("required must be a bool")
-    if not names:
-        raise ValueError("name at least one variable to inherit")
-    if len(set(names)) != len(names):
-        raise ValueError("inherited variable names must not repeat")
-    inherited: dict[str, str] = {}
-    for name in names:
-        if not isinstance(name, str) or _ENVIRONMENT_NAME.fullmatch(name) is None:
-            raise ValueError("inherited variable names must use portable identifier syntax")
-        value = source.get(name)
-        if value is None:
-            if required:
-                raise ValueError(f"required variable {name} is not set")
-            continue
-        inherited[name] = value
-    return inherited
+    if not isinstance(request, EnvironmentInheritanceRequest):
+        raise TypeError("request must be an EnvironmentInheritanceRequest")
+    return dict(request.source)
 
 
 @dataclass(frozen=True, slots=True)

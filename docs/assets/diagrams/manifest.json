@@ -8,7 +8,7 @@
   "sources": {
     "adr-lifecycle.mmd": "0911256b2ae60baaf32eee4645cf7895d125b2461b2be77ae1ed616f76d98f3a",
     "architecture-overview.mmd": "ade3ce93f0df52b423a6de4845e59ecafa4c7f2712a12749d4827ba42c20b6f8",
-    "backend-selection.mmd": "5f14bbd62947d07c162ab1a5ab61901c265504d7c543bd3cf714b52baaec6100",
+    "backend-selection.mmd": "fe402ccf51cac00ed4702e2e42d8af4af4ae988c33854e45d85cbd54ab3dd532",
     "backend-session-sequence.mmd": "5017cf9490c7873f6908738ca2bb0ba725156f0b1d0e6b4210f0bac0ed43d053",
     "capability-discovery.mmd": "b1b647f4b083131dc2b4132b1d926673ca65a4c049f8fe0ff34557cdab6dd794",
     "checkpoint-flow.mmd": "c651b8487d9f64be4ebc657f5cd1be4917fe54e9907329dc365bffc26ddbe537",

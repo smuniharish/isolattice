@@ -19,7 +19,7 @@ async with Sandbox(backend=configured_backend) as sandbox:
     (report,) = await sandbox.discover()
     if not report.available:
         raise RuntimeError(report.error)
-    instance = await sandbox.create(policy=policy)
+    instance = await sandbox.create(SandboxCreateRequest(policy=policy))
 ```
 
 Discovery informs the choice; it does not replace the checks in `prepare()`. A

@@ -11,7 +11,7 @@ categories:
     security: docs/security/guarantees.md
     planned_tests: [creation-contract, strict-policy-rejection, context-exit]
     implemented: [hello-world, first-sandbox, python-script, shell-command, multiple-commands, async-ownership]
-    tests: [tests/unit/test_async_runtime.py, tests/integration/test_podman_backend.py, tests/integration/test_macos_backend.py]
+    tests: [tests/unit/test_async_runtime.py, tests/unit/test_script_requests.py, tests/integration/test_podman_backend.py, tests/integration/test_macos_backend.py]
     runnable_examples: [examples/01-getting-started/podman_hello.py, examples/08-native-backends/macos_seatbelt.py]
   - id: execution
     category: 2

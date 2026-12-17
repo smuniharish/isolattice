@@ -29,6 +29,7 @@ from isolattice import (
     ResourceBudget,
     Sandbox,
     SandboxCapabilityError,
+    SandboxCreateRequest,
     SandboxError,
     SandboxExecutionError,
     SandboxPolicy,
@@ -62,7 +63,7 @@ def interpreter() -> str:
     async def probe() -> bytes:
         async with (
             Sandbox(backend=WindowsAppContainerBackend()) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             return (await instance.run(python("print('ok')"))).stdout
 
@@ -132,7 +133,7 @@ def run(request: ExecutionRequest, **options: object) -> ExecutionResult:
         backend = WindowsAppContainerBackend(**backend_options)
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy(**options)) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy(**options))) as instance,
         ):
             return await instance.run(request)
 
@@ -193,7 +194,7 @@ def test_unenforceable_policies_fail_closed(tmp_path: Path) -> None:
                 policy(required_capabilities=(Capability.MEMORY_LIMIT,)),
             ):
                 with pytest.raises(SandboxCapabilityError):
-                    await sandbox.create(policy=rejected)
+                    await sandbox.create(SandboxCreateRequest(policy=rejected))
         missing = WindowsAppContainerBackend(read_only_paths=(tmp_path / "missing",))
         report = await missing.discover()
         assert not report.available
@@ -228,7 +229,7 @@ def test_relative_executable_and_bad_cwd_are_rejected(interpreter: str) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsAppContainerBackend()) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             for request in (
                 ExecutionRequest(argv=("python.exe", "-V")),
@@ -342,12 +343,14 @@ def test_workspace_persists_and_snapshots_restore(interpreter: str, tmp_path: Pa
 
     async def check() -> None:
         async with Sandbox(backend=WindowsAppContainerBackend(), artifact_store=store) as sandbox:
-            async with await sandbox.create(policy=workspace) as first:
+            async with await sandbox.create(SandboxCreateRequest(policy=workspace)) as first:
                 assert first.workspace_path == "/workspace"
                 assert (await first.run(python(write, cwd="/workspace"))).exit_code == 0
                 again = await first.run(python(read, cwd="/workspace"))
                 manifest = await first.snapshot(key)
-            async with await sandbox.create(policy=workspace, workspace_snapshot=key) as second:
+            async with await sandbox.create(
+                SandboxCreateRequest(policy=workspace, workspace_snapshot=key)
+            ) as second:
                 restored = await second.run(python(read, cwd="/workspace"))
         assert again.stdout.strip() == b"one"
         assert manifest.backend == "windows-appcontainer"
@@ -372,7 +375,7 @@ def test_workload_locked_files_are_removed(interpreter: str, tmp_path: Path) -> 
         backend = WindowsAppContainerBackend(state_directory=state)
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy(workspace=True)) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy(workspace=True))) as instance,
         ):
             result = await instance.run(python(code, cwd="/workspace"))
             assert result.stdout.strip() == b"locked"
@@ -402,7 +405,7 @@ def test_read_only_paths_are_granted_then_revoked(interpreter: str, tmp_path: Pa
         backend = WindowsAppContainerBackend(read_only_paths=(shared,))
         async with (
             Sandbox(backend=backend) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             assert "S-1-15-2-" in sddl(shared)
             result = await instance.run(python(code))
@@ -437,13 +440,15 @@ def test_memory_process_and_cpu_budgets(interpreter: str) -> None:
     async def check() -> None:
         async with Sandbox(backend=WindowsAppContainerBackend()) as sandbox:
             async with await sandbox.create(
-                policy=policy(memory_bytes=96 << 20, process_limit=3, cpu_cores=0.25)
+                SandboxCreateRequest(
+                    policy=policy(memory_bytes=96 << 20, process_limit=3, cpu_cores=0.25)
+                )
             ) as instance:
                 small = await instance.run(python("b = bytearray(16 << 20)"))
                 large = await instance.run(python("b = bytearray(256 << 20)"))
                 spawned = await instance.run(python(spawn))
                 throttled = await instance.run(python(burn))
-            async with await sandbox.create(policy=policy()) as instance:
+            async with await sandbox.create(SandboxCreateRequest(policy=policy())) as instance:
                 unthrottled = await instance.run(python(burn))
         assert small.exit_code == 0
         assert large.exit_code != 0
@@ -462,19 +467,23 @@ def test_instance_budget_is_shared_across_executions(interpreter: str) -> None:
     async def check() -> None:
         async with Sandbox(backend=WindowsAppContainerBackend()) as sandbox:
             async with await sandbox.create(
-                policy=policy(
-                    max_concurrent_executions=4,
-                    instance_budget=ResourceBudget(memory_bytes=80 << 20),
-                    required_capabilities=(Capability.INSTANCE_LIMITS,),
+                SandboxCreateRequest(
+                    policy=policy(
+                        max_concurrent_executions=4,
+                        instance_budget=ResourceBudget(memory_bytes=80 << 20),
+                        required_capabilities=(Capability.INSTANCE_LIMITS,),
+                    )
                 )
             ) as instance:
                 alone = await instance.run(hold)
                 handles = [await instance.start(hold), await instance.start(hold)]
                 together = await asyncio.gather(*(handle.wait() for handle in handles))
             async with await sandbox.create(
-                policy=policy(
-                    max_concurrent_executions=4,
-                    instance_budget=ResourceBudget(process_limit=2),
+                SandboxCreateRequest(
+                    policy=policy(
+                        max_concurrent_executions=4,
+                        instance_budget=ResourceBudget(process_limit=2),
+                    )
                 )
             ) as instance:
                 running = [await instance.start(sleeper), await instance.start(sleeper)]
@@ -506,7 +515,7 @@ def test_descendants_breakaway_timeout_and_cancel(interpreter: str) -> None:
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsAppContainerBackend()) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             tree = await instance.run(python(SPAWN_TREE))
             assert tree.exit_code == 0
@@ -545,12 +554,12 @@ def test_parent_crash_kills_the_tree(interpreter: str, tmp_path: Path) -> None:
     driver = (
         "import asyncio, os, sys\n"
         "from pathlib import Path\n"
-        "from isolattice import ExecutionRequest, Sandbox, SandboxPolicy, "
+        "from isolattice import ExecutionRequest, Sandbox, SandboxCreateRequest, "
         "WindowsAppContainerBackend\n"
         "async def main():\n"
         "    backend = WindowsAppContainerBackend(state_directory=Path(sys.argv[1]))\n"
         "    sandbox = Sandbox(backend=backend)\n"
-        "    instance = await sandbox.create(policy=SandboxPolicy())\n"
+        "    instance = await sandbox.create(SandboxCreateRequest())\n"
         "    handle = await instance.start(ExecutionRequest(argv=(sys.argv[2], '-I', '-c', "
         "sys.argv[3])))\n"
         "    async for chunk in handle.output():\n"
@@ -597,7 +606,7 @@ def test_usage_reads_the_job_accounting_of_the_contained_tree(interpreter: str) 
     async def check() -> None:
         async with (
             Sandbox(backend=WindowsAppContainerBackend()) as sandbox,
-            await sandbox.create(policy=policy()) as instance,
+            await sandbox.create(SandboxCreateRequest(policy=policy())) as instance,
         ):
             handle = await instance.start(python(code))
             seen = b""

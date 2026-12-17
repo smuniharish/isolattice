@@ -20,7 +20,7 @@ dataclasses validated on construction.
 ```python
 Sandbox(*, backend, artifact_store=None, event_sink=None, staging_directory=None)
 await sandbox.discover() -> tuple[BackendReport, ...]
-await sandbox.create(*, policy=None, workspace_snapshot=None, container_snapshot=None)
+await sandbox.create(request: SandboxCreateRequest)
     -> SandboxInstance
 await instance.run(request) -> ExecutionResult
 await instance.start(request) -> ExecutionHandle
@@ -138,21 +138,21 @@ verifies size and SHA-256 after every fetch, and extracts archives safely.
 
 | Operation | Call | Restore with | Backends |
 | --- | --- | --- | --- |
-| Workspace snapshot (cold, no active execution) | `await instance.snapshot(key)` with `workspace=True` | `sandbox.create(policy=..., workspace_snapshot=key)` | Podman, Linux namespaces, Windows AppContainer |
-| Container root snapshot (paused, running execution) | `await handle.snapshot_container(key)` | `sandbox.create(container_snapshot=key)` | Podman |
-| CRIU execution checkpoint | `await handle.checkpoint(key)` with `Capability.CHECKPOINTS` required | `await instance.restore(key, timeout=...)` | rootful Podman |
+| Workspace snapshot (cold, no active execution) | `await instance.snapshot(key)` with `workspace=True` | `sandbox.create(SandboxCreateRequest(policy=..., workspace_snapshot=key))` | Podman, Linux namespaces, Windows AppContainer |
+| Container root snapshot (paused, running execution) | `await handle.snapshot_container(key)` | `sandbox.create(SandboxCreateRequest(container_snapshot=key))` | Podman |
+| CRIU execution checkpoint | `await handle.checkpoint(CheckpointRequest(key))` with `Capability.CHECKPOINTS` required | `await instance.restore(CheckpointRestoreRequest(key, timeout=...))` | rootful Podman |
 
 ```python
-from isolattice import LocalArtifactStore, Sandbox, SandboxPolicy
+from isolattice import LocalArtifactStore, Sandbox, SandboxCreateRequest, SandboxPolicy
 
 store = LocalArtifactStore("artifacts")  # the directory must exist
 policy = SandboxPolicy(workspace=True)
 async with Sandbox(backend=backend, artifact_store=store) as sandbox:
-    async with await sandbox.create(policy=policy) as instance:
+    async with await sandbox.create(SandboxCreateRequest(policy=policy)) as instance:
         await instance.run(request)
         manifest = await instance.snapshot("runs/42/workspace.tar")
     async with await sandbox.create(
-        policy=policy, workspace_snapshot="runs/42/workspace.tar"
+        SandboxCreateRequest(policy=policy, workspace_snapshot="runs/42/workspace.tar"),
     ) as restored:
         ...
 ```
